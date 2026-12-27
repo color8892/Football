@@ -986,3 +986,152 @@ fn one_two_ends_on_a_turnover_or_a_dead_ball() {
     m.kick(&mut w.bodies[id], 10, pass);
     assert!(m.wall.is_none());
 }
+
+// Blue striker carrying at pace with one red defender level with him.
+fn breakaway() -> (Match, V) {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let p = d * 5.;
+    for (i, r) in m.players.iter_mut().enumerate() {
+        r.pos = if i < 11 { -d * 20. } else { d * 48. } + V::X * (i % 11) as f32;
+        r.vel = V::ZERO;
+    }
+    m.players[9] = Runner::new(p - d * 0.3, d, 0);
+    m.players[9].vel = d * 4.;
+    m.players[20].pos = p + V::X * 3. - d;
+    m.owner = Some(9);
+    m.last = 9;
+    m.since = m.tick - 60;
+    m.roles[9] = "drive";
+    (m, p)
+}
+
+#[test]
+fn carrier_pushes_the_ball_past_only_when_the_race_can_be_won() {
+    let (mut m, p) = breakaway();
+    let d = m.field.dir(0);
+    let push = m.knock(9, p).unwrap();
+    assert_eq!((push.kind, push.receiver), ("knock", Some(9)));
+    assert!((push.target - p).dot(d) > 6.);
+    // Somebody waiting where the ball would go.
+    m.players[13].pos = p + d * 10.;
+    m.players[14].pos = p + d * 9. + V::X * 5.;
+    m.players[15].pos = p + d * 9. - V::X * 5.;
+    assert!(m.knock(9, p).is_none());
+    let (mut m, p) = breakaway();
+    m.winded[9] = true;
+    assert!(m.knock(9, p).is_none());
+    m.winded[9] = false;
+    m.data.fitness[9].burst = 0.4;
+    assert!(m.knock(9, p).is_none());
+    // Nobody to get away from.
+    let (mut m, p) = breakaway();
+    m.players[20].pos = d * 48.;
+    assert!(m.knock(9, p).is_none());
+}
+
+#[test]
+fn pushed_ball_is_free_until_somebody_gets_there() {
+    let (mut w, id) = setup_pitch(Cross::default(), Some(52.5));
+    for (first, won) in [(9, 1), (20, 0)] {
+        let (mut m, p) = breakaway();
+        w.bodies[id].set_translation(p + UP * R, true);
+        let passes = m.data.passes;
+        let push = m.knock(9, p).unwrap();
+        m.kick(&mut w.bodies[id], 9, push);
+        assert_eq!((m.owner, m.chase), (None, Some(9)));
+        // The standing start costs breath, so pushes cannot be strung together.
+        assert!(m.data.fitness[9].burst < 0.9);
+        // Not a pass, for either the count or the completion rate.
+        assert_eq!(m.data.passes, passes);
+        let v = w.bodies[id].linvel();
+        m.plan(p, v);
+        assert_eq!((m.roles[9], m.roles[20]), ("race", "race"));
+        let completed = m.data.completed;
+        m.acquire(first, &mut w.bodies[id]);
+        assert_eq!(m.data.mechanics.knocks_won, [won, 0]);
+        assert_eq!(m.data.completed, completed);
+        assert_eq!(m.chase, None);
+    }
+}
+
+#[test]
+fn push_and_chase_reaches_sprint_speed_and_regains_the_ball() {
+    let (mut m, p) = breakaway();
+    let d = m.field.dir(0);
+    m.players[20].pos = p + V::X * 6. - d * 4.;
+    let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    let b = &mut w.bodies[id];
+    b.set_translation(p + UP * R, true);
+    b.set_linvel(d * 4., true);
+    let push = m.knock(9, p).unwrap();
+    m.kick(b, 9, push);
+    let mut old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+    let mut top: f32 = 0.;
+    for _ in 0..3 * HZ {
+        m.tick += 1;
+        m.live(&mut w, id, &mut old);
+        top = top.max(m.players[9].vel.length());
+        if m.data.mechanics.knocks_won[0] > 0 {
+            break;
+        }
+    }
+    assert_eq!(m.data.mechanics.knocks_won, [1, 0]);
+    assert!(top > 6., "{top}");
+    let run = m.players[9].pos.distance(p);
+    assert!(run > 4., "{run}");
+    // Taken in stride, not stopped dead.
+    let after = w.bodies[id].linvel().length();
+    assert!(after > 3.8, "{after}");
+}
+
+#[test]
+fn sprints_need_distance_breath_and_a_rest_in_between() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let go = |m: &mut Match, far: f32| {
+        m.roles[10] = "burst";
+        m.targets[10] = m.players[10].pos + d * far;
+        m.choose_sprints(V::ZERO);
+        m.sprint[10]
+    };
+    m.players[10].pos = V::ZERO;
+    assert!(!go(&mut m, 4.));
+    assert!(go(&mut m, 12.));
+    assert!(m.pace(10, 6.4) > 7.);
+    // Keeps going until nearly there, then has to wait for the next one.
+    assert!(go(&mut m, 4.));
+    assert!(!go(&mut m, 1.));
+    assert!(!go(&mut m, 12.));
+    m.tick += 9 * HZ;
+    assert!(go(&mut m, 12.));
+    // Out of breath: the run becomes a jog.
+    m.winded[10] = true;
+    assert!(!go(&mut m, 12.));
+    assert!(m.pace(10, 6.4) < 5.);
+    assert_eq!(m.data.mechanics.sprints[0], 2);
+}
+
+#[test]
+fn beaten_defender_sprints_back_but_slower_than_the_attacker() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    m.owner = Some(9);
+    let p = d * 15.;
+    m.roles[14] = "retreat";
+    m.targets[14] = d * 35.;
+    m.players[14].pos = p - d * 8.;
+    m.choose_sprints(p);
+    assert!(m.sprint[14]);
+    m.roles[9] = "burst";
+    m.sprint[9] = true;
+    assert!(m.pace(14, 3.45) > 6.5 && m.pace(14, 3.45) < m.pace(9, 6.4));
+    // Still goal side: no need.
+    let mut m = open_play();
+    m.owner = Some(9);
+    m.roles[14] = "retreat";
+    m.targets[14] = d * 40.;
+    m.players[14].pos = p + d * 8.;
+    m.choose_sprints(p);
+    assert!(!m.sprint[14]);
+}

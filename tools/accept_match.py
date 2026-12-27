@@ -53,7 +53,7 @@ for index, trial in enumerate(tests):
     for e in history:
         assert all(math.isfinite(x) for x in e["ball"])
         if e["target"] is not None:
-            assert e["target"] != e["player"] and e["target"]//n == e["team"]
+            assert (e["target"] == e["player"]) == (e["kind"] == "knock") and e["target"]//n == e["team"]
     py, = football_sim.matches([trial[:-1]], seconds=seconds)
     assert py[:-1] == tuple(result[k] for k in ("score","possession","passes","completed","shots","turnovers"))
     assert py[-1] == [(e["tick"],e["kind"],e["team"]) for e in history]

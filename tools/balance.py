@@ -24,7 +24,8 @@ RANGES = {"goals": (1.5, 4.5), "shots": (16, 36), "completion": (.70, .90)}
 CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "winded",
            "driving", "long_shots", "overlaps", "bylines", "cutbacks",
            "cutbacks_completed", "box_arrivals", "box_marked", "overlaps_tracked", "handovers",
-           "cuts", "cut_shots", "one_twos", "one_twos_completed")
+           "cuts", "cut_shots", "one_twos", "one_twos_completed",
+           "knocks", "knocks_won", "sprints")
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--seeds", type=int, default=8, help="seeds per ordered pairing and kickoff")

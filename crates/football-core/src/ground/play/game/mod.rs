@@ -5,6 +5,7 @@ mod defence;
 mod fitness;
 mod noise;
 mod rules;
+mod sprint;
 mod touch;
 use combos::Wall;
 use defence::Defence;
@@ -137,6 +138,12 @@ pub struct Mechanics {
     /// Return passes to a wide player who ran on after giving the ball.
     pub one_twos: [u32; 2],
     pub one_twos_completed: [u32; 2],
+    /// Ball pushed into space by a carrier who then runs after it.
+    pub knocks: [u32; 2],
+    /// Of those, reached first by the same player.
+    pub knocks_won: [u32; 2],
+    /// Sprints chosen by players without the ball.
+    pub sprints: [u32; 2],
 }
 #[derive(Serialize)]
 pub struct Sample {
@@ -170,6 +177,11 @@ struct Match {
     // The present carrier has cut inside.
     has_cut: bool,
     wall: Option<Wall>,
+    // Running after their own push.
+    chase: Option<usize>,
+    sprint: Vec<bool>,
+    // Earliest tick of the next sprint.
+    ready: Vec<u32>,
     trial: Option<(usize, u32)>,
     keepers: [Keeper; 2],
     held: bool,
@@ -218,6 +230,9 @@ impl Match {
             at_byline: false,
             has_cut: false,
             wall: None,
+            chase: None,
+            sprint: vec![false; 2 * c.size],
+            ready: vec![0; 2 * c.size],
             tick: 0,
             owner: None,
             last: 0,
@@ -367,6 +382,8 @@ impl Match {
         self.at_byline = false;
         self.has_cut = false;
         self.wall = None;
+        self.chase = None;
+        self.sprint.fill(false);
         self.dead = Some(s);
         self.since = self.tick;
         ball.set_translation(s.spot, true);
@@ -586,7 +603,13 @@ impl Match {
                     && (hunt[0] == i || self.pending == Some(i))
                 {
                     let t = (dist / (6. + flat(v).length())).clamp(0.02, 0.78);
-                    let target = flat(p + v * t) - dir * 0.12;
+                    let target = if self.chase.is_some() {
+                        // Both sides flat out after the push: match the ball's
+                        // own speed plus whatever closes the gap.
+                        r.pos + flat(v) / 3.6 + flat(p - r.pos)
+                    } else {
+                        flat(p + v * t) - dir * 0.12
+                    };
                     ("race", target)
                 } else if let Some((_, spot)) = defence.cover.filter(|c| c.0 == i) {
                     ("cover", spot)
@@ -719,12 +742,15 @@ impl Match {
         let f = self.field;
         if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
             self.plan(p, v);
+            self.choose_sprints(p);
         }
-        for (i, r) in self.players.iter_mut().enumerate() {
-            let max = match self.roles[i] {
+        for i in 0..2 * f.n {
+            let usual = match self.roles[i] {
                 "carry" => 2.65,
                 "drive" => 4.9,
                 "cut" => 4.5,
+                // Take the ball in stride after a push.
+                "trap" if self.chase == Some(i) => 5.,
                 "trap" => 2.,
                 "race" => 7.35,
                 "press" => {
@@ -745,10 +771,12 @@ impl Match {
                 "drop" => 5.2,
                 _ => 3.45,
             };
+            let max = self.pace(i, usual);
             let factor = self.data.fitness[i].capacity();
+            let r = &mut self.players[i];
             let old = r.vel;
             let delta = self.targets[i] - r.pos;
-            let gain = if matches!(self.roles[i], "support" | "retreat") {
+            let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
                 0.8
             } else {
                 3.6
@@ -911,6 +939,12 @@ impl Match {
             ),
             "cross" => ((distance * 0.84 + 2.).clamp(12., 24.), 6.4, 9.),
             "long" => ((distance * 0.62 + 4.).clamp(14., 27.), 7.2, 5.),
+            "knock" => {
+                // Rolled off the instep. A sliding ball would lose a third of
+                // its speed to the grass at once.
+                let speed = distance * 0.25 + 5.2;
+                (speed, 0.3, speed / R * 0.8)
+            }
             "through" | "one_two" => ((distance * 0.45 + 6.).clamp(8., 17.), 0.65, 0.),
             "cutback" => ((distance * 0.5 + 7.).clamp(9., 16.), 0.5, 0.),
             "throw_in" => ((distance * 0.65).clamp(6., 14.), 4., 0.),
@@ -923,10 +957,15 @@ impl Match {
         }
         // Effective moving boot. Match the desired normal speed through the
         // shared finite-mass contact law; keep tangential motion and spin.
-        let normal = (dir * speed + UP * lift).normalize();
-        let boot = normal * (speed.hypot(lift) * (1. + MASS / 7.) / (1. + STRIKE.restitution));
-        // Compensate for the tangential velocity already in the carried ball.
         let incoming = ball.linvel();
+        let normal = (dir * speed + UP * lift).normalize();
+        let gain = (1. + STRIKE.restitution) / (1. + MASS / 7.);
+        let mut boot = normal * (speed.hypot(lift) / gain);
+        if plan.kind == "knock" {
+            // The ball already rolls along with the runner.
+            boot += normal * (normal.dot(incoming) * (1. - 1. / gain));
+        }
+        // Compensate for the tangential velocity already in the carried ball.
         let lateral = incoming - normal * normal.dot(incoming);
         let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
             - lateral.clamp_length_max(2.2) * MASS * 0.68;
@@ -941,11 +980,16 @@ impl Match {
         self.pending = plan.receiver;
         self.last = i;
         self.since = self.tick;
-        self.locked = self.tick + 20;
+        // A pushed ball has to get away before the same foot may take it again.
+        self.locked = self.tick + if plan.kind == "knock" { 54 } else { 20 };
         if plan.kind == "shot" {
             self.data.shots[team] += 1;
             let range = f.z - p.dot(f.dir(team));
             self.data.mechanics.long_shots[team] += u32::from(range > 18.);
+        } else if plan.kind == "knock" {
+            self.data.mechanics.knocks[team] += 1;
+            self.data.fitness[i].explode();
+            self.delivery = Default::default();
         } else {
             self.data.passes[team] += 1;
             self.delivery = (
@@ -972,6 +1016,7 @@ impl Match {
                 self.roles[j] == "overlap" && (self.players[j].pos - p).dot(f.dir(team)) > 1.
             }));
         }
+        self.chase = (plan.kind == "knock").then_some(i);
         // Closed down on the wing: give it to someone near and go.
         self.wall = plan
             .receiver
@@ -1024,6 +1069,9 @@ impl Match {
         self.crossing = None;
         self.at_byline = false;
         self.has_cut = false;
+        if self.chase.take() == Some(i) {
+            self.data.mechanics.knocks_won[team] += 1;
+        }
         self.wall = self.wall.filter(|w| w.partner == i);
         self.owner = Some(i);
         self.last = i;
@@ -1089,6 +1137,16 @@ impl Match {
         }
         // Closed down: play early, but only to a teammate who is really open.
         let early = !self.held && nearest < 2.2;
+        if self.strike.is_none()
+            && age >= 36
+            && age.is_multiple_of(12)
+            && give.is_none()
+            && r.pos.distance(flat(p)) < 0.54
+            && let Some(push) = self.knock(i, flat(p))
+        {
+            self.strike = Some((i, push, self.tick));
+            return;
+        }
         if self.strike.is_none()
             && age >= if early { wait.min(30) } else { wait }
             && age.is_multiple_of(12)

@@ -275,7 +275,7 @@ impl Match {
                 let ahead = f.course(team, flat(p), self.roles[i]);
                 let lead = (r.vel * 0.45 + ahead).normalize_or(ahead);
                 let aim = flat(r.pos + lead * 0.32 - p);
-                let stride = if matches!(self.roles[i], "drive" | "cut") {
+                let stride = if matches!(self.roles[i], "drive" | "cut") || self.chase == Some(i) {
                     5.4
                 } else {
                     3.3

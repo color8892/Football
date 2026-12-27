@@ -30,6 +30,10 @@ impl Fitness {
     pub(super) fn press(&mut self) {
         self.burst = (self.burst - DT * 0.06).max(0.);
     }
+    /// Standing start after a pushed ball: one is cheap, a string of them not.
+    pub(super) fn explode(&mut self) {
+        self.burst = (self.burst - 0.15).max(0.);
+    }
     pub(super) fn rest(&mut self, half: bool) {
         self.burst = if half {
             1.
