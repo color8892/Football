@@ -88,7 +88,17 @@ impl Match {
             _ => 1.65 * way.length(),
         };
         let chase = (gap - wish * 0.24) * 6.;
-        let role = if fast { "surge" } else { "guide" };
+        // With open grass ahead a sprint becomes a run with longer touches.
+        let role = match fast {
+            true if self.open_run(i, flat(p)).is_some() => "rush",
+            true => "surge",
+            false => "guide",
+        };
+        let push = if role == "rush" && push > 4. {
+            RUSH
+        } else {
+            push
+        };
         Some((role, r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6))
     }
     pub(super) fn ordered_pace(&self, i: usize) -> f32 {
@@ -184,7 +194,7 @@ impl Match {
         let sprint = match role {
             "race" => far > 0.5,
             "press" => style == Style::Press && far > 0.5,
-            "drive" | "beat" | "cut" => true,
+            "drive" | "beat" | "cut" | "rush" => true,
             "run" | "burst" | "break" | "overlap" | "near" | "far" | "spot" => far > 2.,
             "cover" | "mark" | "drop" => far > 8.,
             _ => false,
@@ -236,6 +246,7 @@ impl Match {
         let give = self.wall_pass(i, p).filter(|_| !self.held);
         if age >= 36
             && give.is_none()
+            && (self.roles[i] != "rush" || self.closest(i) < 3.)
             && let Some(plan) = self.knock(i, p)
         {
             return Some(plan);

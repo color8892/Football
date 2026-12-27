@@ -25,7 +25,7 @@ CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "wind
            "driving", "long_shots", "overlaps", "bylines", "cutbacks",
            "cutbacks_completed", "box_arrivals", "box_marked", "overlaps_tracked", "handovers",
            "cuts", "cut_shots", "one_twos", "one_twos_completed",
-           "knocks", "knocks_won", "sprints",
+           "knocks", "knocks_won", "rushes", "rushing", "sprints",
            "launches", "break_shots", "body_traps", "body_traps_kept", "shielding",
            "feints", "feints_won", "volleys", "headed_shots", "deliveries", "deliveries_won", "short_corners",
            "direct_free_kicks", "set_piece_goals", "penalties_scored", "advantages")
@@ -89,9 +89,10 @@ for a, b in itertools.combinations_with_replacement(STYLES, 2):
 
 content = {k: mean(sum(m["mechanics"][k]) for m in matches) for k in CONTENT}
 content["driving"] /= 120
+content["rushing"] /= 120
 events = {k: mean(m["counts"][k] for m in matches)
           for k in ("cross", "header", "corner", "offside", "free_kick", "penalty", "tackle", "second_ball")}
-print("per match:", "  ".join(f"{k} {v:.1f}" for k, v in (content | events).items()), " (driving in seconds)")
+print("per match:", "  ".join(f"{k} {v:.1f}" for k, v in (content | events).items()), " (driving and rushing in seconds)")
 frozen = [m for m in matches if m["quiet"] > 12]
 print(f"longest quiet spell {max(m['quiet'] for m in matches):.1f} s")
 failures += [f"frozen {m['quiet']:.0f} s: {m['blue']} v {m['red']} seed {m['seed']}" for m in frozen]

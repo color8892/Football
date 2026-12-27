@@ -129,7 +129,7 @@ impl Match {
             let strike = self.strike.filter(|(id, _, _)| *id == i);
             let course = if let Some(c) = self.pilot[i] {
                 c.way(dir).normalize_or(r.face)
-            } else if matches!(self.roles[i], "shield" | "feint" | "beat") {
+            } else if matches!(self.roles[i], "shield" | "feint" | "beat" | "rush") {
                 self.guard
             } else {
                 f.course(team, flat(p), self.roles[i])
@@ -329,7 +329,7 @@ impl Match {
                 // The ball remains free between actual swept foot contacts.
                 let ahead = if let Some(way) = self.ordered_way(i) {
                     way
-                } else if matches!(self.roles[i], "shield" | "feint" | "beat") {
+                } else if matches!(self.roles[i], "shield" | "feint" | "beat" | "rush") {
                     self.guard
                 } else {
                     f.course(team, flat(p), self.roles[i])
@@ -343,8 +343,18 @@ impl Match {
                 } else {
                     3.3
                 };
-                let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride);
-                let limit = if controlling {
+                let rush = controlling && self.roles[i] == "rush";
+                let desired = if rush {
+                    // Out of the way of the legs, to be met again in stride.
+                    let pace = r.vel.length();
+                    let side = aim - ahead * aim.dot(ahead);
+                    ahead * (pace + 1.7 - 0.1 * pace).min(8.) + side * 1.5
+                } else {
+                    (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride)
+                };
+                let limit = if rush {
+                    6.
+                } else if controlling {
                     3.8
                 } else {
                     15. * self.data.fitness[i].capacity()
@@ -409,8 +419,9 @@ impl Match {
                     // even if this player then fails to bring it under control.
                     self.offside = f.offside(team, p, &self.players) & !(1 << i);
                 }
+                let rush = controlling && self.roles[i] == "rush";
                 self.players[i].cooldown = 0.14;
-                self.locked = self.tick + 10;
+                self.locked = self.tick + if rush { 24 } else { 10 };
             } else if matches!(action, "chest" | "thigh") {
                 self.cushion = Some(Cushion {
                     player: i,

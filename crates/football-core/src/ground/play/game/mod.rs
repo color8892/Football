@@ -1,5 +1,6 @@
 //! Continuous two-ended match. Tactical decisions at 20 Hz, physics at 120 Hz.
 use super::*;
+use sprint::RUSH;
 mod body;
 mod combos;
 mod counter;
@@ -158,6 +159,10 @@ pub struct Mechanics {
     pub knocks: [u32; 2],
     /// Of those, reached first by the same player.
     pub knocks_won: [u32; 2],
+    /// Runs at pace with the ball that last a second or more.
+    pub rushes: [u32; 2],
+    /// Ticks spent on them.
+    pub rushing: [u32; 2],
     /// Sprints chosen by players without the ball.
     pub sprints: [u32; 2],
     /// Balls taken down on the chest or thigh.
@@ -224,6 +229,8 @@ struct Match {
     at_byline: bool,
     // The present carrier has cut inside.
     has_cut: bool,
+    /// Ticks the present run at pace with the ball has lasted.
+    rush: u32,
     wall: Option<Wall>,
     // Running after their own push.
     chase: Option<usize>,
@@ -307,6 +314,7 @@ impl Match {
             crossing: None,
             at_byline: false,
             has_cut: false,
+            rush: 0,
             wall: None,
             chase: None,
             won: None,
@@ -677,8 +685,18 @@ impl Match {
                         if let Some((_, way)) = trick {
                             self.guard = way;
                         }
+                        let rush = if trick.is_some() || cut || guard.is_some() {
+                            None
+                        } else {
+                            self.open_run(i, flat(p))
+                        };
+                        if let Some(way) = rush {
+                            self.guard = way;
+                        }
                         let role = if let Some((role, _)) = trick {
                             role
+                        } else if rush.is_some() {
+                            "rush"
                         } else if cut {
                             "cut"
                         } else if guard.is_some() {
@@ -693,7 +711,7 @@ impl Match {
                             let wish = if let Some((role, way)) = trick {
                                 // Slow down to sell it, then go.
                                 if role == "feint" { way * 0.3 } else { way }
-                            } else if let Some(way) = guard {
+                            } else if let Some(way) = guard.or(rush) {
                                 way
                             } else if cut {
                                 f.diagonal(team, flat(p)) * 1.4 + escape * 0.3
@@ -715,7 +733,9 @@ impl Match {
                             // Only accelerate behind the ball. Otherwise the
                             // runner overtakes it and settles out of reach.
                             let beat = trick.is_some_and(|t| t.0 == "beat");
-                            let push = if (drive || beat) && gap.dot(wish) > 0.12 {
+                            let push = if rush.is_some() && gap.dot(wish) > 0.12 {
+                                RUSH
+                            } else if (drive || beat) && gap.dot(wish) > 0.12 {
                                 4.2
                             } else {
                                 1.65
@@ -871,6 +891,7 @@ impl Match {
                         | "free"
                         | "guide"
                         | "surge"
+                        | "rush"
                 ) {
                     f.overrun(target)
                 } else {
@@ -915,14 +936,22 @@ impl Match {
             self.plan(p, v);
             self.choose_sprints(p);
         }
+        // A carrier at full pace is met at pace.
+        let rushed = self
+            .owner
+            .filter(|&o| self.roles[o] == "rush")
+            .map(|o| o / f.n);
         for i in 0..2 * f.n {
+            let chased = rushed.is_some_and(|t| t != i / f.n);
             let usual = match self.roles[i] {
+                "contain" | "press" | "cover" | "drop" | "retreat" | "mark" if chased => 6.4,
                 "carry" => 2.65,
                 "shield" => 2.2,
                 "feint" => 1.6,
                 "beat" => 5.4,
                 "drive" | "surge" => 4.9,
                 "guide" | "free" => self.ordered_pace(i),
+                "rush" => RUSH,
                 "cut" => 4.5,
                 // Take the ball in stride after a push.
                 "trap" if self.chase == Some(i) => 5.,
@@ -1299,6 +1328,7 @@ impl Match {
         self.crossing = None;
         self.at_byline = false;
         self.has_cut = false;
+        self.rush = 0;
         if self.chase.take() == Some(i) {
             self.data.mechanics.knocks_won[team] += 1;
         }
@@ -1327,7 +1357,9 @@ impl Match {
         let f = self.field;
         let team = i / f.n;
         let age = self.tick - self.since;
-        if !self.held && (r.pos.distance(flat(p)) > 0.88 || p.y > 0.48) {
+        // At pace the ball runs further ahead, and still belongs to nobody else.
+        let leash = if self.roles[i] == "rush" { 2.4 } else { 0.88 };
+        if !self.held && (r.pos.distance(flat(p)) > leash || p.y > 0.48) {
             self.finish_hold();
             self.owner = None;
             self.since = self.tick;
@@ -1336,6 +1368,13 @@ impl Match {
         self.data.possession[team] += 1;
         self.data.mechanics.shielding[team] += u32::from(self.roles[i] == "shield");
         self.data.mechanics.driving[team] += u32::from(self.roles[i] == "drive");
+        if self.roles[i] == "rush" {
+            self.rush += 1;
+            self.data.mechanics.rushing[team] += 1;
+            self.data.mechanics.rushes[team] += u32::from(self.rush == HZ);
+        } else {
+            self.rush = 0;
+        }
         let byline = !self.held && i % f.n != 0 && f.byline(team, flat(p));
         if byline && !self.at_byline {
             self.at_byline = true;
@@ -1389,6 +1428,8 @@ impl Match {
             && age >= 36
             && age.is_multiple_of(12)
             && give.is_none()
+            // With nobody close the ball stays at the feet.
+            && (self.roles[i] != "rush" || self.closest(i) < 3.)
             && r.pos.distance(flat(p)) < 0.54
             && let Some(push) = self.knock(i, flat(p))
         {

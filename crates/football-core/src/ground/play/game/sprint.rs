@@ -2,7 +2,63 @@ use super::*;
 /// Off-ball sprint speeds at full fitness, m/s.
 const ATTACK: f32 = 7.5;
 const DEFENCE: f32 = 7.1;
+/// Top speed with the ball, still slower than without it.
+pub(super) const RUSH: f32 = 6.8;
 impl Match {
+    /// Open grass to run into with the ball at the feet, and the way through
+    /// it. Harder to start than to keep up.
+    pub(super) fn open_run(&self, i: usize, p: V) -> Option<V> {
+        let f = self.field;
+        let team = i / f.n;
+        let r = self.players[i];
+        let going = self.roles[i] == "rush";
+        // A ball pushed ahead has to be caught up with first.
+        if going && !self.held && p.distance(r.pos) > 0.75 {
+            return Some(self.guard);
+        }
+        let (room, breath, pace) = if going {
+            (5., 0.35, 0.)
+        } else {
+            (15., 0.65, 2.2)
+        };
+        if self.held
+            || i.is_multiple_of(f.n)
+            || self.winded[i]
+            || self.data.fitness[i].burst < breath
+            || r.vel.length() < pace
+            // Settle the ball first.
+            || !going && self.tick < self.since + 24
+        {
+            return None;
+        }
+        let ahead = f.heading(team, p);
+        let mut best = None;
+        let mut high = room;
+        for angle in [0., 0.25, -0.25, 0.5, -0.5] {
+            let way = Rotation::from_rotation_y(angle) * ahead;
+            let end = p + way * room.min(8.);
+            if end.x.abs() > f.x - 2. || end.dot(f.dir(team)) > f.z - 9. {
+                continue;
+            }
+            // Distance to the first opponent who can step into the way.
+            let clear = f
+                .ids(1 - team)
+                .filter_map(|j| {
+                    let gap = self.players[j].pos - r.pos;
+                    let on = gap.dot(way);
+                    let off = (gap - way * on).length();
+                    (on > -0.5 && off < 1.8 + on * 0.3).then_some(gap.length())
+                })
+                .fold(20., f32::min);
+            // Straight on unless another way is clearly better.
+            let worth = clear - angle.abs() * 6.;
+            if clear >= room && worth > high - f32::from(angle == 0.) * 3. {
+                high = worth;
+                best = Some(way);
+            }
+        }
+        best
+    }
     /// Push the ball into space and run after it. Nobody owns the ball on the
     /// way, so it is only offered when the carrier should win the race.
     pub(super) fn knock(&self, i: usize, p: V) -> Option<Plan> {

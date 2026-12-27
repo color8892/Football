@@ -539,6 +539,80 @@ fn carrier_drives_into_space_but_not_into_a_defender() {
     assert_eq!(m.roles[9], "carry");
 }
 
+/// A carrier on the run with the ball, opponents far behind.
+fn runaway() -> (Match, PhysicsWorld, RigidBodyHandle, Vec<Rig>) {
+    let mut m = open_play();
+    let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    let d = m.field.dir(0);
+    for (i, r) in m.players.iter_mut().enumerate() {
+        if i != 9 && i != 11 {
+            r.pos = V::X * (i as f32 * 2.5 - 27.) - d * 45.;
+        }
+    }
+    let start = -d * 20.;
+    m.players[9] = Runner::new(start, d, 0);
+    m.players[9].vel = d * 3.;
+    m.since = m.tick.saturating_sub(60);
+    let b = &mut w.bodies[id];
+    b.set_translation(start + d * 0.35 + UP * R, true);
+    b.set_linvel(d * 3., true);
+    b.set_angvel(UP.cross(d) * 3. / R, true);
+    let old = (0..22).map(|i| m.pose(i)).collect();
+    (m, w, id, old)
+}
+
+#[test]
+fn a_carrier_with_open_grass_runs_at_pace_and_keeps_the_ball() {
+    let (mut m, mut w, id, mut old) = runaway();
+    let d = m.field.dir(0);
+    let from = m.players[9].pos;
+    let (mut far, mut top) = (0_f32, 0_f32);
+    for _ in 0..3 * HZ {
+        m.tick += 1;
+        m.live(&mut w, id, &mut old);
+        assert_eq!(
+            m.owner,
+            Some(9),
+            "lost after {:.1} m",
+            (m.players[9].pos - from).dot(d)
+        );
+        far = far.max(flat(w.bodies[id].translation()).distance(m.players[9].pos));
+        top = top.max(m.players[9].vel.length());
+    }
+    let run = (m.players[9].pos - from).dot(d);
+    assert!(run > 15., "{run} m in three seconds");
+    assert!(top > 6. && top < RUSH * m.skills[9].pace + 0.1, "{top} m/s");
+    // Off the foot, but never a pass to nobody.
+    assert!((0.5..2.4).contains(&far), "{far}");
+    let touches = m.data.contacts.iter().filter(|c| c.player == 9).count();
+    assert!((4..16).contains(&touches), "{touches}");
+    assert_eq!(m.data.mechanics.rushes, [1, 0]);
+}
+
+#[test]
+fn running_at_pace_needs_room_and_breath() {
+    let (mut m, _, _, _) = runaway();
+    let d = m.field.dir(0);
+    let p = m.players[9].pos;
+    assert!(m.open_run(9, p).is_some());
+    // Somebody waits ahead: no start, but one already running goes on.
+    m.players[20].pos = p + d * 9.;
+    m.players[19].pos = p + d * 9. + V::X * 5.;
+    m.players[18].pos = p + d * 9. - V::X * 5.;
+    assert!(m.open_run(9, p).is_none());
+    m.roles[9] = "rush";
+    assert!(m.open_run(9, p).is_some());
+    m.players[20].pos = p + d * 3.;
+    m.players[19].pos = p + d * 3. + V::X * 1.5;
+    m.players[18].pos = p + d * 3. - V::X * 1.5;
+    assert!(m.open_run(9, p).is_none());
+    // The ball is caught up with before anything else.
+    assert!(m.open_run(9, p + d * 1.2).is_some());
+    let (mut m, _, _, _) = runaway();
+    m.data.fitness[9].burst = 0.4;
+    assert!(m.open_run(9, p).is_none());
+}
+
 #[test]
 fn edge_of_box_shot_needs_a_visible_gap() {
     let mut m = open_play();
