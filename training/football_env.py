@@ -13,8 +13,8 @@ SIGNALS = list(football_sim.SIGNALS)
 TEAM, OBS, MASK, ACTION = football_sim.SHAPE
 ACTS = ["keep", "pass", "through", "long", "cross", "shot", "knock"]
 # What a team gets for the things that happened since the last decision.
-REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.1, "completed": 0.03,
-           "shots": 0.01, "won": 0.02, "lost": -0.02, "saves": 0.0}
+REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
+           "shots": 0.0, "won": 0.02, "lost": -0.02, "saves": 0.0}
 BUILT_IN = np.array([0, 0, 0, -1, 0], np.float32)
 
 
@@ -25,6 +25,8 @@ class FootballEnv:
     the team's own side; act indexes ACTS, or is -1 to leave that player to the
     built-in tactics; mate is the receiver, 0 to 10. The mask holds 7 acts and
     11 receivers. Reward is shared by the team: [match, side].
+    Styles and starts may be several, as in red="press,wide"; matches take them
+    in turn.
     A finished match starts again by itself; `done` marks that step.
     """
 

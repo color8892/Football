@@ -530,12 +530,13 @@ fn floats<'py>(py: Python<'py>, v: &[f32]) -> Bound<'py, PyBytes> {
 struct Pitches {
     envs: Vec<env::Env>,
     options: Vec<Options>,
-    start: env::Start,
+    starts: Vec<env::Start>,
     sides: usize,
     threads: usize,
 }
 struct Row<'a> {
     env: &'a mut env::Env,
+    start: env::Start,
     options: &'a mut Options,
     actions: &'a [f32],
     obs: &'a mut [f32],
@@ -576,29 +577,42 @@ impl Pitches {
                 "count, stride and threads must be positive",
             ));
         }
-        let start = env::Start::parse(start).map_err(PyValueError::new_err)?;
+        let kinds = start
+            .split(',')
+            .map(|x| env::Start::parse(x).map_err(PyValueError::new_err))
+            .collect::<PyResult<Vec<_>>>()?;
+        // Changes slower than the styles, so that every pairing occurs.
+        let starts: Vec<_> = (0..count).map(|i| kinds[i / 4 % kinds.len()]).collect();
         let base = Options {
             size: env::TEAM,
             seconds,
-            blue: Style::parse(blue).map_err(PyValueError::new_err)?,
-            red: Style::parse(red).map_err(PyValueError::new_err)?,
             ..Options::default()
         };
+        // One style, or several with commas between, dealt out in turn.
+        let styles = |s: &str| {
+            s.split(',')
+                .map(|x| Style::parse(x).map_err(PyValueError::new_err))
+                .collect::<PyResult<Vec<_>>>()
+        };
+        let (blue, red) = (styles(blue)?, styles(red)?);
         // Every match walks through seeds of its own.
         let options: Vec<_> = (0..count as u32)
             .map(|i| Options {
                 seed: seed.wrapping_add(i * stride),
+                blue: blue[i as usize % blue.len()],
+                red: red[i as usize % red.len()],
                 ..base
             })
             .collect();
         let envs = options
             .iter()
-            .map(|&c| env::Env::new(c, start, false).map_err(PyValueError::new_err))
+            .zip(&starts)
+            .map(|(&c, &start)| env::Env::new(c, start, false).map_err(PyValueError::new_err))
             .collect::<PyResult<_>>()?;
         Ok(Self {
             envs,
             options,
-            start,
+            starts,
             sides: 1 + usize::from(both),
             threads,
         })
@@ -633,7 +647,7 @@ impl Pitches {
         let mut signals = vec![0.; n * sides * SIGNALS.len()];
         let mut done = vec![0.; n];
         let mut score = vec![0.; n * 2];
-        let (start, threads) = (self.start, self.threads.min(n));
+        let threads = self.threads.min(n);
         let mut rows: Vec<Row> = Vec::with_capacity(n);
         let mut o = obs.chunks_mut(wide * OBS);
         let mut m = mask.chunks_mut(wide * MASK);
@@ -642,9 +656,11 @@ impl Pitches {
         let mut d = done.iter_mut();
         let mut s = score.chunks_mut(2);
         let actions = orders.chunks(wide * ACTION);
-        for ((env, options), actions) in self.envs.iter_mut().zip(&mut self.options).zip(actions) {
+        let envs = self.envs.iter_mut().zip(&self.starts);
+        for (((env, &start), options), actions) in envs.zip(&mut self.options).zip(actions) {
             rows.push(Row {
                 env,
+                start,
                 options,
                 actions,
                 obs: o.next().unwrap(),
@@ -661,7 +677,7 @@ impl Pitches {
                 for part in rows.chunks_mut(size) {
                     scope.spawn(move || {
                         for row in part {
-                            row.run(sides, start, n as u32, looking);
+                            row.run(sides, n as u32, looking);
                         }
                     });
                 }
@@ -678,7 +694,7 @@ impl Pitches {
     }
 }
 impl Row<'_> {
-    fn run(&mut self, sides: usize, start: env::Start, count: u32, looking: bool) {
+    fn run(&mut self, sides: usize, count: u32, looking: bool) {
         use env::{ACTION, MASK, OBS, SIGNALS, TEAM};
         if !looking {
             let mut orders = [None; 2 * TEAM];
@@ -695,7 +711,8 @@ impl Row<'_> {
         if self.env.done() {
             *self.done = 1.;
             self.options.seed = self.options.seed.wrapping_add(count);
-            *self.env = env::Env::new(*self.options, start, false).expect("options were valid");
+            *self.env =
+                env::Env::new(*self.options, self.start, false).expect("options were valid");
         }
         for side in 0..sides {
             for (k, c) in self.env.expert(side).into_iter().enumerate() {

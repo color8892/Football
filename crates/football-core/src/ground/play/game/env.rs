@@ -32,6 +32,8 @@ pub enum Start {
     Open,
     /// Open play, blue on the ball in the attacking half.
     Attack,
+    /// The same for red.
+    Defend,
 }
 impl Start {
     pub fn parse(s: &str) -> Result<Self, &'static str> {
@@ -39,7 +41,8 @@ impl Start {
             "kickoff" => Ok(Self::Kickoff),
             "open" => Ok(Self::Open),
             "attack" => Ok(Self::Attack),
-            _ => Err("expected kickoff, open or attack"),
+            "defend" => Ok(Self::Defend),
+            _ => Err("expected kickoff, open, attack or defend"),
         }
     }
 }
@@ -51,7 +54,8 @@ struct Totals {
     shots: [u32; 2],
     saves: [u32; 2],
     control: Option<usize>,
-    z: f32,
+    /// How far the ball is up the pitch for blue, -1 to 1.
+    depth: f32,
 }
 pub struct Env {
     sim: Sim,
@@ -102,10 +106,10 @@ impl Env {
         let mut dice = Noise::new(c.seed ^ 0x5EED_BA11);
         let f = m.field;
         let mut roll = |a: f32, b: f32| a + (b - a) * dice.uniform();
-        let (team, depth) = if self.start == Start::Attack {
-            (0, roll(0.1, 0.72))
-        } else {
-            (usize::from(roll(0., 1.) < 0.5), roll(-0.6, 0.6))
+        let (team, depth) = match self.start {
+            Start::Attack => (0, roll(0.1, 0.72)),
+            Start::Defend => (1, roll(0.1, 0.72)),
+            _ => (usize::from(roll(0., 1.) < 0.5), roll(-0.6, 0.6)),
         };
         let spot = V::new(roll(-0.8, 0.8) * f.x, 0., 0.) + f.dir(team) * depth * f.z;
         for i in 0..2 * f.n {
@@ -168,7 +172,7 @@ impl Env {
             shots: m.data.shots,
             saves: m.data.saves,
             control: m.control,
-            z: self.sim.ball().translation().z,
+            depth: self.sim.ball().translation().dot(m.field.dir(0)) / m.field.z,
         }
     }
     /// Give the orders and play until the next decision. `None` leaves a
@@ -176,26 +180,28 @@ impl Env {
     pub fn step(&mut self, orders: &[Option<Command>; 2 * TEAM]) -> [[f32; SIGNALS.len()]; 2] {
         let before = self.totals();
         self.sim.m.pilot.copy_from_slice(orders);
-        let mut z = before.z;
         for _ in 0..PERIOD {
             if self.done() || !self.live() {
                 break;
             }
             self.tick();
-            if self.live() {
-                z = self.sim.ball().translation().z;
-            }
         }
         self.play_on();
         let now = self.totals();
         [0, 1].map(|t| {
             let more = |a: [u32; 2], b: [u32; 2], t: usize| (a[t] - b[t]) as f32;
-            let half = self.sim.m.field.z;
+            // Counted across restarts too: a ball hit over the goal line comes
+            // back with the goal kick, so wild shots gain nothing.
+            let gained_ground = now.depth - before.depth;
             let gained = before.control != now.control;
             [
                 more(now.score, before.score, t),
                 more(now.score, before.score, 1 - t),
-                (z - before.z) * self.sim.m.field.dir(t).z / half,
+                if t == 0 {
+                    gained_ground
+                } else {
+                    -gained_ground
+                },
                 more(now.completed, before.completed, t),
                 more(now.shots, before.shots, t),
                 f32::from(gained && now.control == Some(t)),
@@ -351,19 +357,29 @@ mod tests {
 
     #[test]
     fn orders_repeat_exactly_and_signals_add_up() {
-        let play = || {
-            let mut e = Env::new(options(60, 3), Start::Open, false).unwrap();
+        let play = |seed| {
+            let mut e = Env::new(options(120, seed), Start::Open, false).unwrap();
             let mut sum = [[0.; SIGNALS.len()]; 2];
+            let from = e.totals().depth;
             while !e.done() {
                 let orders = std::array::from_fn(|i| Some(e.expert(i / TEAM)[i % TEAM]));
                 for (a, b) in sum.iter_mut().zip(e.step(&orders)) {
                     a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
                 }
             }
-            (sum, e.finish().outcome)
+            // Progress adds up to where the ball went, whatever happened between.
+            let way = e.totals().depth - from;
+            assert!((sum[0][2] - way).abs() < 1e-3, "{} {way}", sum[0][2]);
+            let end = e.finish().outcome;
+            (sum, end)
         };
-        let (sum, end) = play();
-        assert_eq!((sum, &end), (play().0, &play().1));
+        // One with a goal kick, so that a restart is part of the sums.
+        let kick = |x: &Entry| x.kind == "goal_kick";
+        let (seed, (sum, end)) = (1..40)
+            .map(|seed| (seed, play(seed)))
+            .find(|(_, (_, end))| end.events.iter().any(kick))
+            .unwrap();
+        assert_eq!((sum, &end), (play(seed).0, &play(seed).1));
         for t in 0..2 {
             assert_eq!(sum[t][0], end.score[t] as f32);
             assert_eq!(sum[t][1], end.score[1 - t] as f32);
@@ -530,10 +546,12 @@ mod tests {
     fn starts_put_the_ball_at_the_right_feet() {
         let mut teams = [0; 2];
         for seed in 1..40 {
-            let e = Env::new(options(60, seed), Start::Attack, false).unwrap();
-            let p = e.sim.ball().translation();
-            assert_eq!(e.sim.m.owner.map(|o| o / TEAM), Some(0));
-            assert!(p.z * e.sim.m.field.dir(0).z > 0., "{}", p.z);
+            for (start, team) in [(Start::Attack, 0), (Start::Defend, 1)] {
+                let e = Env::new(options(60, seed), start, false).unwrap();
+                let p = e.sim.ball().translation();
+                assert_eq!(e.sim.m.owner.map(|o| o / TEAM), Some(team));
+                assert!(p.z * e.sim.m.field.dir(team).z > 0., "{}", p.z);
+            }
             let e = Env::new(options(60, seed), Start::Open, false).unwrap();
             teams[e.sim.m.owner.unwrap() / TEAM] += 1;
             for i in 0..22 {

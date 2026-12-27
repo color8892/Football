@@ -80,8 +80,16 @@ def tensor(x, device):
 
 
 def make(args, **kw):
-    kw = {"seconds": args.seconds, "start": args.start, "red": args.red, "seed": args.seed, **kw}
+    kw = {"seconds": args.seconds, "start": args.start, "red": args.red, "seed": args.seed,
+          "rewards": args.rewards, **kw}
     return FootballEnv(args.count, **kw)
+
+
+def decide(args, policy, obs, mask, calm=False):
+    """Orders of a policy, with some players left to the built-in tactics."""
+    out = policy.sample(policy.heads(obs, mask), calm)
+    out[..., args.built_in, :] = torch.from_numpy(BUILT_IN).to(out.device)
+    return out
 
 
 def imitate(args, policy, device):
@@ -147,20 +155,27 @@ def save(args, policy):
 
 
 def improve(args, policy, device):
-    env = make(args)
-    sides = env.sides
+    # In the first matches red is an earlier self, in the rest the built-in side.
+    mirror = int(args.count * args.mirror)
+    env = make(args, both=mirror > 0)
+    sides = 1
     # Reward alone soon trades passing for hopeful shots. Staying close to the
     # play it started from keeps the team a team.
     first = copy.deepcopy(policy)
+    rival = copy.deepcopy(policy)
     recent = []
+    learners = [k for k in range(TEAM) if k not in args.built_in]
     opt = torch.optim.Adam([{"params": [*policy.actor.parameters(), policy.spread], "lr": args.lr},
                             {"params": policy.critic.parameters(), "lr": 1e-3}])
-    obs, mask = env.reset()
+    both, both_mask = env.reset()
+    obs, mask = both[:, :1], both_mask[:, :1]
     gamma, lam = 0.995, 0.95
     began = time.time()
     for it in range(args.iterations):
         # The critic learns the value of the present play before it is changed.
         warm = it < args.warm
+        if it % args.refresh == 0:
+            rival.load_state_dict(policy.state_dict())
         shape = (args.steps, args.count, sides, TEAM)
         O = torch.empty(*shape, OBS, device=device)
         M = torch.empty(*shape, MASK, device=device)
@@ -177,9 +192,17 @@ def improve(args, policy, device):
                 C[t] = policy.sample(heads)
                 P[t] = policy.log_prob(heads, C[t])
                 V[t] = policy.critic(O[t]).squeeze(-1)
-                obs, mask, reward, done, info = env.step(C[t].cpu().numpy())
+                out = C[t].cpu().numpy()
+                out[:, :, args.built_in] = BUILT_IN
+                if mirror:
+                    them = decide(args, rival, tensor(both[:, 1], device),
+                                  tensor(both_mask[:, 1], device)).cpu().numpy()
+                    them[mirror:] = BUILT_IN
+                    out = np.concatenate([out, them[:, None]], 1)
+                both, both_mask, reward, done, info = env.step(out)
+                obs, mask, reward = both[:, :1], both_mask[:, :1], reward[:, :1]
                 R[t], D[t] = tensor(reward, device), tensor(done, device).float()
-                signals = signals + info["signals"].sum((0, 1))
+                signals = signals + info["signals"][mirror:, 0].sum(0)
             V[-1] = policy.critic(tensor(obs, device)).squeeze(-1)
             A = torch.empty_like(P)
             last = 0
@@ -188,7 +211,7 @@ def improve(args, policy, device):
                 delta = R[t][..., None] + gamma * V[t + 1] * live - V[t]
                 last = A[t] = delta + gamma * lam * live * last
             G = A + V[:-1]
-        flat = [x.flatten(0, 3) for x in (O, M, C, P, A, G)]
+        flat = [x[:, :, :, learners].flatten(0, 3) for x in (O, M, C, P, A, G)]
         kls, errors = [], []
         for _ in range(args.epochs):
             for pick in torch.randperm(len(flat[0]), device=device).split(args.batch):
@@ -218,7 +241,7 @@ def improve(args, policy, device):
         recent.append(signals)
         if it % 10 == 9 or it == args.iterations - 1:
             save(args, policy)
-            minutes = args.steps * args.count * sides / 600 * len(recent)
+            minutes = args.steps * (args.count - mirror) / 600 * len(recent)
             signals, recent = sum(recent), []
             print(f"{it + 1:4} {time.time() - began:5.0f} s  per minute: " + " ".join(
                 f"{k} {v / minutes:.3f}" for k, v in zip(SIGNALS, signals))
@@ -236,8 +259,8 @@ def evaluate(args, policy, device):
         while score is None:
             if name == "policy":
                 with torch.no_grad():
-                    heads = policy.heads(tensor(obs, device), tensor(mask, device))
-                    out = policy.sample(heads, calm=True).cpu().numpy()
+                    out = decide(args, policy, tensor(obs, device), tensor(mask, device),
+                                 calm=True).cpu().numpy()
             else:
                 out = np.tile(BUILT_IN, (args.count, 1, TEAM, 1))
             obs, mask, _, done, info = env.step(out)
@@ -265,7 +288,7 @@ def replay(args, policy, device):
         with torch.no_grad():
             o = tensor(np.frombuffer(obs, np.float32).reshape(-1, OBS), device)
             m = tensor(np.frombuffer(mask, np.float32).reshape(-1, MASK), device)
-            return policy.sample(policy.heads(o, m), calm=True).cpu().numpy().tobytes()
+            return decide(args, policy, o, m, calm=True).cpu().numpy().tobytes()
     text = football_sim.record(act, seconds=min(args.seconds, 300), start="kickoff",
                                blue="balanced", red=args.red, seed=args.seed)
     with open(args.out, "w") as f:
@@ -291,8 +314,17 @@ def main():
     ap.add_argument("--entropy", type=float, default=0.002)
     ap.add_argument("--anchor", type=float, default=0.01,
                     help="cost of moving away from the first policy")
+    ap.add_argument("--built-in", type=lambda s: [int(x) for x in s.split(",") if x],
+                    default=[0], help="players left to the built-in tactics, 0 is the keeper")
+    ap.add_argument("--rewards", default={},
+                    type=lambda s: {k: float(v) for k, v in (x.split("=") for x in s.split(","))},
+                    help="changes to the reward, as in shots=-0.03,completed=0.02")
+    ap.add_argument("--mirror", type=float, default=0.0,
+                    help="share of matches against an earlier self")
+    ap.add_argument("--refresh", type=int, default=20, help="iterations between earlier selves")
     ap.add_argument("--seconds", type=int, default=60)
-    ap.add_argument("--start", default="open", choices=["kickoff", "open", "attack"])
+    ap.add_argument("--start", default="open",
+                    help="kickoff, open, attack, defend, or several with commas")
     ap.add_argument("--red", default="balanced")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
