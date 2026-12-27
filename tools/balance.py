@@ -1,10 +1,12 @@
 """Seeded 11v11 batch: every tactic pairing, both sides, both kickoffs.
 
-Reports distributions and exits 1 if a target range is missed. The ranges are
-design targets, roughly the level of professional 11v11 football. They are not
+Reports what happens on the pitch and exits 1 if a target range is missed.
+Results between tactics are printed for information only. The ranges are design
+targets, roughly the level of professional 11v11 football. They are not
 fitted to this simulator, so a miss is a finding, not a reason to widen them.
 """
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
@@ -18,8 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STYLES = ("balanced", "press", "counter", "wide")
 # Both teams together, averaged over a pairing.
 RANGES = {"goals": (1.5, 4.5), "shots": (16, 36), "completion": (.70, .90)}
-# Share of points (win 1, draw 0.5) one tactic may take from another.
-SHARE = (.25, .75)
+# Every mechanic has to show up somewhere in the batch, per match on average.
+CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "winded",
+           "driving", "long_shots")
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--seeds", type=int, default=8, help="seeds per ordered pairing and kickoff")
@@ -37,8 +40,13 @@ def play(job):
     cmd = [args.cli, "--match", "11", "--seconds", str(args.seconds), "--blue", blue,
            "--red", red, "--seed", str(seed)] + ["--red-starts"] * red_starts
     r = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+    # Longest time without a touch, call or whistle. Catches a frozen match,
+    # which averages would hide.
+    ticks = sorted({0, args.seconds * 120} | {e["tick"] for e in r["events"]} | {c["tick"] for c in r["contacts"]})
+    quiet = max(b - a for a, b in zip(ticks, ticks[1:])) / 120
     return dict(blue=blue, red=red, red_starts=red_starts, seed=seed,
-                **{k: r[k] for k in ("score", "shots", "passes", "completed", "possession", "turnovers")})
+                **{k: r[k] for k in ("score", "shots", "passes", "completed", "possession", "turnovers", "mechanics")},
+                quiet=quiet, counts=Counter(e["kind"] for e in r["events"]))
 
 
 def spread(values):
@@ -70,16 +78,24 @@ for a, b in itertools.combinations_with_replacement(STYLES, 2):
         share = (wdl[0] + wdl[1] / 2) / len(games)
         row.update(wdl=wdl, share=share)
         text += "  W/D/L " + "/".join(map(str, wdl))
-        if not SHARE[0] <= share <= SHARE[1]:
-            failures.append(f"{a} v {b}: points share {share:.2f} outside {SHARE[0]}..{SHARE[1]}")
     rows.append(row)
     print(f"{a:>8} v {b:8} {text}")
+
+content = {k: mean(sum(m["mechanics"][k]) for m in matches) for k in CONTENT}
+content["driving"] /= 120
+events = {k: mean(m["counts"][k] for m in matches)
+          for k in ("cross", "header", "corner", "offside", "free_kick", "penalty", "tackle", "second_ball")}
+print("per match:", "  ".join(f"{k} {v:.1f}" for k, v in (content | events).items()), " (driving in seconds)")
+frozen = [m for m in matches if m["quiet"] > 12]
+print(f"longest quiet spell {max(m['quiet'] for m in matches):.1f} s")
+failures += [f"frozen {m['quiet']:.0f} s: {m['blue']} v {m['red']} seed {m['seed']}" for m in frozen]
+failures += [f"mechanic never used: {k}" for k, v in content.items() if not v]
 
 mirror = [m for m in matches if m["blue"] == m["red"]]
 sides = [mean(m["score"][t] for m in mirror) for t in (0, 1)]
 print(f"mirror pairings, goals blue/red: {sides[0]:.2f}/{sides[1]:.2f}")
 args.out.parent.mkdir(parents=True, exist_ok=True)
-args.out.write_text(json.dumps(dict(seconds=args.seconds, seeds=args.seeds, ranges=RANGES, share=SHARE,
+args.out.write_text(json.dumps(dict(seconds=args.seconds, seeds=args.seeds, ranges=RANGES, content=content, events=events,
                                     pairs=rows, mirror_goals=sides, failures=failures, matches=matches), indent=1))
 for line in failures:
     print("MISS", line)

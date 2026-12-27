@@ -25,6 +25,11 @@ impl Fitness {
     pub(super) fn capacity(self) -> f32 {
         0.52 + 0.27 * self.energy + 0.21 * self.burst
     }
+    /// Closing down costs more than the distance covered: short steps, turns
+    /// and duels. Roughly fifteen seconds of it empties the sprint reserve.
+    pub(super) fn press(&mut self) {
+        self.burst = (self.burst - DT * 0.06).max(0.);
+    }
     pub(super) fn rest(&mut self, half: bool) {
         self.burst = if half {
             1.

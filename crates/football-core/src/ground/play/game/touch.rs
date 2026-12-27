@@ -270,7 +270,8 @@ impl Match {
                 // The ball remains free between actual swept foot contacts.
                 let lead = (r.vel * 0.45 + f.dir(team)).normalize_or(f.dir(team));
                 let aim = flat(r.pos + lead * 0.32 - p);
-                let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(3.3);
+                let stride = if self.roles[i] == "drive" { 5.4 } else { 3.3 };
+                let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride);
                 let limit = if controlling {
                     3.8
                 } else {

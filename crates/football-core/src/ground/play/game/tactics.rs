@@ -111,7 +111,7 @@ impl Pitch {
         }
         self.clamp(target)
     }
-    fn lane(self, a: V, b: V, team: usize, players: &[Runner]) -> f32 {
+    pub fn lane(self, a: V, b: V, team: usize, players: &[Runner]) -> f32 {
         let delta = b - a;
         self.ids(1 - team)
             .map(|j| {
@@ -121,6 +121,79 @@ impl Pitch {
                 (r.pos + r.vel * dt.min(0.35)).distance(a + t * delta) - 2.4 * dt
             })
             .fold(12., f32::min)
+    }
+    /// Best ball into the space behind the defensive line. Only offered when
+    /// the runner should reach it before every defender and the goalkeeper.
+    fn through(
+        self,
+        i: usize,
+        p: V,
+        line: f32,
+        illegal: u32,
+        players: &[Runner],
+    ) -> Option<(f32, Plan)> {
+        let team = i / self.n;
+        let d = self.dir(team);
+        self.ids(team)
+            .skip(1)
+            .filter(|&j| j != i && illegal & (1 << j) == 0)
+            .filter_map(|j| {
+                let r = players[j];
+                let depth = r.pos.dot(d);
+                if depth < line - 7. || depth < p.dot(d) + 3. {
+                    return None;
+                }
+                let ahead = (6. + r.vel.dot(d).max(0.) * 1.2).min(self.z - 9. - depth);
+                if ahead < 5. {
+                    return None;
+                }
+                let b = self.clamp(r.pos + d * ahead);
+                let dist = p.distance(b);
+                if !(9.0..=34.).contains(&dist) || b.dot(d) < line + 2. {
+                    return None;
+                }
+                let arrive = |r: &Runner| ((b - r.pos - r.vel * 0.4).length()) / 6.8;
+                let margin = self
+                    .ids(1 - team)
+                    .map(|k| arrive(&players[k]))
+                    .fold(9., f32::min)
+                    - arrive(&r);
+                let open = self.lane(p, b, team, players);
+                if margin < 0.25 || open < 0. {
+                    return None;
+                }
+                let score = (b - p).dot(d) * 0.58 + open.min(4.) * 2.65 + margin * 5. - dist * 0.28;
+                Some((
+                    score,
+                    Plan {
+                        kind: "through",
+                        target: b,
+                        receiver: Some(j),
+                    },
+                ))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+    /// Where a teammate should move to give a pressed carrier an open angle.
+    pub fn show(self, i: usize, p: V, taken: Option<V>, players: &[Runner]) -> V {
+        let team = i / self.n;
+        let d = self.dir(team);
+        let from = players[i].pos;
+        let p = flat(p);
+        (0..12)
+            .map(|k| {
+                let (sin, cos) = (k as f32 * std::f32::consts::TAU / 12.).sin_cos();
+                self.clamp(p + (d * cos + side(d) * sin) * 9.)
+            })
+            .filter(|b| taken.is_none_or(|t| t.distance(*b) > 7.))
+            .map(|b| {
+                let score = self.lane(p, b, team, players).clamp(-3., 4.) * 2.
+                    + (b - p).dot(d) * 0.12
+                    - b.distance(from) * 0.45;
+                (score, b)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(from, |x| x.1)
     }
     pub fn decide(
         self,
@@ -146,6 +219,15 @@ impl Pitch {
         {
             return shot;
         }
+        // From the edge of the box, shoot only through a visible gap.
+        if restart.is_none()
+            && !i.is_multiple_of(self.n)
+            && left < 26.
+            && p.x.abs() < 14.
+            && self.lane(p, shot.target.lerp(p, 0.35), team, players) > 0.2
+        {
+            return shot;
+        }
         let cross = restart == Some("corner")
             || (left < 20. && p.x.abs() > self.x * 0.42 && restart != Some("throw"));
         let illegal = if matches!(restart, Some("corner" | "throw" | "goal_kick")) {
@@ -153,6 +235,7 @@ impl Pitch {
         } else {
             self.offside(team, p, players)
         };
+        let line = self.line(team, p, players);
         let mut best = None;
         let mut high = f32::NEG_INFINITY;
         for j in self.ids(team) {
@@ -205,6 +288,13 @@ impl Pitch {
                     receiver: Some(j),
                 });
             }
+        }
+        if restart.is_none()
+            && !cross
+            && let Some((score, plan)) = self.through(i, p, line, illegal, players)
+            && score > high
+        {
+            return plan;
         }
         let space = self.lane(p, p + d * 6., team, players);
         if restart.is_none() && !cross && !i.is_multiple_of(self.n) && space > 2. && high < 12. {

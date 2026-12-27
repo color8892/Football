@@ -379,7 +379,7 @@ func pose_play(a:Dictionary,b:Dictionary,u:float,time:float):
 	link(1,targets[1],neck,front)
 	link(2,neck,targets[0],front)
 	bone(3,targets[0],Basis(lateral,torso_axis,front))
-	var clip:="jog" if a.phase in ["run","dribble","rebound","race","carry","press","near","far","retreat","support","mark","overlap","cover","finish"] else "idle"
+	var clip:="jog" if a.phase in ["run","dribble","rebound","race","carry","press","near","far","retreat","support","mark","overlap","cover","finish","show","contain","drive"] else "idle"
 	var phase:=fposmod(time/library[clip].duration,1.)
 	if a.phase in ["rise","descend","land"]:
 		clip="jump"

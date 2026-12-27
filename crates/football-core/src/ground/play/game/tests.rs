@@ -413,3 +413,214 @@ fn kick_noise_is_small_unbiased_and_off_for_seed_zero() {
     assert!(turn.abs() < 0.001 && power.abs() < 0.001);
     assert!((spread.sqrt() - 0.026).abs() < 0.001);
 }
+
+// Eleven a side at kickoff shape, blue 9 on the ball near halfway.
+fn open_play() -> Match {
+    let mut m = Match::new(Options {
+        size: 11,
+        blue: Style::Balanced,
+        red: Style::Balanced,
+        ..Options::default()
+    });
+    for i in 0..22 {
+        m.players[i] = Runner::new(m.field.anchor(i), m.field.dir(i / 11), 0);
+    }
+    m.owner = Some(9);
+    m.last = 9;
+    m.control = Some(0);
+    m.tick = 600;
+    m
+}
+fn count(m: &Match, role: &str) -> usize {
+    m.roles.iter().filter(|&&r| r == role).count()
+}
+
+#[test]
+fn a_pressed_carrier_gets_two_separate_passing_options() {
+    let mut m = open_play();
+    let p = m.players[9].pos;
+    m.players[20].pos = p + V::X * 6.;
+    m.plan(p, V::ZERO);
+    assert_eq!(count(&m, "show"), 0);
+    m.players[20].pos = p + F * 2.;
+    m.plan(p, V::ZERO);
+    let spots: Vec<_> = (0..11).filter(|&i| m.roles[i] == "show").collect();
+    assert_eq!(spots.len(), 2);
+    let [a, b] = [m.targets[spots[0]], m.targets[spots[1]]];
+    assert!(a.distance(b) > 6.9);
+    for t in [a, b] {
+        assert!(m.field.lane(p, t, 0, &m.players) > 0.);
+    }
+}
+
+#[test]
+fn attackers_hold_the_line_against_a_high_defence() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    // The whole red back line steps up to ten metres past halfway.
+    for r in &mut m.players[12..] {
+        r.pos = d * 10. + V::X * r.pos.x;
+    }
+    let p = d * 4.;
+    m.players[9].pos = p;
+    m.plan(p, V::ZERO);
+    assert_eq!(count(&m, "run"), 1);
+    let line = m.field.line(0, p, &m.players);
+    assert!((line - 10.).abs() < 1e-3);
+    for i in 1..11 {
+        assert!(m.targets[i].dot(d) < line, "{i} {}", m.roles[i]);
+    }
+}
+
+#[test]
+fn through_ball_needs_space_that_the_runner_reaches_first() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    for (i, r) in m.players.iter_mut().enumerate().take(11).skip(1) {
+        r.pos = -d * 20. + V::X * (i as f32 * 3. - 16.);
+    }
+    for (i, r) in m.players.iter_mut().enumerate().take(22).skip(12) {
+        r.pos = d * 6. + V::X * (12. + i as f32);
+    }
+    m.players[12].pos = d * 12. + V::X * 20.;
+    let p = V::ZERO;
+    m.players[9].pos = p;
+    m.players[10].pos = d * 11. - V::X * 4.;
+    m.players[10].vel = d * 5.;
+    let decide = |m: &Match| m.field.decide(9, p, &m.players, Style::Balanced, None);
+    let plan = decide(&m);
+    assert_eq!((plan.kind, plan.receiver), ("through", Some(10)));
+    assert!(plan.target.dot(d) > m.field.line(0, p, &m.players) + 2.);
+    // A sweeping goalkeeper takes the same ball away.
+    m.players[11].pos = d * 22. - V::X * 4.;
+    assert_ne!(decide(&m).kind, "through");
+}
+
+#[test]
+fn long_pressing_winds_a_player_and_a_fresher_one_takes_over() {
+    let mut fit = Fitness::default();
+    let mut ticks = 0;
+    while fit.burst >= 0.35 {
+        fit.press();
+        fit.step(3., 0., false);
+        ticks += 1;
+    }
+    assert!((8 * HZ..20 * HZ).contains(&ticks), "{ticks}");
+
+    let mut m = open_play();
+    let p = m.players[9].pos;
+    m.players[20].pos = p + F * 1.5;
+    m.players[21].pos = p + F * 4.;
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[20], "press");
+    m.winded[20] = true;
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[21], "press");
+    assert_ne!(m.roles[20], "press");
+    // With nobody close enough to relieve them, they delay instead.
+    m.players[21].pos = p + F * 25.;
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[20], "contain");
+}
+
+#[test]
+fn carrier_drives_into_space_but_not_into_a_defender() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    for (i, r) in m.players.iter_mut().enumerate().take(22).skip(12) {
+        r.pos = d * 40. + V::X * (i as f32 * 2. - 34.);
+    }
+    let p = V::ZERO;
+    m.players[9].pos = p;
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[9], "drive");
+    m.players[20].pos = d * 6.;
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[9], "carry");
+}
+
+#[test]
+fn edge_of_box_shot_needs_a_visible_gap() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let p = d * (m.field.z - 22.);
+    m.players[9].pos = p;
+    for (i, r) in m.players.iter_mut().enumerate().take(22).skip(12) {
+        r.pos = p + V::X * (12. + i as f32);
+    }
+    let kind = |m: &Match| m.field.decide(9, p, &m.players, Style::Balanced, None).kind;
+    assert_eq!(kind(&m), "shot");
+    let keeper = m.players[11].pos;
+    let aim = d * m.field.z + V::X * if keeper.x > 0. { -2.65 } else { 2.65 };
+    m.players[12].pos = p + (aim - p).normalize() * 3.;
+    assert_ne!(kind(&m), "shot");
+}
+
+#[test]
+fn runner_goes_when_the_through_ball_is_being_struck() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let p = m.players[9].pos;
+    let target = d * 40.;
+    let plan = Plan {
+        kind: "through",
+        target,
+        receiver: Some(10),
+    };
+    m.plan(p, V::ZERO);
+    assert_ne!(m.targets[10], target);
+    m.strike = Some((9, plan, m.tick));
+    m.plan(p, V::ZERO);
+    assert_eq!((m.roles[10], m.targets[10]), ("run", target));
+}
+
+#[test]
+fn driving_carrier_recovers_a_ball_left_behind() {
+    let mut m = open_play();
+    let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    let d = m.field.dir(0);
+    for (i, r) in m.players.iter_mut().enumerate() {
+        if i != 9 {
+            r.pos = V::X * (i as f32 * 2.5 - 27.) - d * 30.;
+        }
+    }
+    // The carrier has overrun a stationary ball with nobody near.
+    m.players[9] = Runner::new(d * 0.45, d, 0);
+    m.since = m.tick;
+    let b = &mut w.bodies[id];
+    b.set_translation(UP * R, true);
+    b.set_linvel(V::ZERO, true);
+    b.set_angvel(V::ZERO, true);
+    let mut old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+    for _ in 0..3 * HZ {
+        m.tick += 1;
+        m.live(&mut w, id, &mut old);
+    }
+    assert!(!m.data.contacts.is_empty());
+    assert!(w.bodies[id].translation().dot(d) > 2.);
+}
+
+#[test]
+fn a_ball_resting_on_the_touchline_stays_in_play() {
+    for owned in [false, true] {
+        let mut m = open_play();
+        let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let d = m.field.dir(0);
+        let spot = V::X * m.field.x + d * 5.;
+        m.players[9] = Runner::new(spot - V::X * 0.5, d, 0);
+        m.owner = owned.then_some(9);
+        m.since = m.tick;
+        let b = &mut w.bodies[id];
+        b.set_translation(spot + UP * R, true);
+        b.set_linvel(V::ZERO, true);
+        b.set_angvel(V::ZERO, true);
+        let mut old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+        for _ in 0..4 * HZ {
+            m.tick += 1;
+            if m.live(&mut w, id, &mut old).is_some() {
+                break;
+            }
+        }
+        assert!(!m.data.contacts.is_empty(), "owned {owned}");
+    }
+}

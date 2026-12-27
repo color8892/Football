@@ -24,6 +24,8 @@ tests = [
     (7, "counter", "press", 231, 231, True, 180),
     (7, "balanced", "press", 231, 231, False, 180),
     (11, "press", "wide", 433, 433, False, 300),
+    # Long enough to include offside, which now takes a mistimed run.
+    (11, "press", "balanced", 433, 442, False, 1800),
 ]
 totals = Counter()
 rows = []
@@ -84,6 +86,6 @@ for index, trial in enumerate(tests):
         assert proc.returncode == 0 and "MATCH OK" in proc.stdout and "ERROR" not in proc.stdout, proc.stdout[-600:]
     print(n, blue, red, seconds, result["score"], "passes", result["passes"], "turnovers", result["turnovers"])
 assert all(totals[k] for k in ("goal","corner","throw","throw_in","offside","free_kick","parry",
-                               "tackle","cross","long","header","second_ball","shot"))
+                               "tackle","cross","long","through","header","second_ball","shot"))
 (OUT/"report.json").write_text(json.dumps(dict(totals=totals,matches=rows),indent=2))
 print("A12-A15 OK",len(rows),"matches",sum(t[-1]*120 for t in tests),"physics steps",totals)

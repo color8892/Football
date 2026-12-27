@@ -60,7 +60,8 @@ impl Pitch {
             Restart::new("free_kick", team, p)
         }
     }
-    pub fn offside(self, team: usize, p: V, players: &[Runner]) -> u32 {
+    /// Depth a player of `team` may occupy without being offside.
+    pub fn line(self, team: usize, p: V, players: &[Runner]) -> f32 {
         let dir = self.dir(team);
         let mut first = f32::NEG_INFINITY;
         let mut second = first;
@@ -73,7 +74,11 @@ impl Pitch {
                 second = second.max(d);
             }
         }
-        let line = second.max(p.dot(dir)).max(0.);
+        second.max(p.dot(dir)).max(0.)
+    }
+    pub fn offside(self, team: usize, p: V, players: &[Runner]) -> u32 {
+        let dir = self.dir(team);
+        let line = self.line(team, p, players);
         let mut mask = 0;
         for i in self.ids(team) {
             if players[i].pos.dot(dir) > line + 0.001 {
