@@ -38,10 +38,12 @@ impl Match {
                     .ids(1 - team)
                     .map(|j| {
                         let q = self.players[j];
-                        0.3 + ((q.pos + q.vel * 0.3).distance(target) - 0.7).max(0.) / 6.6
+                        let pace = 6.6 * self.skills[j].pace;
+                        0.3 + ((q.pos + q.vel * 0.3).distance(target) - 0.7).max(0.) / pace
                     })
                     .fold(f32::MAX, f32::min);
-                let margin = rival - (0.15 + reach / 6.2) - angle.abs() * 0.3;
+                let margin =
+                    rival - (0.15 + reach / (6.2 * self.skills[i].pace)) - angle.abs() * 0.3;
                 if margin > high && f.lane(p, target, team, &self.players) > 0.9 {
                     high = margin;
                     best = Some(Plan {
@@ -63,7 +65,7 @@ impl Match {
             let dir = f.dir(i / f.n);
             let far = self.targets[i].distance(r.pos);
             let reason = match self.roles[i] {
-                "burst" | "overlap" | "near" | "far" | "spot" | "run" => {
+                "burst" | "overlap" | "near" | "far" | "spot" | "run" | "break" => {
                     (self.targets[i] - r.pos).dot(dir) > 2.
                 }
                 "cover" | "mark" | "drop" => true,
@@ -96,7 +98,7 @@ impl Match {
     pub(super) fn pace(&self, i: usize, usual: f32) -> f32 {
         let attack = matches!(
             self.roles[i],
-            "burst" | "overlap" | "near" | "far" | "spot" | "run"
+            "burst" | "overlap" | "near" | "far" | "spot" | "run" | "break"
         );
         if self.sprint[i] {
             if attack { ATTACK } else { DEFENCE }

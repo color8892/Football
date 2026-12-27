@@ -29,10 +29,15 @@ impl Keeper {
         rig.points[5] = self.hands[0];
         rig.points[6] = self.hands[1];
     }
-    fn track(&mut self, rig: Rig, target: V, dir: V, dt: f32) {
+    pub(super) fn track(&mut self, rig: Rig, target: V, dir: V, active: bool, dt: f32) {
         let hip = rig.points[2];
         let offset = target - hip;
-        let lean = V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.68, 0.08);
+        // Upright until there is a ball to reach for.
+        let lean = if active {
+            V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.68, 0.08)
+        } else {
+            V::ZERO
+        };
         self.lean += (lean - self.lean).clamp_length_max(dt * 3.8);
         let chest = rig.points[1] + self.lean * 0.58;
         for k in 0..2 {
@@ -105,7 +110,13 @@ impl Match {
                 } else {
                     r.pos + dir * 0.45 + UP * 1.04
                 };
-                k.track(base, target, dir, DT * self.data.fitness[i].capacity());
+                k.track(
+                    base,
+                    target,
+                    dir,
+                    active,
+                    DT * self.data.fitness[i].capacity(),
+                );
             }
             if p.y > 0.44 || flat(p).distance(r.pos) > 1.15 || self.jump[i].is_some() {
                 continue;
@@ -116,7 +127,11 @@ impl Match {
             let carry = self.owner == Some(i);
             let receiving = self.trial.is_some_and(|(j, _)| i == j);
             let strike = self.strike.filter(|(id, _, _)| *id == i);
-            let course = f.course(team, flat(p), self.roles[i]);
+            let course = if matches!(self.roles[i], "shield" | "feint" | "beat") {
+                self.guard
+            } else {
+                f.course(team, flat(p), self.roles[i])
+            };
             let axis = if let Some((_, plan, _)) = strike {
                 (plan.target - flat(p)).normalize_or(dir)
             } else if receiving || carry {
@@ -231,6 +246,25 @@ impl Match {
                 });
                 return None;
             }
+            if self.volley.is_some_and(|(id, _)| id == i) && (3..=4).contains(&j) {
+                ball.set_translation(p, true);
+                self.kick(ball, i, self.volley_plan(i));
+                self.data.mechanics.volleys[team] += 1;
+                let after = ball.linvel();
+                ball.set_translation(p + after * (DT * (1. - first)), true);
+                self.data.contacts.push(Contact {
+                    tick: self.tick,
+                    fraction: first,
+                    player: i,
+                    part: PARTS[j],
+                    action: "shot",
+                    ball: p.to_array(),
+                    center: center.to_array(),
+                    before: v.to_array(),
+                    after: after.to_array(),
+                });
+                return None;
+            }
             let mut impulse = if j == 0 {
                 header::impulse(rel, n)
             } else {
@@ -244,9 +278,12 @@ impl Match {
                 || self.pending == Some(i);
             let action = if j >= 5 {
                 let k = &mut self.keepers[team];
+                // Straight at the body, even a firm shot sticks.
+                let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
+                let firm = if central { 20. } else { 14. };
                 let both = k.hands[0].distance(k.hands[1]) < 0.48;
                 let catch =
-                    both && k.recover <= self.tick && (v - r.vel).length() < 14. && p.y > 0.26;
+                    both && k.recover <= self.tick && (v - r.vel).length() < firm && p.y > 0.26;
                 if v.dot(f.dir(team)) < -1. {
                     let t = (-f.z - p.dot(f.dir(team))) / v.dot(f.dir(team));
                     let goal_line = p + v * t - UP * (4.905 * t * t);
@@ -272,14 +309,19 @@ impl Match {
             {
                 // Cushion with a compliant ankle, then meter the next touch.
                 // The ball remains free between actual swept foot contacts.
-                let ahead = f.course(team, flat(p), self.roles[i]);
+                let ahead = if matches!(self.roles[i], "shield" | "feint" | "beat") {
+                    self.guard
+                } else {
+                    f.course(team, flat(p), self.roles[i])
+                };
                 let lead = (r.vel * 0.45 + ahead).normalize_or(ahead);
                 let aim = flat(r.pos + lead * 0.32 - p);
-                let stride = if matches!(self.roles[i], "drive" | "cut") || self.chase == Some(i) {
-                    5.4
-                } else {
-                    3.3
-                };
+                let stride =
+                    if matches!(self.roles[i], "drive" | "cut" | "beat") || self.chase == Some(i) {
+                        5.4
+                    } else {
+                        3.3
+                    };
                 let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride);
                 let limit = if controlling {
                     3.8
@@ -288,6 +330,9 @@ impl Match {
                 };
                 out = v + (desired - v).clamp_length_max(limit);
                 if controlling { "dribble" } else { "trap" }
+            } else if self.cushions(i, j, v, p) {
+                out = self.cushioned(i, v);
+                if j == 1 { "chest" } else { "thigh" }
             } else {
                 "block"
             };
@@ -345,6 +390,17 @@ impl Match {
                 }
                 self.players[i].cooldown = 0.14;
                 self.locked = self.tick + 10;
+            } else if matches!(action, "chest" | "thigh") {
+                self.cushion = Some(Cushion {
+                    player: i,
+                    from: self.last,
+                    passed: self.pending.is_some(),
+                });
+                self.data.mechanics.body_traps[team] += 1;
+                self.offside = f.offside(team, p, &self.players) & !(1 << i);
+                self.last = i;
+                self.pending = Some(i);
+                self.locked = self.tick + 26;
             } else {
                 if self.owner.is_some() {
                     self.finish_hold();

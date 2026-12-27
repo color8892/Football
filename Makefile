@@ -45,6 +45,19 @@ motion: client/godot/motion.bin
 client/godot/motion.bin: tools/bake_motion.gd tools/bake_motion.sh Locomotion\ Pack.zip Soccer\ Game\ Pack.zip
 	sh tools/bake_motion.sh
 
+# Optional: only with the local character model.
+ifneq ($(wildcard Ch38_nonPBR.fbx),)
+motion: client/godot/player.scn
+endif
+
+client/godot/player.scn: tools/bake_player.gd tools/bake_player.sh Ch38_nonPBR.fbx
+	sh tools/bake_player.sh
+
+# Every clip of the pack has to be used by some real match.
+.PHONY: accept-motion
+accept-motion: build motion
+	python3 tools/accept_motion.py
+
 view-a3: motion duels demo
 	godot --path client/godot -- res://race.json --close
 

@@ -6,6 +6,12 @@ var clock_label:Label
 var banner:Label
 var total:=false
 var match_bank:Dictionary
+var plan:RefCounted
+var dressed:Array=[]
+var blobs:Array=[]
+const Character=preload("res://character.gd")
+const PARTS=["head","chest","hip","left_boot","right_boot","left_glove","right_glove"]
+const Moves=preload("res://moves.gd")
 
 func _ready():
 	var args:=OS.get_cmdline_user_args()
@@ -49,6 +55,10 @@ func _ready():
 		for j in 9:
 			box(Vector3(0,j*0.305,s*(z+1.5)),Vector3(7.4,0.022,0.022),chalk)
 	match_bank=FileAccess.open("res://motion.bin",FileAccess.READ).get_var()
+	# The character model is a local file. Without it the simple figures play.
+	var dress:PackedScene=load("res://player.scn") if FileAccess.file_exists("res://player.scn") and not args.has("--simple") else null
+	if dress!=null:
+		light()
 	for i in int(data.pitch.n)*2:
 		var actor:=PlayerRig.new()
 		add_child(actor)
@@ -57,12 +67,24 @@ func _ready():
 			for hand in [6,9]:
 				actor.oval(hand,Vector3.ZERO,Vector3.ONE*0.2,AMBER)
 		squad.append(actor)
+		if dress!=null:
+			var body:=Character.new()
+			add_child(body)
+			body.setup(dress,i<data.pitch.n,i%int(data.pitch.n)==0,i%int(data.pitch.n))
+			dressed.append(body)
+			var blob:=mesh(sphere(0.34),Vector3.ZERO,Color(0.02,0.09,0.08,0.45))
+			blob.scale=Vector3(1.,0.02,1.)
+			blob.material_override.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+			blobs.append(blob)
+			for item in actor.pieces:
+				item[1].visible=false
 	ball=mesh(sphere(0.11),Vector3.ZERO,ICE)
 	shade=mesh(sphere(0.18),Vector3.ZERO,INK)
 	shade.scale.y=0.04
 	for e in data.outcome.events:
 		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in"]:
 			cuts[ceili(e.tick/4.)]=true
+	plan=Moves.new(data,match_bank,cuts)
 	panel(0,0,1280,66,INK)
 	panel(0,657,1280,63,INK)
 	panel(35,20,5,26,MINT)
@@ -70,30 +92,113 @@ func _ready():
 	banner=label_at(465,19,19,"",MINT)
 	status=label_at(885,19,18,"",AMBER)
 	readout=label_at(35,676,15,"")
-	label_at(595,676,15,"C  Full pitch    Space  Pause    ← / →  Frame    R  Replay    S  Speed")
+	label_at(595,676,15,"C  Full pitch   N / B  Moves   Space  Pause   ← / →  Frame   R  Replay   S  Speed")
 	progress=panel(0,654,1,3,MINT)
 	update_pose()
 	if args.has("--check"):
 		paused=true
+		var touches:={}
+		for c in data.outcome.contacts:
+			var f:=int(c.tick/4)
+			for g in [f,f+1]:
+				touches["%d/%d"%[g,c.player]]=PARTS.find(c.part)
+		var furthest:=0.
+		var before:=[]
+		var jump:=[0.]
 		for index in data.frames.size():
 			cursor=index
 			update_pose()
 			for j in squad.size():
 				var actor:PlayerRig=squad[j]
+				var keeper:bool=j%int(data.pitch.n)==0
+				var hit:int=touches.get("%d/%d"%[index,j],-1)
+				var now:=[]
+				for k in 16:
+					now.append(actor.get_bone_global_pose(k).origin)
+				if index>0 and not cuts.has(index):
+					for k in 16:
+						var step:float=now[k].distance_to(before[j][k])
+						if step>jump[0]:
+							jump=[step,index,j,k,plan.current(j,index)]
+				if index==0:
+					before.append(now)
+				else:
+					before[j]=now
 				for k in 7:
 					var marker:=actor.play_marker(k)
-					if not marker.is_finite() or marker.distance_to(xyz(data.frames[index].players[j].points[k]))>0.0001:
-						push_error("Invalid match skeleton at %d / %d"%[index,j])
+					var gap:=marker.distance_to(xyz(data.frames[index].players[j].points[k]))
+					# Exact wherever the ball is met, and exact everywhere while
+					# no clip plays. Hands count only for a keeper near the ball.
+					var strict:bool=k==hit or actor.active<=0. and (k<5 or keeper and actor.wary>=1.)
+					if not marker.is_finite() or strict and gap>0.0001 or marker.y<0.:
+						push_error("Invalid match skeleton at %d / %d part %d off %.4f clip %s"%[index,j,k,gap,plan.current(j,index)])
 						get_tree().quit(1)
 						return
+					if k==2:
+						furthest=maxf(furthest,gap)
+		if furthest>1.9:
+			push_error("Body leaves the player's position by %.2f m"%furthest)
+			get_tree().quit(1)
+			return
+		var names:Array=plan.used.keys().filter(func(x): return plan.used[x]>0)
+		names.sort()
+		print("STEP ",jump)
+		print("CLIPS ",JSON.stringify(names))
 		print("MATCH OK ",squad.size()," players, ",data.frames.size()," frames")
 		get_tree().quit()
+
+# Jump to a move nobody has shown yet, close up. The same key steps on.
+var showing:Dictionary={}
+var gallery:Array=[]
+var page:=-1
+func next_move(way:int):
+	if gallery.is_empty():
+		var seen:={}
+		for k in squad.size():
+			for m in plan.moves[k]:
+				if not seen.has(m.clip) or m.last-m.first>seen[m.clip].move.last-seen[m.clip].move.first+3:
+					seen[m.clip]={"move":m,"player":k}
+		var names:=seen.keys()
+		names.sort()
+		for clip in names:
+			gallery.append(seen[clip])
+	if gallery.is_empty():
+		return
+	page=posmod(page+way,gallery.size())
+	showing=gallery[page]
+	cursor=maxf(0.,showing.move.first-6.)
+	paused=false
+	update_pose()
+
+func light():
+	var sun:=DirectionalLight3D.new()
+	sun.rotation=Vector3(-0.95,0.75,0)
+	sun.light_energy=1.15
+	sun.light_color=Color("#fff3dc")
+	sun.shadow_enabled=true
+	sun.directional_shadow_max_distance=70.
+	add_child(sun)
+	var air:=WorldEnvironment.new()
+	air.environment=Environment.new()
+	air.environment.background_mode=Environment.BG_COLOR
+	air.environment.background_color=INK
+	air.environment.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+	air.environment.ambient_light_color=Color("#cfe0ee")
+	air.environment.ambient_light_energy=0.75
+	add_child(air)
+	var fill:=DirectionalLight3D.new()
+	fill.rotation=Vector3(-0.5,-2.2,0)
+	fill.light_energy=0.35
+	fill.light_color=Color("#bcd4ff")
+	add_child(fill)
 
 func _unhandled_key_input(e):
 	if not e.pressed:
 		return
 	match e.keycode:
 		KEY_C: total=not total
+		KEY_N: next_move(1)
+		KEY_B: next_move(-1)
 		KEY_SPACE,KEY_LEFT,KEY_RIGHT,KEY_ESCAPE,KEY_R,KEY_S: super._unhandled_key_input(e)
 
 # Average ball position around the cursor, half a second each way. It depends
@@ -121,6 +226,17 @@ func place_camera():
 		camera.look_at(Vector3.ZERO)
 		return
 	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
+	if not showing.is_empty():
+		if cursor>showing.move.last+12. or cursor<showing.move.first-12.:
+			showing={}
+		else:
+			var body:Vector3=squad[showing.player].get_bone_global_pose(0).origin
+			var face:=xyz(data.frames[int(showing.move.at)].players[showing.player].face)
+			camera.fov=30.
+			body.y=0.95
+			camera.position=body+(face.cross(Vector3.UP)*0.85+face*0.55).normalized()*7.+Vector3.UP*1.1
+			camera.look_at(body)
+			return
 	camera.fov=30.
 	var target:=follow()
 	target.x=clampf(target.x,-data.pitch.x+4,data.pitch.x-4)
@@ -136,8 +252,30 @@ func update_pose():
 	var a=data.frames[i]
 	var b=data.frames[j]
 	for k in squad.size():
-		squad[k].pose_play(a.players[k],b.players[k],u,cursor/30.)
+		squad[k].pose_match(a.players[k],b.players[k],u,i+u,plan,k)
+	for k in dressed.size():
+		dressed[k].follow(squad[k])
+		blobs[k].position=dressed[k].position+Vector3.UP*0.015
 	ball.position=xyz(a.ball).lerp(xyz(b.ball),u)
+	# A ball in the hands moves with the hands on screen. The rules also put it
+	# on the line until a throw is taken.
+	for hold in plan.carried:
+		if cursor<hold[1] or cursor>hold[2]+7.:
+			continue
+		var actor:PlayerRig=squad[hold[0]]
+		var trunk:=actor.get_bone_global_pose(1).basis
+		var hands:=(actor.get_bone_global_pose(6).origin+actor.get_bone_global_pose(9).origin)*0.5
+		var m=plan.current(hold[0],cursor)
+		var grip:=1.
+		if m!=null and m.clip=="throw in":
+			grip=plan.weight(m,cursor)
+			hands+=trunk.y*0.06
+		else:
+			grip=smoothstep(hold[1],hold[1]+4.,cursor)
+			hands+=trunk.z*0.07
+		# Out of the hand and onto its real path.
+		grip*=1.-smoothstep(hold[2],hold[2]+7.,cursor)
+		ball.position=ball.position.lerp(hands,grip)
 	shade.position=Vector3(ball.position.x,0.02,ball.position.z)
 	place_camera()
 	var scores:=[0,0]
@@ -150,6 +288,6 @@ func update_pose():
 		last=e.kind.to_upper().replace("_"," ")
 	clock_label.text="BLUE   %d    –    %d   RED       %02d:%02d"%[scores[0],scores[1],int(cursor/1800.),int(cursor/30.)%60]
 	banner.text="%d v %d    /    %03d   ·   %03d"%[data.pitch.n,data.pitch.n,data.pitch.shapes[0],data.pitch.shapes[1]]
-	status.text=last
+	status.text=last if showing.is_empty() else "%d/%d  %s"%[page+1,gallery.size(),showing.move.clip]
 	progress.size.x=1280*cursor/(data.frames.size()-1)
 	readout.text="%s    /    %s   vs   %s     /     %s"%["PAUSED" if paused else "%.2fx"%speed,data.options.blue.to_upper(),data.options.red.to_upper(),"FREE BALL" if a.owner==null else "PLAYER %02d    ENERGY %d%%"%[a.owner+1,roundi(a.energy[int(a.owner)]*100)]]

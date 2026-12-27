@@ -1135,3 +1135,436 @@ fn beaten_defender_sprints_back_but_slower_than_the_attacker() {
     m.choose_sprints(p);
     assert!(!m.sprint[14]);
 }
+
+#[test]
+fn counter_block_holds_the_box_and_leaves_the_strikers_up() {
+    let f = open_play().field;
+    let d = f.dir(0);
+    // The opponents have the ball on the goal line.
+    let depth = |i| f.shape(i, d * -50., false, Style::Counter).dot(d) + f.z;
+    for back in 1..5 {
+        assert!((8.5..13.).contains(&depth(back)), "{back}: {}", depth(back));
+    }
+    // The wingers help out. Only the centre forward waits for the break.
+    for i in [5, 6, 7, 8, 10] {
+        assert!(
+            (depth(1) + 2.0..28.).contains(&depth(i)),
+            "{i}: {}",
+            depth(i)
+        );
+    }
+    assert!(depth(9) > 38., "{}", depth(9));
+}
+
+/// Blue counter team has just won the ball; striker 9 is level with a lone
+/// defender who stands `off` metres to the side.
+fn regain() -> (Match, V, V) {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let p = -d * 25.;
+    for (i, r) in m.players.iter_mut().enumerate() {
+        *r = Runner::new(-d * 30. + V::X * (i as f32 - 10.), d, 0);
+    }
+    m.players[6] = Runner::new(p, d, 0);
+    m.players[9] = Runner::new(-d * 5., d, 0);
+    m.players[9].vel = d * 5.;
+    m.players[11].pos = d * 50.;
+    m.styles[0] = Style::Counter;
+    m.owner = Some(6);
+    m.control = Some(0);
+    m.won = Some(m.tick);
+    (m, p, d)
+}
+
+#[test]
+fn counter_plays_into_space_only_when_the_runner_gets_there_first() {
+    let (mut m, p, d) = regain();
+    let plan = m.launch(6, p).unwrap();
+    assert_eq!(plan.receiver, Some(9));
+    assert!((plan.target - m.players[9].pos).dot(d) > 5.);
+    // A defender waiting in that space.
+    m.players[14].pos = d * 12.;
+    m.players[15].pos = d * 2.;
+    assert!(m.launch(6, p).is_none());
+    // Too late, or not a counter team.
+    let (mut m, p, _) = regain();
+    m.tick += 7 * HZ;
+    assert!(m.launch(6, p).is_none());
+    let (mut m, p, _) = regain();
+    m.styles[0] = Style::Balanced;
+    assert!(m.launch(6, p).is_none());
+}
+
+#[test]
+fn chest_and_thigh_bring_a_pass_down_but_a_shot_just_hits_the_body() {
+    for (part, height, action) in [(1, 0., "chest"), (2, 0., "thigh")] {
+        for (speed, clean) in [(9., true), (28., false)] {
+            let (mut m, mut w, id) = setup_game();
+            m.dead = None;
+            m.tick = 100;
+            m.owner = None;
+            m.last = 6;
+            m.pending = Some(5);
+            let d = m.field.dir(0);
+            m.players[5] = Runner::new(V::ZERO, d, 0);
+            m.roles[5] = "race";
+            for j in (0..14).filter(|&j| j != 5) {
+                m.players[j].pos = V::X * (8. + j as f32);
+            }
+            let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+            let at = old[5].points[part] + UP * height;
+            let start = at + d * 0.42;
+            let b = &mut w.bodies[id];
+            b.set_translation(start - d * (speed * DT), true);
+            b.set_linvel(-d * speed, true);
+            let mut from = start;
+            for _ in 0..12 {
+                m.contacts(b, from, &old);
+                if !m.data.contacts.is_empty() {
+                    break;
+                }
+                from = b.translation();
+                b.set_translation(from - d * (speed * DT), true);
+            }
+            let c = &m.data.contacts[0];
+            assert_eq!(c.action, if clean { action } else { "block" });
+            let after = flat(b.linvel());
+            if clean {
+                assert!(after.length() < 2., "{after}");
+                assert!(after.dot(d) > 0.);
+                // The player who chested it down completes the pass.
+                m.acquire(5, b);
+                assert_eq!(m.data.completed[0], 1);
+                assert_eq!(m.data.mechanics.body_traps_kept, [1, 0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn shielding_keeps_the_body_between_opponent_and_ball() {
+    let m = open_play();
+    let d = m.field.dir(0);
+    // `threat` points from the opponent to the carrier.
+    for threat in [V::X, -V::X, -d] {
+        let way = m.shield(6, V::ZERO, threat * 1.5).unwrap();
+        assert!(way.dot(threat) > 0.5, "{way}");
+    }
+    // Far away, or already beaten.
+    assert!(m.shield(6, V::ZERO, V::X * 4.).is_none());
+    assert!(m.shield(6, V::ZERO, d * 1.5).is_none());
+    // Not into touch.
+    let edge = V::X * (m.field.x - 0.5);
+    assert!(m.shield(6, edge, V::X * 1.5).unwrap().x < 0.9);
+}
+
+/// Winger 10 faces defender 12 alone.
+fn duel_on_the_ball() -> (Match, V, V) {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let p = d * 15.;
+    for (i, r) in m.players.iter_mut().enumerate() {
+        *r = Runner::new(-d * 30. + V::X * (i as f32 - 10.), d, 0);
+    }
+    m.players[10] = Runner::new(p, d, 0);
+    m.players[12] = Runner::new(p + d * 1.8, -d, 0);
+    m.owner = Some(10);
+    (m, p, d)
+}
+
+#[test]
+fn feint_needs_one_defender_in_front_and_a_rest_afterwards() {
+    let (mut m, p, d) = duel_on_the_ball();
+    let t = m.try_feint(10, p).unwrap();
+    assert_eq!((t.player, t.victim), (10, 12));
+    assert!(t.way.dot(d) > 0.5 && t.way.x.abs() > 0.4);
+    // A covering defender close by.
+    m.players[13].pos = p + d * 3. + V::X;
+    assert!(m.try_feint(10, p).is_none());
+    // The defender is already behind.
+    let (mut m, p, d) = duel_on_the_ball();
+    m.players[12].pos = p - d * 1.8;
+    assert!(m.try_feint(10, p).is_none());
+    // Just tried one.
+    let (mut m, p, _) = duel_on_the_ball();
+    m.tricks[10] = m.tick + 100;
+    assert!(m.try_feint(10, p).is_none());
+}
+
+#[test]
+fn fooled_defender_leans_the_wrong_way_and_the_feint_is_counted() {
+    let (mut m, p, d) = duel_on_the_ball();
+    let t = Feint {
+        sold: true,
+        ..m.try_feint(10, p).unwrap()
+    };
+    m.feint = Some(t);
+    m.tick += 20;
+    assert_eq!(m.trick(10).unwrap().0, "feint");
+    let lean = m.fooled(12).unwrap() - m.players[12].pos;
+    assert!(lean.dot(t.way - d * t.way.dot(d)) < 0.);
+    m.tick += 20;
+    assert_eq!(m.trick(10).unwrap().0, "beat");
+    // Defender not fooled: carries on as usual.
+    m.feint = Some(Feint { sold: false, ..t });
+    assert!(m.fooled(12).is_none());
+    // Past him with the ball at the end.
+    m.players[12].pos = p - d;
+    m.tick = t.tick + Feint::END;
+    m.settle_feint(p);
+    assert_eq!(m.data.mechanics.feints_won, [1, 0]);
+    assert!(m.feint.is_none());
+}
+
+#[test]
+fn players_differ_and_both_teams_get_the_same_eleven() {
+    let m = open_play();
+    let s = &m.skills;
+    assert_eq!(s[..11], s[11..]);
+    // Wingers outrun and outwit the centre backs.
+    let centre = [2, 3];
+    for wing in [8, 10] {
+        for back in centre {
+            assert!(s[wing].pace > s[back].pace + 0.05);
+            assert!(s[wing].guile > s[back].guile + 0.1);
+            assert!(s[back].grit > s[wing].grit + 0.1);
+        }
+    }
+    assert!(s.iter().all(|s| (0.85..1.15).contains(&s.pace)));
+    assert_ne!(s[2], s[3]);
+}
+
+#[test]
+fn safe_carrier_waits_for_a_pass_that_gains_ground() {
+    // The nearest opponent is close but not on top of the ball.
+    for (ahead, early) in [(12., true), (0., false)] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 500;
+        let d = m.field.dir(0);
+        for (i, r) in m.players.iter_mut().enumerate() {
+            // Everybody else is far away, and the opponents are goal side.
+            let z = if i < 7 { -50. } else { 28. };
+            *r = Runner::new(d * z + V::X * i as f32, d, 0);
+        }
+        m.players[4] = Runner::new(V::ZERO, d, 0);
+        m.players[5] = Runner::new(d * ahead - V::X * 9., d, 0);
+        m.players[8] = Runner::new(V::X * 1.9, d, 0);
+        m.owner = Some(4);
+        m.last = 4;
+        m.since = m.tick - 60;
+        m.tricks.fill(u32::MAX);
+        let b = &mut w.bodies[id];
+        b.set_translation(d * 0.3 + UP * R, true);
+        m.play_ball(b);
+        assert_eq!(m.strike.is_some(), early, "ahead {ahead}");
+    }
+}
+
+#[test]
+fn a_goal_and_a_foul_play_out_before_the_restart() {
+    for (kind, role) in [("goal", "beaten"), ("free_kick", "down")] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 1000;
+        let d = m.field.dir(0);
+        m.players[4].vel = d * 5.;
+        m.victim = Some(4);
+        let deep = d * (m.field.z + 0.5) + UP;
+        let b = &mut w.bodies[id];
+        b.set_translation(deep, true);
+        b.set_linvel(d * 20., true);
+        m.stop(Restart::new(kind, 1, V::ZERO), b);
+        let who = if kind == "goal" { m.field.n } else { 4 };
+        assert_eq!(m.roles[who], role);
+        let until = m.halt.unwrap().until;
+        assert_eq!(until - m.tick, Match::aftermath(kind));
+        let start = m.players[4].pos;
+        for _ in 0..240 {
+            m.settle(&mut w, id);
+        }
+        // Everyone has come to rest, and the net has kept the ball.
+        assert!(m.players[4].vel.length() < 0.05);
+        assert!((0.5..4.).contains(&m.players[4].pos.distance(start)));
+        let p = w.bodies[id].translation();
+        assert!(p.dot(d) <= m.field.z + 1.35, "{p}");
+        assert!(p.y >= R - 0.001);
+    }
+    // Out of play carries on at once, as before.
+    assert_eq!(Match::aftermath("throw"), 0);
+}
+
+#[test]
+fn stoppages_keep_their_length_and_the_goal_counts_at_once() {
+    let mut seen = [0; 2];
+    // Short matches, one after another until both have happened.
+    for seed in 1..40 {
+        let c = Options {
+            size: 11,
+            seconds: 120,
+            blue: Style::Press,
+            red: Style::Counter,
+            seed,
+            ..Options::default()
+        };
+        let events = simulate(c, false).unwrap().outcome.events;
+        for (a, b) in events.iter().zip(&events[1..]) {
+            // Half time and full time cut a stoppage short.
+            if matches!(b.kind, "halftime" | "fulltime") {
+                continue;
+            }
+            let gap = b.tick - a.tick;
+            match a.kind {
+                "goal" => {
+                    assert!((300..=301).contains(&gap));
+                    seen[0] += 1;
+                }
+                "kickoff" if a.tick > 0 => assert_eq!(gap, 540),
+                "free_kick" => {
+                    assert_eq!(gap, 140);
+                    seen[1] += 1;
+                }
+                _ => {}
+            }
+        }
+        if seen[0] > 1 && seen[1] > 0 {
+            break;
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+#[test]
+fn support_players_watch_the_ball_and_turn_only_to_run() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let ball = d * 20.;
+    m.roles[4] = "retreat";
+    m.players[4] = Runner::new(V::ZERO, d, 0);
+    // Jogging back towards the own goal with the eyes on the ball.
+    m.players[4].vel = -d * 2.2;
+    assert!(m.watches(4, ball).unwrap().dot(d) > 0.99);
+    // At pace nobody runs backwards, but a sideways shuffle still works.
+    m.players[4].vel = -d * 3.2;
+    assert!(m.watches(4, ball).is_none());
+    m.players[4].vel = V::X * 3.2;
+    assert!(m.watches(4, ball).is_some());
+    m.roles[4] = "run";
+    assert!(m.watches(4, ball).is_none());
+}
+
+#[test]
+fn a_dropping_ball_near_goal_is_volleyed_by_a_real_boot_contact() {
+    for (range, tried) in [(10., true), (26., false)] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 400;
+        let d = m.field.dir(0);
+        for (i, r) in m.players.iter_mut().enumerate() {
+            *r = Runner::new(-d * 20. + V::X * (i as f32 - 7.), d, 0);
+        }
+        let at = d * (m.field.z - range);
+        m.players[5] = Runner::new(at, d, 0);
+        m.last = 6;
+        let b = &mut w.bodies[id];
+        b.set_translation(at + d * 0.55 + V::X * 0.1 + UP * 1.75, true);
+        b.set_linvel(-UP * 1.5, true);
+        for _ in 0..60 {
+            let b = &w.bodies[id];
+            let (p, v) = (b.translation(), b.linvel());
+            let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+            m.try_volley(p, v);
+            m.swing(p, v);
+            w.step();
+            m.contacts(&mut w.bodies[id], p, &old);
+            m.tick += 1;
+            if m.data.shots[0] > 0 {
+                break;
+            }
+        }
+        assert_eq!(m.data.mechanics.volleys, [u32::from(tried), 0]);
+        if tried {
+            let c = m.data.contacts.last().unwrap();
+            assert!(c.part.ends_with("boot") && c.ball[1] > 0.45);
+            assert!(w.bodies[id].linvel().dot(d) > 12.);
+        }
+    }
+}
+
+#[test]
+fn keeper_comes_for_a_cross_only_when_it_can_be_reached() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    m.owner = None;
+    m.trial = None;
+    let goal = -d * (m.field.z - 1.);
+    m.players[0].pos = goal;
+    // A slow cross dropping four metres out.
+    let cross = |z: f32| (goal + d * z + V::X * 7. + UP * 3., -V::X * 7. + UP * 2.);
+    let (p, v) = cross(3.);
+    let at = m.claim(0, p, v).unwrap();
+    assert!((at - goal).dot(d) > 1.5, "{at}");
+    // Too far out, too flat and hard, or a teammate has it.
+    let (p, v) = cross(14.);
+    m.players[0].pos = goal + d * 12.;
+    assert!(m.claim(0, p, v).is_none());
+    m.players[0].pos = goal;
+    let (p, _) = cross(3.);
+    assert!(m.claim(0, p, -V::X * 22.).is_none());
+    m.owner = Some(4);
+    assert!(m.claim(0, p, v).is_none());
+}
+
+#[test]
+fn keeper_mixes_long_kicks_throws_and_short_balls() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let p = -d * (m.field.z - 5.);
+    for (i, r) in m.players.iter_mut().enumerate() {
+        let far = if i < 11 { 6. + 4.5 * i as f32 } else { 80. };
+        *r = Runner::new(p + d * far + V::X * (i % 3) as f32 * 8., d, 0);
+    }
+    let mut kinds = [0; 3];
+    for t in 0..400 {
+        m.tick = 1000 + t;
+        match m.distribute(0, p) {
+            None => kinds[0] += 1,
+            Some(plan) => {
+                let far = plan.target.distance(p);
+                let long = plan.kind == "long";
+                assert!(if long {
+                    far >= 36.
+                } else {
+                    (18. ..32.).contains(&far)
+                });
+                kinds[if long { 1 } else { 2 }] += 1;
+            }
+        }
+    }
+    assert!(kinds.iter().all(|&k| k > 60), "{kinds:?}");
+    // Counter teams go long more often.
+    m.styles[0] = Style::Counter;
+    let long = (0..400)
+        .filter(|&t| {
+            m.tick = 1000 + t;
+            m.distribute(0, p).is_some_and(|x| x.kind == "long")
+        })
+        .count();
+    assert!(long > kinds[1] + 60, "{long}");
+}
+
+#[test]
+fn keeper_faces_the_field_and_stands_upright_away_from_the_ball() {
+    let (mut m, _, _) = setup_game();
+    m.dead = None;
+    m.tick = 500;
+    m.roles[0] = "hold";
+    m.players[0].vel = V::X * 2.;
+    for _ in 0..60 {
+        m.movement(V::ZERO, V::ZERO);
+        m.tick += 1;
+    }
+    assert!(m.players[0].face.dot(m.field.dir(0)) > 0.999);
+    let rig = m.pose(0);
+    assert!(rig.points[0].y > 1.55, "{}", rig.points[0].y);
+}

@@ -185,6 +185,12 @@ impl Runner {
     fn step_feet(&mut self, ball: Vector, v: Vector, aim: Vector, s: Settings, defender: bool) {
         let trap = s.drill == Drill::Trap;
         let pace = self.vel.length();
+        // Sideways and backwards the legs swing along the run, not the chest.
+        let travel = if pace > 0.4 && self.vel.dot(self.face) < 0.8 * pace {
+            self.vel / pace
+        } else {
+            self.face
+        };
         let near = flat(ball - self.pos);
         let attack = self.cooldown <= 0. && near.length() < 0.90 && ball.y < 0.35;
         let desired = aim * (pace + if defender { 4. } else { 1.25 + 0.24 * pace });
@@ -199,8 +205,9 @@ impl Runner {
             let phase = sign(i) * if s.right { -1. } else { 1. };
             let gait = phase * (self.stride * 3.8).sin();
             let swing = (pace / 2.).min(1.);
-            let mut offset =
-                side(self.face) * sign(i) * 0.14 + self.face * (0.09 + 0.22 * gait * swing);
+            let mut offset = side(self.face) * sign(i) * 0.14
+                + self.face * 0.09
+                + travel * (0.22 * gait * swing);
             let mut height = FLOOR + 0.105 * swing * (phase * (self.stride * 3.8).cos()).max(0.);
             let mut limit = 8.5;
             if trap {

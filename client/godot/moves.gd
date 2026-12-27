@@ -1,0 +1,453 @@
+extends RefCounted
+
+# Chooses a captured clip for everything that happens in a match. Each move is
+# tied to a real event: its key frame falls on the tick of the touch or call.
+# The plan depends only on the replay, so seeking and stepping stay exact.
+
+# clip: [key moment, first second, last second, striking leg (0 left, 1 right)]
+const KEYS = {
+	"kick soccerball":[0.28,0.0,0.57,0], "kick soccerball (2)":[0.25,0.0,0.50,1],
+	"strike foward jog":[0.47,0.0,1.25,1], "soccer penalty kick":[0.75,0.0,1.40,1],
+	"scissor kick":[0.82,0.15,2.70,1],
+	"goalkeeper placing ball":[2.40,0.0,3.45,1], "goalkeeper placing ball (2)":[5.87,0.2,7.70,1],
+	"goalkeeper drop kick":[2.15,0.3,3.70,1],
+	"throw in":[1.42,0.0,2.60,-1], "goalkeeper overhand throw":[1.55,0.2,2.75,-1],
+	"goalkeeper pass":[1.25,0.2,3.00,-1],
+	"goalkeeper scoop":[0.86,0.2,2.50,-1], "goalkeeper catch":[0.90,0.2,2.00,-1],
+	"goalkeeper catch (2)":[0.38,0.0,1.20,-1], "goalkeeper catch (3)":[1.55,0.7,2.60,-1],
+	"goalkeeper catch (4)":[0.84,0.2,2.60,-1],
+	"goalkeeper body block":[0.87,0.3,2.55,-1], "goalkeeper body block (2)":[0.75,0.2,2.40,-1],
+	"goalkeeper body block (3)":[0.90,0.3,3.30,-1],
+	"goalkeeper diving save":[1.05,0.4,3.30,-1], "goalkeeper diving save (2)":[0.95,0.3,3.15,-1],
+	"goalkeeper miss":[0.70,0.15,2.90,-1],
+	"goalkeeper directing":[0.57,0.0,7.10,-1], "goalkeeper directing (2)":[3.05,0.0,7.60,-1],
+	"soccer tackle":[0.75,0.25,2.70,1], "soccer tackle (2)":[0.22,0.0,1.75,1],
+	"soccer tackle (3)":[0.50,0.1,2.25,1],
+	"soccer trip":[0.20,0.15,1.58,-1], "fallen idle":[0.0,0.0,1.45,-1], "standing up":[0.0,0.0,1.63,-1],
+	"header soccerball":[0.91,0.35,1.60,-1], "header soccerball (2)":[0.85,0.30,1.90,-1],
+	"kneeing soccerball":[0.50,0.10,0.86,0], "kneeing soccerball (2)":[0.28,0.0,0.62,1],
+	"stall soccerball":[2.68,2.20,3.20,0], "stall soccerball (2)":[1.58,1.10,2.10,1],
+	"stall soccerball (3)":[1.78,1.30,2.25,0], "stall soccerball (4)":[1.28,0.80,1.80,1],
+	"kick up soccerball":[0.63,0.30,1.20,0], "receive soccerball":[0.55,0.15,1.60,0],
+	"transition":[0.30,0.0,0.76,-1],
+}
+# Both legs, hips and trunk follow the clip. Otherwise the feet stay on the
+# physics stride and only the striking leg and the upper body follow it.
+const WHOLE = ["scissor kick","goalkeeper placing ball","goalkeeper placing ball (2)","goalkeeper drop kick",
+	"throw in","goalkeeper overhand throw","goalkeeper pass","goalkeeper scoop","goalkeeper catch",
+	"goalkeeper catch (2)","goalkeeper catch (3)","goalkeeper catch (4)","goalkeeper body block",
+	"goalkeeper body block (2)","goalkeeper body block (3)","goalkeeper diving save","goalkeeper diving save (2)",
+	"goalkeeper miss","goalkeeper directing","goalkeeper directing (2)","soccer tackle","soccer tackle (2)",
+	"soccer tackle (3)","soccer trip","fallen idle","standing up","transition"]
+const PARTS = ["head","chest","hip","left_boot","right_boot","left_glove","right_glove"]
+# Clip played for each direction of travel, in eighths of a turn to the left.
+const WAYS = ["jog forward","jog forward diagonal (2)","jog strafe left","jog backward diagonal (2)",
+	"jog backward","jog backward diagonal","jog strafe right","jog forward diagonal"]
+const HZ = 30.0
+
+var library:Dictionary
+var count:int
+var frames:Array
+var moves:Array=[]
+var gaits:Array=[]
+var cuts:Dictionary
+var used:Dictionary={}
+var offsets:Dictionary={}
+# Hands holding the ball: [player, first frame, release frame].
+var carried:Array=[]
+# Every contact of a player: frame to body part.
+var pins:Array=[]
+
+static func vec(a:Array)->Vector3:
+	return Vector3(a[0],a[1],a[2])
+
+func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary):
+	library=bank
+	frames=data.frames
+	cuts=breaks
+	count=int(data.pitch.n)
+	for i in count*2:
+		moves.append([])
+		pins.append({})
+	for c in data.outcome.contacts:
+		pins[int(c.player)][int(c.tick/4)]=PARTS.find(c.part)
+	stride_offsets()
+	events(data.outcome)
+	for i in count*2:
+		gaits.append(gait(i))
+
+# Phase at which the left foot is furthest along the direction of travel, so
+# that arms and knees swing with the feet the physics has put down.
+func stride_offsets():
+	for k in WAYS.size()+3:
+		var clip:String=(WAYS+["run","goalkeeper sidestep","goalkeeper sidestep (2)"])[k]
+		var way:Vector3=Vector3.BACK.rotated(Vector3.UP,TAU/8*k) if k<8 else [Vector3.BACK,Vector3.RIGHT,Vector3.LEFT][k-8]
+		var best:=-INF
+		var shots:Array=library[clip].samples
+		for i in shots.size():
+			var reach:float=(shots[i][13]-shots[i][17]).dot(way)
+			if reach>best:
+				best=reach
+				offsets[clip]=float(i)/(shots.size()-1)
+
+func gait(i:int)->Array:
+	var out:=[]
+	var travel:=0.0
+	var smooth:=Vector3.ZERO
+	for f in frames.size():
+		var p:=vec(frames[f].players[i].points[2])
+		var step:=Vector3.ZERO
+		if f>0 and not cuts.has(f):
+			step=(p-vec(frames[f-1].players[i].points[2]))*Vector3(1,0,1)
+		else:
+			travel=0.0
+			smooth=Vector3.ZERO
+		travel+=step.length()
+		smooth=smooth.lerp(step*HZ,0.25)
+		var face:=vec(frames[f].players[i].face)
+		out.append([travel,smooth.length(),face.signed_angle_to(smooth,Vector3.UP) if smooth.length()>0.2 else 0.0])
+	return out
+
+func add(player:int,clip:String,tick:float,options:={})->bool:
+	var key:Array=KEYS[clip]
+	var rate:float=options.get("rate",1.0)
+	var at:=tick/4.0
+	var first:float=at-(key[0]-options.get("start",key[1]))*HZ/rate
+	var last:float=at+(options.get("end",key[2])-key[0])*HZ/rate
+	# Players are moved at a restart. A move never spans that jump.
+	for c in range(maxi(0,int(at)),maxi(0,int(first))-1,-1):
+		if cuts.has(c):
+			first=maxf(first,c)
+			break
+	for c in range(ceili(at)+1,mini(frames.size()-1,ceili(last))+1):
+		if cuts.has(c):
+			last=minf(last,c-1)
+			break
+	last=minf(last,frames.size()-1)
+	first=maxf(first,0)
+	for other in moves[player]:
+		if other.first<last and first<other.last:
+			if other.at>at:
+				last=minf(last,other.first)
+			else:
+				first=maxf(first,other.last)
+	if last-first<6 or at<first-0.01 or at>last:
+		return false
+	var move:={"clip":clip,"at":at,"key":key[0],"rate":rate,"first":first,"last":last,
+		"leg":key[3],"mirror":options.get("mirror",false),"whole":WHOLE.has(clip),
+		"part":options.get("part",-1),"touch":options.get("touch",Vector3.INF),"shift":Vector3.ZERO,
+		"sink":0.0,"yaw":options.get("yaw",0.0)}
+	if move.mirror and move.leg>=0:
+		move.leg=1-move.leg
+	if options.get("dive",false):
+		move.shift=dive_shift(player,move)
+	if clip in ["goalkeeper catch (3)","goalkeeper catch (4)"]:
+		# Jump only as high as the ball is.
+		var shot:=key_pose(move)
+		move.sink=maxf(0.,(shot[7].y+shot[10].y)*0.47-move.touch.y)
+	moves[player].append(move)
+	used[clip]=used.get(clip,0)+1
+	return true
+
+func key_pose(move:Dictionary)->PackedVector3Array:
+	var shots:Array=library[move.clip].samples
+	return shots[int(move.key/library[move.clip].duration*(shots.size()-1))]
+
+# A full stretch moves the body to the ball, not only the hands.
+func dive_shift(player:int,move:Dictionary)->Vector3:
+	var p:Dictionary=frames[mini(int(move.at),frames.size()-1)].players[player]
+	var shot:=key_pose(move)
+	var face:=vec(p.face)
+	var turned:=Basis(Vector3.UP.cross(face),Vector3.UP,face)
+	var hands:=vec(p.points[2])*Vector3(1,0,1)+turned*((shot[7]+shot[10])*0.5*0.94)
+	return ((move.touch-hands)*Vector3(1,0,1)).limit_length(1.5)
+
+func speed(player:int,tick:float)->float:
+	var f:=clampi(int(tick/4),3,frames.size()-1)
+	for c in range(f-2,f+1):
+		if cuts.has(c):
+			return 0.0
+	return (vec(frames[f].players[player].points[2])-vec(frames[f-3].players[player].points[2])).length()*HZ/3
+
+func boot(part:String)->int:
+	return 0 if part=="left_boot" else 1
+
+func events(outcome:Dictionary):
+	var list:Array=outcome.events
+	var touches:={}
+	for c in outcome.contacts:
+		touches["%d/%d"%[c.tick,c.player]]=c
+	# Falls, saves and shots first. Later groups only fill the time left.
+	fouls()
+	goals(list)
+	saves(outcome.contacts)
+	restarts(list)
+	strikes(list,touches,true)
+	tackles(list,touches)
+	control(outcome.contacts,true)
+	strikes(list,touches,false)
+	control(outcome.contacts,false)
+	waiting(list)
+	settle()
+	holding()
+
+# The keeper carries a caught ball until it is played or a whistle goes.
+func holding():
+	for team in 2:
+		var i:=team*count
+		var from:=-1
+		for f in frames.size():
+			var o=frames[f].owner
+			var has:bool=o!=null and int(o)==i and frames[f].ball[1]>0.3
+			if has and from<0:
+				from=f
+			elif not has and from>=0:
+				carried.append([i,from,f-0.5])
+				from=-1
+		if from>=0:
+			carried.append([i,from,frames.size()])
+
+# How much a keeper watches the ball with ready hands. 1 follows the physics
+# hands exactly, 0 leaves the arms to the clip.
+func alert(player:int,cursor:float)->float:
+	var f:=mini(int(cursor),frames.size()-1)
+	var o=frames[f].owner
+	if o!=null and int(o)==player:
+		return 1.0
+	return 1.0-smoothstep(13.,19.,vec(frames[f].ball).distance_to(vec(frames[f].players[player].points[2])))
+
+func fouls():
+	for f in range(1,frames.size()):
+		for i in count*2:
+			if frames[f].players[i].phase=="down" and frames[f-1].players[i].phase!="down":
+				# Trip, a moment on the ground, then back up before the restart.
+				if not add(i,"soccer trip",f*4+4,{"rate":1.15}):
+					continue
+				var turn:=heading("soccer trip",1.58)-heading("fallen idle",0.)
+				add(i,"fallen idle",moves[i].back().last*4.,{"end":0.60,"yaw":turn})
+				add(i,"standing up",moves[i].back().last*4.,{"rate":1.2,"yaw":turn+heading("fallen idle",0.6)-heading("standing up",0.)})
+
+# Direction in which a body on the ground is lying, feet to head.
+func heading(clip:String,time:float)->float:
+	var shots:Array=library[clip].samples
+	var body:PackedVector3Array=shots[mini(int(time/library[clip].duration*(shots.size()-1)),shots.size()-1)]
+	var along:=body[2]-body[0]
+	return atan2(along.x,along.z)
+
+func goals(list:Array):
+	for e in list:
+		if e.kind=="goal":
+			add((1-int(e.team))*count,"goalkeeper miss",e.tick)
+
+func saves(contacts:Array):
+	for c in contacts:
+		if not c.action in ["catch","parry"]:
+			continue
+		var i:=int(c.player)
+		var p:Dictionary=frames[mini(int(c.tick/4),frames.size()-1)].players[i]
+		var gap:=vec(c.ball)-vec(p.points[2])
+		var left:float=gap.dot(Vector3.UP.cross(vec(p.face)))
+		var y:float=c.ball[1]
+		var spec:={"part":PARTS.find(c.part),"touch":vec(c.ball)}
+		var clip:=""
+		if absf(left)>0.48:
+			clip="goalkeeper diving save" if left>0 else "goalkeeper diving save (2)"
+			spec.dive=true
+		elif c.action=="catch":
+			if y<0.55:
+				clip="goalkeeper scoop"
+			elif y<1.02:
+				clip="goalkeeper catch"
+			elif y<1.45:
+				clip="goalkeeper catch (2)"
+			else:
+				clip="goalkeeper catch (3)" if speed(i,c.tick)>0.35 else "goalkeeper catch (4)"
+		elif y>1.45:
+			clip="goalkeeper catch (4)"
+		elif absf(left)<0.09:
+			clip="goalkeeper body block (3)"
+		else:
+			# Two ways of going down, each captured for one side only.
+			var second:bool=int(c.tick)%2==1
+			clip="goalkeeper body block (2)" if second else "goalkeeper body block"
+			spec.mirror=(left>0)==second
+		add(i,clip,c.tick,spec)
+
+func restarts(list:Array):
+	for k in list.size()-1:
+		var e:Dictionary=list[k]
+		if not e.kind in ["throw","corner","goal_kick","free_kick","penalty","offside"]:
+			continue
+		var kick:Dictionary=list[k+1]
+		if kick.player==null or kick.player!=e.player:
+			continue
+		var i:=int(e.player)
+		var length:=INF
+		if kick.target!=null and int(kick.tick/4)<frames.size():
+			length=vec(kick.ball).distance_to(vec(frames[int(kick.tick/4)].players[int(kick.target)].points[2]))
+		if e.kind=="throw":
+			if add(i,"throw in",kick.tick):
+				carried.append([i,ceili(e.tick/4.0),kick.tick/4.0])
+		elif e.kind=="goal_kick":
+			# A short one is rolled out of the hand, a long one takes a run-up.
+			add(i,"goalkeeper placing ball" if length<24 else "goalkeeper placing ball (2)",kick.tick)
+		else:
+			add(i,"soccer penalty kick" if e.kind in ["corner","penalty"] or length>14 else "kick soccerball (2)",kick.tick)
+
+func strikes(list:Array,touches:Dictionary,power:bool):
+	var holder:=-1
+	for e in list:
+		if e.kind=="catch":
+			holder=int(e.player)
+			continue
+		if e.player==null:
+			continue
+		var i:=int(e.player)
+		var hit=touches.get("%d/%d"%[e.tick,i])
+		if hit==null:
+			# Released from the keeper's hands.
+			if i==holder and e.kind in ["pass","through","long","one_two","cross"] and power:
+				var clip:="goalkeeper drop kick"
+				if e.kind!="long":
+					var reach:=INF if e.target==null else vec(e.ball).distance_to(vec(frames[mini(int(e.tick/4),frames.size()-1)].players[int(e.target)].points[2]))
+					clip="goalkeeper pass" if reach<17 else "goalkeeper overhand throw"
+				add(i,clip,e.tick)
+			holder=-1
+			continue
+		if not hit.part.ends_with("boot") or not e.kind in ["pass","through","cutback","one_two","long","cross","shot","knock"]:
+			continue
+		var hard:bool=e.kind in ["long","cross","shot"]
+		if hard!=power:
+			continue
+		var side:=boot(hit.part)
+		var spec:={"part":3+side,"touch":vec(hit.ball)}
+		if hard:
+			spec.mirror=side==0
+			if hit.ball[1]>0.45:
+				add(i,"scissor kick",e.tick,spec)
+			elif speed(i,e.tick)>1.2:
+				add(i,"strike foward jog",e.tick,spec)
+			else:
+				add(i,"soccer penalty kick",e.tick,spec)
+		else:
+			add(i,"kick soccerball" if side==0 else "kick soccerball (2)",e.tick,spec)
+
+func tackles(list:Array,touches:Dictionary):
+	for e in list:
+		if e.kind!="tackle":
+			continue
+		var i:=int(e.player)
+		var hit=touches.get("%d/%d"%[e.tick,i])
+		if hit==null or not hit.part.ends_with("boot"):
+			continue
+		var side:=boot(hit.part)
+		var pace:=speed(i,e.tick)
+		var spec:={"part":3+side,"touch":vec(hit.ball),"mirror":side==0}
+		# Go to ground only at speed, and only when the ball gets away. Whoever
+		# keeps it stays on the feet.
+		if busy(i,e.tick):
+			continue
+		if pace>3.6:
+			add(i,"soccer tackle",e.tick,spec)
+		elif pace>2.2:
+			add(i,"soccer tackle (2)",e.tick,spec)
+		else:
+			add(i,"soccer tackle (3)",e.tick,spec)
+
+# Touches the ball again soon: no time to lie on the grass.
+func busy(player:int,tick:int)->bool:
+	var f:=int(tick/4)
+	for k in range(f+8,mini(f+46,frames.size())):
+		if cuts.has(k):
+			return false
+		var o=frames[k].owner
+		if o!=null and int(o)==player:
+			return true
+	return false
+
+func control(contacts:Array,high:bool):
+	for c in contacts:
+		var i:=int(c.player)
+		var y:float=c.ball[1]
+		var part:=PARTS.find(c.part)
+		var spec:={"part":part,"touch":vec(c.ball)}
+		if high and c.action=="header":
+			add(i,"header soccerball (2)" if y>1.95 else "header soccerball",c.tick,spec)
+		elif high and c.action in ["chest","thigh"]:
+			var p:Dictionary=frames[mini(int(c.tick/4),frames.size()-1)].players[i]
+			var left:bool=(vec(c.ball)-vec(p.points[2])).dot(Vector3.UP.cross(vec(p.face)))>0
+			var clip:String
+			if c.action=="chest":
+				# Give with the leg as the ball drops off the chest.
+				clip="stall soccerball" if left else "stall soccerball (2)"
+			elif y>0.84:
+				clip="kneeing soccerball" if left else "kneeing soccerball (2)"
+			else:
+				clip="stall soccerball (3)" if left else "stall soccerball (4)"
+			add(i,clip,c.tick,spec)
+		elif not high and c.action=="trap":
+			var side:=boot(c.part)
+			spec.mirror=side==1
+			if y>0.15:
+				# A bouncing ball is met with a raised foot.
+				add(i,"kick up soccerball",c.tick,spec)
+			elif speed(i,c.tick)<1.8:
+				add(i,"receive soccerball",c.tick,spec)
+
+# While the ball is dead the keepers organise their team.
+func waiting(list:Array):
+	for k in list.size()-1:
+		var e:Dictionary=list[k]
+		if not e.kind in ["throw","corner","goal_kick"]:
+			continue
+		for team in 2:
+			if e.kind=="goal_kick" and team==int(e.team):
+				continue
+			var own:=team==int(e.team)
+			var clip:="goalkeeper directing" if not own else "goalkeeper directing (2)"
+			var last:float=KEYS[clip][0]+(list[k+1].tick-e.tick)/120.0-0.3
+			if own:
+				add(team*count,clip,e.tick+240,{"end":minf(KEYS[clip][2],KEYS[clip][0]-2.0+(list[k+1].tick-e.tick)/120.0)})
+			else:
+				add(team*count,clip,e.tick+70,{"end":minf(KEYS[clip][2],last)})
+
+# Coming to a stop: shift the weight before standing at ease.
+func settle():
+	for i in range(1,count*2):
+		if i%count==0:
+			continue
+		var next:=0
+		for f in range(12,frames.size()-12,3):
+			if f<next or cuts.has(f):
+				continue
+			if speed(i,f*4)<0.45 and speed(i,f*4-24)>0.9 and speed(i,f*4+40)<0.45:
+				if add(i,"transition",f*4+12):
+					next=f+240
+
+func current(player:int,cursor:float):
+	for m in moves[player]:
+		if cursor>=m.first and cursor<=m.last:
+			return m
+	return null
+
+# How firmly a body part has to stay on its physics marker because it is about
+# to meet the ball, or has just met it.
+func grip(player:int,cursor:float)->Array:
+	var out:=[0.,0.,0.,0.,0.,0.,0.]
+	for f in range(int(cursor)-6,int(cursor)+7):
+		if pins[player].has(f):
+			var part:int=pins[player][f]
+			var away:=maxf(absf(cursor-f-0.5)-0.5,0.)
+			out[part]=maxf(out[part],1.-smoothstep(0.,5.,away))
+	return out
+
+func weight(m:Dictionary,cursor:float)->float:
+	var ease_in:float=minf(6.0,maxf(1.0,(m.at-m.first)*0.8))
+	var ease_out:float=minf(9.0,maxf(1.0,(m.last-m.at)*0.8))
+	# Straight from one clip into the next: a fall has no upright pause.
+	if m.clip in ["fallen idle","standing up"]:
+		return 1.-smoothstep(m.last-ease_out,m.last,cursor) if m.clip=="standing up" else 1.
+	var fade:=1.-smoothstep(m.last-ease_out,m.last,cursor)
+	if m.clip in ["soccer trip","fallen idle"]:
+		fade=1.
+	return smoothstep(m.first,m.first+ease_in,cursor)*fade

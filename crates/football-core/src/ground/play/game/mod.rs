@@ -1,16 +1,25 @@
 //! Continuous two-ended match. Tactical decisions at 20 Hz, physics at 120 Hz.
 use super::*;
+mod body;
 mod combos;
+mod counter;
 mod defence;
 mod fitness;
+mod goalkeeper;
 mod noise;
 mod rules;
+mod skills;
 mod sprint;
+mod stage;
 mod touch;
+use body::Cushion;
 use combos::Wall;
 use defence::Defence;
 use fitness::Fitness;
 use noise::Noise;
+use skills::Feint;
+pub use skills::Skill;
+use stage::Halt;
 use touch::{Contact, Keeper};
 mod tactics;
 use rules::Restart;
@@ -144,6 +153,22 @@ pub struct Mechanics {
     pub knocks_won: [u32; 2],
     /// Sprints chosen by players without the ball.
     pub sprints: [u32; 2],
+    /// Balls taken down on the chest or thigh.
+    pub body_traps: [u32; 2],
+    /// Of those, brought under control by the same player.
+    pub body_traps_kept: [u32; 2],
+    /// Ticks spent shielding the ball from an opponent.
+    pub shielding: [u32; 2],
+    /// Feints and turns tried against a single defender.
+    pub feints: [u32; 2],
+    /// Of those, ending with the ball kept and the defender behind.
+    pub feints_won: [u32; 2],
+    /// Dropping balls near goal hit first time.
+    pub volleys: [u32; 2],
+    /// Early forward balls right after a counter team wins possession.
+    pub launches: [u32; 2],
+    /// Shots within ten seconds of winning the ball in the own half.
+    pub break_shots: [u32; 2],
 }
 #[derive(Serialize)]
 pub struct Sample {
@@ -179,6 +204,19 @@ struct Match {
     wall: Option<Wall>,
     // Running after their own push.
     chase: Option<usize>,
+    // Tick and place where possession was last won in open play.
+    won: Option<u32>,
+    cushion: Option<Cushion>,
+    // Direction in which the carrier shields the ball.
+    guard: V,
+    feint: Option<Feint>,
+    halt: Option<Halt>,
+    victim: Option<usize>,
+    volley: Option<(usize, u32)>,
+    // Earliest tick of each player's next feint.
+    tricks: Vec<u32>,
+    skills: Vec<Skill>,
+    won_deep: bool,
     sprint: Vec<bool>,
     // Earliest tick of the next sprint.
     ready: Vec<u32>,
@@ -200,24 +238,30 @@ struct Match {
     loose: bool,
     data: ResultData,
 }
+/// Turn a facing direction towards another at a limited rate.
+fn turn(face: V, to: V) -> V {
+    let angle = face.cross(to).y.atan2(face.dot(to));
+    Rotation::from_rotation_y(angle.clamp(-5. * DT, 5. * DT)) * face
+}
 impl Match {
     fn new(c: Options) -> Self {
         let n = c.size;
         let (x, z) = if n == 7 { (21., 32.) } else { (34., 52.5) };
+        let field = Pitch {
+            n,
+            x,
+            z,
+            half: 0,
+            shapes: c.shapes.map(|shape| {
+                if shape == 0 {
+                    if n == 7 { 231 } else { 433 }
+                } else {
+                    shape
+                }
+            }),
+        };
         Self {
-            field: Pitch {
-                n,
-                x,
-                z,
-                half: 0,
-                shapes: c.shapes.map(|shape| {
-                    if shape == 0 {
-                        if n == 7 { 231 } else { 433 }
-                    } else {
-                        shape
-                    }
-                }),
-            },
+            field,
             styles: [c.blue, c.red],
             players: vec![Runner::new(V::ZERO, F, 0); 2 * n],
             roles: vec!["shape"; 2 * n],
@@ -231,6 +275,16 @@ impl Match {
             has_cut: false,
             wall: None,
             chase: None,
+            won: None,
+            cushion: None,
+            guard: V::ZERO,
+            feint: None,
+            halt: None,
+            victim: None,
+            volley: None,
+            tricks: vec![0; 2 * c.size],
+            skills: (0..2 * n).map(|i| field.skill(i)).collect(),
+            won_deep: false,
             sprint: vec![false; 2 * c.size],
             ready: vec![0; 2 * c.size],
             tick: 0,
@@ -383,6 +437,12 @@ impl Match {
         self.has_cut = false;
         self.wall = None;
         self.chase = None;
+        self.won = None;
+        self.cushion = None;
+        self.feint = None;
+        self.halt = None;
+        self.victim = None;
+        self.volley = None;
         self.sprint.fill(false);
         self.dead = Some(s);
         self.since = self.tick;
@@ -542,8 +602,22 @@ impl Match {
                             self.data.mechanics.cuts[team] += 1;
                         }
                         let drive = cut || self.space_ahead(i);
-                        let role = if cut {
+                        let guard = self
+                            .shield(i, flat(p), threat)
+                            .filter(|_| !drive && self.strike.is_none());
+                        if let Some(way) = guard {
+                            self.guard = way;
+                        }
+                        let trick = self.trick(i);
+                        if let Some((_, way)) = trick {
+                            self.guard = way;
+                        }
+                        let role = if let Some((role, _)) = trick {
+                            role
+                        } else if cut {
                             "cut"
+                        } else if guard.is_some() {
+                            "shield"
                         } else if drive {
                             "drive"
                         } else {
@@ -551,7 +625,12 @@ impl Match {
                         };
                         (role, {
                             let ahead = f.heading(team, flat(p));
-                            let wish = if cut {
+                            let wish = if let Some((role, way)) = trick {
+                                // Slow down to sell it, then go.
+                                if role == "feint" { way * 0.3 } else { way }
+                            } else if let Some(way) = guard {
+                                way
+                            } else if cut {
                                 f.diagonal(team, flat(p)) * 1.4 + escape * 0.3
                             } else if let Some(s) = f.flank(team, flat(p)) {
                                 // Stay on the outside, a few metres from touch.
@@ -570,7 +649,8 @@ impl Match {
                             let chase = (gap - wish * 0.24) * 6.;
                             // Only accelerate behind the ball. Otherwise the
                             // runner overtakes it and settles out of reach.
-                            let push = if drive && gap.dot(wish) > 0.12 {
+                            let beat = trick.is_some_and(|t| t.0 == "beat");
+                            let push = if (drive || beat) && gap.dot(wish) > 0.12 {
                                 4.2
                             } else {
                                 1.65
@@ -587,7 +667,9 @@ impl Match {
                     };
                     (
                         "keeper",
-                        if dist < 5. && self.owner.is_none() && v.length() < 9. {
+                        if let Some(at) = self.claim(i, p, v) {
+                            at
+                        } else if dist < 5. && self.owner.is_none() && v.length() < 9. {
                             flat(p)
                         } else {
                             goal + V::X
@@ -669,6 +751,11 @@ impl Match {
                 {
                     // Go on the backswing. A late pass can leave them offside.
                     ("run", pass.target)
+                } else if attack && self.breaking(team) && f.anchor(i).dot(dir) > -0.32 * f.z {
+                    // Everyone from midfield up goes with the break.
+                    let lane = r.pos.x * 0.7 + f.anchor(i).x * 0.3;
+                    let ahead = (depth + 16.).min(line - 0.6);
+                    ("break", V::X * lane + dir * ahead)
                 } else if runner == Some(i) {
                     // Check back, then attack the line so that the pass finds
                     // a player already at speed and still onside.
@@ -700,12 +787,23 @@ impl Match {
                     (role, spot)
                 };
                 self.roles[i] = role;
-                self.targets[i] =
-                    if matches!(role, "carry" | "drive" | "cut" | "race" | "trap" | "press") {
-                        f.overrun(target)
-                    } else {
-                        f.clamp(target)
-                    };
+                let target = self.fooled(i).unwrap_or(target);
+                self.targets[i] = if matches!(
+                    role,
+                    "carry"
+                        | "drive"
+                        | "cut"
+                        | "shield"
+                        | "feint"
+                        | "beat"
+                        | "race"
+                        | "trap"
+                        | "press"
+                ) {
+                    f.overrun(target)
+                } else {
+                    f.clamp(target)
+                };
             }
         }
     }
@@ -747,6 +845,9 @@ impl Match {
         for i in 0..2 * f.n {
             let usual = match self.roles[i] {
                 "carry" => 2.65,
+                "shield" => 2.2,
+                "feint" => 1.6,
+                "beat" => 5.4,
                 "drive" => 4.9,
                 "cut" => 4.5,
                 // Take the ball in stride after a push.
@@ -762,7 +863,7 @@ impl Match {
                 }
                 "keeper" => 5.8,
                 "show" => 5.4,
-                "run" | "overlap" | "burst" => 6.4,
+                "run" | "overlap" | "burst" | "break" => 6.4,
                 "near" | "far" | "spot" => 6.2,
                 "contain" => 4.2,
                 // Slower than the runners they follow: a good run still wins space.
@@ -771,10 +872,12 @@ impl Match {
                 "drop" => 5.2,
                 _ => 3.45,
             };
-            let max = self.pace(i, usual);
+            let max = self.pace(i, usual) * self.skills[i].pace;
             let factor = self.data.fitness[i].capacity();
+            let look = self.watches(i, p);
             let r = &mut self.players[i];
             let old = r.vel;
+            let face = r.face;
             let delta = self.targets[i] - r.pos;
             let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
                 0.8
@@ -783,7 +886,11 @@ impl Match {
             };
             r.steer((delta * gain).clamp_length_max(max * factor), 10.5 * factor);
 
-            if self.roles[i] == "keeper" {
+            if let Some(look) = look {
+                r.face = turn(face, look);
+            }
+            // Keepers always face the field, with or without the ball.
+            if i.is_multiple_of(f.n) {
                 r.face = f.dir(i / f.n);
             }
             let dt = 0.29;
@@ -832,6 +939,7 @@ impl Match {
                             && other.pos.distance(flat(p)) > 0.56
                         {
                             foul = Some(f.foul(id / f.n, carrier.pos));
+                            self.victim = Some(id);
                         }
                     }
                 }
@@ -843,6 +951,8 @@ impl Match {
             r.step_feet(UP, v, dir, Settings::new(Drill::Dribble), false);
         }
         self.reach(p, v);
+        self.try_volley(p, v);
+        self.swing(p, v);
         foul
     }
     fn pose(&self, i: usize) -> Rig {
@@ -911,6 +1021,8 @@ impl Match {
         self.finish_hold();
         self.held = false;
         self.trial = None;
+        self.cushion = None;
+        self.volley = None;
         self.strike = None;
         let delta = plan.target - flat(p);
         let distance = delta.length();
@@ -986,6 +1098,8 @@ impl Match {
             self.data.shots[team] += 1;
             let range = f.z - p.dot(f.dir(team));
             self.data.mechanics.long_shots[team] += u32::from(range > 18.);
+            let fast = self.won.is_some_and(|t| self.tick - t < 10 * HZ);
+            self.data.mechanics.break_shots[team] += u32::from(fast && self.won_deep);
         } else if plan.kind == "knock" {
             self.data.mechanics.knocks[team] += 1;
             self.data.fitness[i].explode();
@@ -1050,12 +1164,18 @@ impl Match {
     fn acquire(&mut self, i: usize, ball: &mut RigidBody) {
         let team = i / self.field.n;
         let p = ball.translation();
-        let kind = if self.last / self.field.n != team {
+        let cushion = self.cushion.take().filter(|c| c.player == i);
+        if cushion.is_some() {
+            self.data.mechanics.body_traps_kept[team] += 1;
+        }
+        let from = cushion.map_or(self.last, |c| c.from);
+        let passed = cushion.map_or(self.pending.is_some(), |c| c.passed);
+        let kind = if from / self.field.n != team {
             "intercept"
         } else {
             "receive"
         };
-        if self.pending.is_some() && self.last != i && self.last / self.field.n == team {
+        if passed && from != i && from / self.field.n == team {
             self.data.completed[team] += 1;
             self.data.mechanics.through_completed[team] += u32::from(self.delivery.0);
             self.data.mechanics.pressed_completed[team] += u32::from(self.delivery.1);
@@ -1064,6 +1184,8 @@ impl Match {
         }
         if self.control.is_some_and(|t| t != team) {
             self.data.turnovers += 1;
+            self.won = Some(self.tick);
+            self.won_deep = p.dot(self.field.dir(team)) < 0.;
         }
         self.control = Some(team);
         self.crossing = None;
@@ -1104,6 +1226,7 @@ impl Match {
             return;
         }
         self.data.possession[team] += 1;
+        self.data.mechanics.shielding[team] += u32::from(self.roles[i] == "shield");
         self.data.mechanics.driving[team] += u32::from(self.roles[i] == "drive");
         let byline = !self.held && i % f.n != 0 && f.byline(team, flat(p));
         if byline && !self.at_byline {
@@ -1123,6 +1246,9 @@ impl Match {
         } else if byline {
             // The pitch ends here: pull it back as soon as somebody is free.
             36
+        } else if self.roles[i] == "shield" {
+            // Safe behind the body: time to find somebody.
+            150
         } else if nearest < 1.7 {
             66
         } else if p.dot(f.dir(team)) > f.z - 18. {
@@ -1138,6 +1264,31 @@ impl Match {
         // Closed down: play early, but only to a teammate who is really open.
         let early = !self.held && nearest < 2.2;
         if self.strike.is_none()
+            && age >= 24
+            && age.is_multiple_of(12)
+            && r.pos.distance(flat(p)) < 0.54
+            && let Some(ball) = self.launch(i, flat(p))
+        {
+            self.data.mechanics.launches[team] += 1;
+            self.strike = Some((i, ball, self.tick));
+            return;
+        }
+        self.settle_feint(p);
+        if self.feint.is_some() {
+            return;
+        }
+        if self.strike.is_none()
+            && age >= 30
+            && age.is_multiple_of(12)
+            && r.pos.distance(flat(p)) < 0.54
+            && let Some(trick) = self.try_feint(i, flat(p))
+        {
+            self.feint = Some(trick);
+            self.tricks[i] = self.tick + 40 * HZ;
+            self.data.mechanics.feints[team] += 1;
+            return;
+        }
+        if self.strike.is_none()
             && age >= 36
             && age.is_multiple_of(12)
             && give.is_none()
@@ -1148,7 +1299,7 @@ impl Match {
             return;
         }
         if self.strike.is_none()
-            && age >= if early { wait.min(30) } else { wait }
+            && age >= if early { wait.min(54) } else { wait }
             && age.is_multiple_of(12)
             && (self.held || r.pos.distance(flat(p)) < 0.54)
         {
@@ -1159,9 +1310,17 @@ impl Match {
             if let Some(back) = give {
                 plan = back;
             }
+            if self.held
+                && let Some(out) = self.distribute(i, flat(p))
+            {
+                plan = out;
+            }
             let ready = age >= wait
                 || matches!(plan.kind, "pass" | "through")
-                    && f.lane(flat(p), plan.target, team, &self.players) > 0.8;
+                    && f.lane(flat(p), plan.target, team, &self.players) > 0.8
+                    // Leave early when it gains ground or the ball is about
+                    // to be lost. Otherwise keep it and look again.
+                    && (nearest < 1.2 || (plan.target - p).dot(f.dir(team)) > 5.);
             if plan.kind != "carry" && ready {
                 if self.held {
                     self.kick(ball, i, plan);
@@ -1201,6 +1360,7 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
 
         if tick == c.seconds * HZ / 2 {
             m.field.half = 1;
+            m.halt = None;
             next = Some(Restart::new(
                 "halftime",
                 usize::from(!c.red_starts),
@@ -1213,14 +1373,21 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
             m.restart(s, ball);
             m.capture(&mut old);
         }
-        if let Some(s) = m.dead {
+        if let Some(h) = m.halt {
+            m.settle(&mut world, id);
+            m.capture(&mut old);
+            if tick >= h.until {
+                m.halt = None;
+                next = Some(h.call);
+            }
+        } else if let Some(s) = m.dead {
             if tick - m.since
                 >= match s.kind {
                     "kickoff" | "halftime" => 60,
-                    "goal" => 840,
+                    "goal" => 840 - Match::aftermath("goal"),
                     "throw" => 420,
                     "corner" | "goal_kick" => 680,
-                    _ => 500,
+                    kind => 540 - Match::aftermath(kind),
                 }
             {
                 let plan =
@@ -1242,6 +1409,12 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
                     None,
                     world.bodies[id].translation(),
                 );
+            }
+            if let Some(s) = next
+                && Match::aftermath(s.kind) > 0
+            {
+                m.stop(s, &mut world.bodies[id]);
+                next = None;
             }
         }
         if record && tick % 4 == 0 {

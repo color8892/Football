@@ -106,6 +106,13 @@ impl Pitch {
         if !attacking && style == Style::Counter {
             // A narrow, short block: little room between or behind the lines.
             z = base.dot(d) * 0.5 + depth * 0.72 - 0.2 * self.z;
+            // Hold the box instead of backing onto the goal line: nine metres
+            // for the back line, more for the players in front of it.
+            z = z.max((base.dot(d) + 0.56 * self.z).max(0.) * 0.5 + 9. - self.z);
+            if base.dot(d) > -0.06 * self.z {
+                // The strikers stay up as an outlet.
+                z = z.max(-0.2 * self.z);
+            }
         }
         let mut target = V::X * (base.x * width + p.x * 0.17) + d * z;
         if attacking
@@ -322,6 +329,9 @@ impl Pitch {
             self.offside(team, p, players)
         };
         let line = self.line(team, p, players);
+        // Direct play needs a moment to look up. Under pressure, keep the ball.
+        let direct =
+            style == Style::Counter && self.ids(1 - team).all(|k| players[k].pos.distance(p) > 3.);
         let mut best = None;
         let mut high = f32::NEG_INFINITY;
         for j in self.ids(team) {
@@ -346,7 +356,7 @@ impl Pitch {
             let score = if cross {
                 -b.distance(goal - d * 7.) + space * 0.4
             } else {
-                progress * if style == Style::Counter { 0.89 } else { 0.58 }
+                progress * if direct { 0.89 } else { 0.58 }
                     + open.clamp(-3., 4.) * 2.65
                     + space * 0.65
                     - dist * 0.28
