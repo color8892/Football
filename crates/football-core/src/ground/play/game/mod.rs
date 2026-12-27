@@ -112,6 +112,14 @@ pub struct Mechanics {
     pub driving: [u32; 2],
     /// Shots from outside eighteen metres.
     pub long_shots: [u32; 2],
+    /// Passes to a teammate running past the wide carrier.
+    pub overlaps: [u32; 2],
+    /// Spells in which a carrier reached the byline.
+    pub bylines: [u32; 2],
+    pub cutbacks: [u32; 2],
+    pub cutbacks_completed: [u32; 2],
+    /// Teammates inside the box when a cross or cutback is struck in open play.
+    pub box_arrivals: [u32; 2],
 }
 #[derive(Serialize)]
 pub struct Sample {
@@ -137,8 +145,11 @@ struct Match {
     jump: Vec<Option<u32>>,
     recovery: Vec<u32>,
     winded: Vec<bool>,
-    // Last pass: played through the line, played under pressure.
-    delivery: (bool, bool),
+    // Last pass: through the line, under pressure, cutback.
+    delivery: (bool, bool, bool),
+    // Side of a cross or cutback still in flight.
+    crossing: Option<f32>,
+    at_byline: bool,
     trial: Option<(usize, u32)>,
     keepers: [Keeper; 2],
     held: bool,
@@ -182,7 +193,9 @@ impl Match {
             jump: vec![None; 2 * n],
             recovery: vec![0; 2 * n],
             winded: vec![false; 2 * n],
-            delivery: (false, false),
+            delivery: (false, false, false),
+            crossing: None,
+            at_byline: false,
             tick: 0,
             owner: None,
             last: 0,
@@ -328,6 +341,8 @@ impl Match {
         self.pending = None;
         self.offside = 0;
         self.loose = false;
+        self.crossing = None;
+        self.at_byline = false;
         self.dead = Some(s);
         self.since = self.tick;
         ball.set_translation(s.spot, true);
@@ -359,10 +374,48 @@ impl Match {
                 .owner
                 .filter(|&o| o / f.n == team && !self.held && o % f.n != 0);
             let line = f.line(team, p, &self.players);
-            let runner = carrier.and_then(|o| {
+            // Wide attack: one player goes past the carrier, three fill the box.
+            let flank = carrier
+                .and_then(|_| f.flank(team, flat(p)))
+                .or(self.crossing.filter(|_| self.last / f.n == team));
+            let overlap = carrier.zip(flank).and_then(|(o, s)| {
                 f.ids(team)
                     .skip(1)
                     .filter(|&i| i != o && self.tick >= self.recovery[i])
+                    .filter(|&i| f.anchor(i).x * s > f.x * 0.5)
+                    .filter(|&i| self.players[i].pos.distance(flat(p)) < 28.)
+                    .min_by(|&a, &b| {
+                        let gap = |i: usize| self.players[i].pos.distance_squared(flat(p));
+                        gap(a).total_cmp(&gap(b))
+                    })
+            });
+            let mut area = [None; 3];
+            if let Some(s) = flank.filter(|_| depth > f.z - 32. || self.crossing.is_some()) {
+                for (k, (role, spot)) in f.zones(team, s).into_iter().enumerate() {
+                    let pick = f
+                        .ids(team)
+                        .skip(1)
+                        .filter(|&i| Some(i) != carrier && Some(i) != overlap)
+                        .filter(|&i| self.tick >= self.recovery[i])
+                        // Midfielders and forwards. The back line stays home.
+                        .filter(|&i| f.anchor(i).dot(dir) > -f.z * 0.42)
+                        .filter(|&i| area.iter().flatten().all(|&(j, _, _)| j != i))
+                        .min_by(|&a, &b| {
+                            let cost = |i: usize| {
+                                self.players[i].pos.distance(spot)
+                                    - if self.roles[i] == role { 4. } else { 0. }
+                            };
+                            cost(a).total_cmp(&cost(b))
+                        });
+                    area[k] = pick.map(|i| (i, role, spot));
+                }
+            }
+            let busy =
+                |i: usize| overlap == Some(i) || area.iter().flatten().any(|&(j, _, _)| j == i);
+            let runner = carrier.filter(|_| area[0].is_none()).and_then(|o| {
+                f.ids(team)
+                    .skip(1)
+                    .filter(|&i| i != o && !busy(i) && self.tick >= self.recovery[i])
                     .filter(|&i| self.players[i].pos.distance(flat(p)) < 32.)
                     .max_by(|&a, &b| {
                         let depth = |i: usize| self.players[i].pos.dot(dir).min(line);
@@ -376,7 +429,8 @@ impl Match {
                 let mut near: Vec<_> = f
                     .ids(team)
                     .skip(1)
-                    .filter(|&i| i != o && Some(i) != runner && self.tick >= self.recovery[i])
+                    .filter(|&i| i != o && Some(i) != runner && !busy(i))
+                    .filter(|&i| self.tick >= self.recovery[i])
                     .collect();
                 near.sort_by(|&a, &b| {
                     let gap = |i: usize| self.players[i].pos.distance_squared(flat(p));
@@ -425,8 +479,19 @@ impl Match {
                         let escape = threat.normalize_or_zero() * (4. - threat.length()).max(0.);
                         let drive = self.space_ahead(i);
                         (if drive { "drive" } else { "carry" }, {
-                            let wish =
-                                (dir * 1.4 + escape * 0.66 - V::X * p.x * 0.028).normalize_or(dir);
+                            let ahead = f.heading(team, flat(p));
+                            let wish = if let Some(s) = f.flank(team, flat(p)) {
+                                // Stay on the outside, a few metres from touch.
+                                let drift = V::X * (s * (f.x - 4.) - p.x) * 0.05;
+                                ahead * 1.4
+                                    + escape * 0.4
+                                    + if ahead == dir { drift } else { V::ZERO }
+                            } else if ahead == dir {
+                                dir * 1.4 + escape * 0.66 - V::X * p.x * 0.028
+                            } else {
+                                ahead * 1.4 + escape * 0.4
+                            }
+                            .normalize_or(dir);
                             // Keep a playable stride relative to the rolling ball.
                             let gap = flat(p - r.pos);
                             let chase = (gap - wish * 0.24) * 6.;
@@ -494,6 +559,23 @@ impl Match {
                                     2.35
                                 },
                     )
+                } else if let Some(&(_, role, spot)) =
+                    area.iter().flatten().find(|(j, _, _)| *j == i)
+                {
+                    // Hold at the line until the ball is struck, then attack it.
+                    let over = (spot.dot(dir) - line + 0.5).max(0.);
+                    let wait = if self.crossing.is_some() { 0. } else { over };
+                    (role, spot - dir * wait)
+                } else if overlap == Some(i) {
+                    let s = p.x.signum();
+                    // Outside a carrier who is infield, inside one on the line.
+                    let lane = if p.x.abs() < f.x - 7. {
+                        f.x - 2.5
+                    } else {
+                        p.x.abs() - 7.
+                    };
+                    let ahead = (depth + 9.).min(line - 0.5).min(f.z - 4.);
+                    ("overlap", V::X * s * lane + dir * ahead)
                 } else if let Some(&(_, spot)) = show.iter().flatten().find(|(j, _)| *j == i) {
                     ("show", spot)
                 } else if let Some((_, pass, _)) = self
@@ -537,7 +619,13 @@ impl Match {
         let f = self.field;
         let pos = self.players[i].pos;
         let dir = f.dir(i / f.n);
-        pos.dot(dir) < f.z - 12.
+        // Out wide there is grass all the way to the byline.
+        let limit = if f.flank(i / f.n, pos).is_some() {
+            6.
+        } else {
+            12.
+        };
+        pos.dot(dir) < f.z - limit
             && f.ids(1 - i / f.n).all(|j| {
                 let gap = self.players[j].pos - pos;
                 let ahead = gap.dot(dir);
@@ -575,7 +663,8 @@ impl Match {
                 }
                 "keeper" => 5.8,
                 "show" => 5.4,
-                "run" => 6.4,
+                "run" | "overlap" => 6.4,
+                "near" | "far" | "spot" => 6.2,
                 "contain" => 4.2,
                 _ => 3.45,
             };
@@ -746,6 +835,7 @@ impl Match {
             "cross" => ((distance * 0.84 + 2.).clamp(12., 24.), 6.4, 9.),
             "long" => ((distance * 0.62 + 4.).clamp(14., 27.), 7.2, 5.),
             "through" => ((distance * 0.45 + 6.).clamp(8., 17.), 0.65, 0.),
+            "cutback" => ((distance * 0.5 + 7.).clamp(9., 16.), 0.5, 0.),
             "throw_in" => ((distance * 0.65).clamp(6., 14.), 4., 0.),
             _ => ((distance * 0.55 + 6.).clamp(7., 18.), 0.65, 0.),
         };
@@ -784,9 +874,29 @@ impl Match {
             self.delivery = (
                 plan.kind == "through",
                 restart.is_none() && self.closest(i) < 3.,
+                plan.kind == "cutback",
             );
             self.data.mechanics.through[team] += u32::from(self.delivery.0);
             self.data.mechanics.pressed[team] += u32::from(self.delivery.1);
+        }
+        let served = restart.is_none() && matches!(plan.kind, "cross" | "cutback");
+        self.crossing = served.then_some(p.x.signum());
+        if restart.is_none() {
+            let m = &mut self.data.mechanics;
+            m.cutbacks[team] += u32::from(plan.kind == "cutback");
+            m.overlaps[team] += u32::from(plan.receiver.is_some_and(|j| {
+                self.roles[j] == "overlap" && (self.players[j].pos - p).dot(f.dir(team)) > 1.
+            }));
+        }
+        if served {
+            let inside = f
+                .ids(team)
+                .filter(|&j| {
+                    let q = self.players[j].pos;
+                    j != i && f.z - q.dot(f.dir(team)) < f.area() && q.x.abs() < f.box_width()
+                })
+                .count();
+            self.data.mechanics.box_arrivals[team] += inside as u32;
         }
         self.log(plan.kind, team, Some(i), plan.receiver, p);
     }
@@ -802,11 +912,14 @@ impl Match {
             self.data.completed[team] += 1;
             self.data.mechanics.through_completed[team] += u32::from(self.delivery.0);
             self.data.mechanics.pressed_completed[team] += u32::from(self.delivery.1);
+            self.data.mechanics.cutbacks_completed[team] += u32::from(self.delivery.2);
         }
         if self.control.is_some_and(|t| t != team) {
             self.data.turnovers += 1;
         }
         self.control = Some(team);
+        self.crossing = None;
+        self.at_byline = false;
         self.owner = Some(i);
         self.last = i;
         self.pending = None;
@@ -839,9 +952,17 @@ impl Match {
         }
         self.data.possession[team] += 1;
         self.data.mechanics.driving[team] += u32::from(self.roles[i] == "drive");
+        let byline = !self.held && i % f.n != 0 && f.byline(team, flat(p));
+        if byline && !self.at_byline {
+            self.at_byline = true;
+            self.data.mechanics.bylines[team] += 1;
+        }
         let nearest = self.closest(i);
         let wait = if self.held {
             300
+        } else if byline {
+            // The pitch ends here: pull it back as soon as somebody is free.
+            36
         } else if nearest < 1.7 {
             66
         } else if p.dot(f.dir(team)) > f.z - 18. {

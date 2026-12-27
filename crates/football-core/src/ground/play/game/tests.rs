@@ -624,3 +624,145 @@ fn a_ball_resting_on_the_touchline_stays_in_play() {
         assert!(!m.data.contacts.is_empty(), "owned {owned}");
     }
 }
+
+// Blue right winger on the ball, `left` metres from the goal line, with the
+// red team parked in front of goal and nobody on that wing.
+fn wing_play(left: f32) -> (Match, V, f32) {
+    let mut m = open_play();
+    let f = m.field;
+    let d = f.dir(0);
+    let s = f.anchor(10).x.signum();
+    let p = V::X * s * 26. + d * (f.z - left);
+    for (k, r) in m.players[12..].iter_mut().enumerate() {
+        r.pos = d * (f.z - 9.) + V::X * (k as f32 * 2. - 9.);
+    }
+    for (i, r) in m.players.iter_mut().enumerate().take(11).skip(1) {
+        r.pos = f.anchor(i) + d * 30.;
+    }
+    m.players[10].pos = p;
+    m.owner = Some(10);
+    m.last = 10;
+    m.since = m.tick - 12;
+    (m, p, s)
+}
+
+#[test]
+fn full_back_overlaps_onside_and_ahead_of_the_winger() {
+    let (mut m, p, s) = wing_play(28.);
+    let d = m.field.dir(0);
+    m.players[4].pos = p - d * 10.;
+    m.players[1].pos = p - d * 10. - V::X * s * 45.;
+    m.plan(p, V::ZERO);
+    let who: Vec<_> = (0..11).filter(|&i| m.roles[i] == "overlap").collect();
+    assert_eq!(who.len(), 1);
+    let i = who[0];
+    assert!(m.field.anchor(i).x * s > 0.);
+    let t = m.targets[i];
+    assert!(t.dot(d) > p.dot(d) + 5. && t.x * s > p.x * s + 3.);
+    assert!(t.dot(d) < m.field.line(0, p, &m.players));
+    // No overlap from a central position.
+    m.plan(d * 24., V::ZERO);
+    assert!(m.roles.iter().all(|&r| r != "overlap"));
+}
+
+#[test]
+fn winger_runs_to_the_byline_then_turns_along_it() {
+    let (mut m, p, s) = wing_play(20.);
+    let f = m.field;
+    let d = f.dir(0);
+    let decide = |m: &Match| f.decide(10, p, &m.players, Style::Wide, None).kind;
+    assert_eq!(decide(&m), "carry");
+    m.players[12].pos = p + d * 2.;
+    assert_ne!(decide(&m), "carry");
+    let deep = V::X * s * 20. + d * (f.z - 3.);
+    assert_eq!(f.heading(0, p), d);
+    assert!(f.heading(0, deep).x * s < -0.9);
+    // In front of goal the way is always forward.
+    assert_eq!(f.heading(0, d * (f.z - 3.)), d);
+}
+
+#[test]
+fn cutback_goes_behind_the_ball_to_a_free_teammate() {
+    let (mut m, _, s) = wing_play(4.);
+    let f = m.field;
+    let d = f.dir(0);
+    let p = V::X * s * 15. + d * (f.z - 4.);
+    m.players[10].pos = p;
+    for (k, r) in m.players[12..].iter_mut().enumerate() {
+        r.pos = d * (f.z - 3.) - V::X * s * (k as f32);
+    }
+    for (i, r) in m.players.iter_mut().enumerate().take(10).skip(1) {
+        r.pos = -d * 10. + V::X * i as f32;
+    }
+    m.players[7].pos = d * (f.z - 12.) + V::X * s;
+    let decide = |m: &Match| f.decide(10, p, &m.players, Style::Wide, None);
+    let plan = decide(&m);
+    assert_eq!((plan.kind, plan.receiver), ("cutback", Some(7)));
+    assert!(plan.target.dot(d) < p.dot(d) - 1.5);
+    // A defender on the passing lane takes it away.
+    m.players[12].pos = p.lerp(m.players[7].pos, 0.5);
+    assert_ne!(decide(&m).kind, "cutback");
+}
+
+#[test]
+fn three_runners_fill_the_box_and_attack_the_ball_when_struck() {
+    let (mut m, p, s) = wing_play(16.);
+    let f = m.field;
+    let d = f.dir(0);
+    m.plan(p, V::ZERO);
+    let line = f.line(0, p, &m.players);
+    let zones = f.zones(0, s);
+    let find = |m: &Match, role: &str| (0..11).find(|&i| m.roles[i] == role).unwrap();
+    let mut seen = Vec::new();
+    for (role, _) in zones {
+        let i = find(&m, role);
+        assert!(!seen.contains(&i) && f.anchor(i).dot(d) > -f.z * 0.42);
+        assert!(m.targets[i].dot(d) < line);
+        seen.push(i);
+    }
+    // Ball in the air: no more waiting on the line.
+    m.owner = None;
+    m.crossing = Some(s);
+    m.pending = Some(seen[1]);
+    m.plan(p, V::ZERO);
+    let near = find(&m, "near");
+    assert_eq!(m.targets[near], zones[0].1);
+}
+
+#[test]
+fn wing_play_leaves_corners_alone() {
+    let (mut m, p, s) = wing_play(16.);
+    let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    let plan = Plan {
+        kind: "cross",
+        target: m.field.zones(0, s)[1].1,
+        receiver: Some(9),
+    };
+    m.dead = Some(Restart::new("corner", 0, p));
+    m.kick(&mut w.bodies[id], 10, plan);
+    assert_eq!(m.crossing, None);
+    assert_eq!(m.data.mechanics.box_arrivals, [0, 0]);
+    m.owner = Some(10);
+    m.kick(&mut w.bodies[id], 10, plan);
+    assert!(m.crossing.is_some());
+}
+
+#[test]
+fn foot_reaches_a_dead_ball_faster_than_the_stance_pulls_it_back() {
+    // Two players leaning on each other over a dead ball once froze a match:
+    // the stance moves a foot back at up to 8.5 m/s, cancelling the reach.
+    const STANCE: f32 = 8.5 * DT;
+    for (speed, stab) in [(0., true), (3., false)] {
+        let mut m = open_play();
+        m.owner = None;
+        let r = m.players[9];
+        let foot = usize::from(r.toes[0].dot(side(r.face)) < r.toes[1].dot(side(r.face)));
+        let p = r.pos + r.face * 0.40 + side(r.face) * 0.1 * sign(foot) + UP * R;
+        m.reach(p, r.face * speed);
+        let moved = (0..2)
+            .map(|j| m.players[9].toes[j].distance(r.toes[j]))
+            .fold(0., f32::max);
+        assert!(moved > 0.);
+        assert_eq!(moved > STANCE, stab, "{speed} {moved}");
+    }
+}

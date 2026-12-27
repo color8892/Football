@@ -22,7 +22,8 @@ STYLES = ("balanced", "press", "counter", "wide")
 RANGES = {"goals": (1.5, 4.5), "shots": (16, 36), "completion": (.70, .90)}
 # Every mechanic has to show up somewhere in the batch, per match on average.
 CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "winded",
-           "driving", "long_shots")
+           "driving", "long_shots", "overlaps", "bylines", "cutbacks",
+           "cutbacks_completed", "box_arrivals")
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--seeds", type=int, default=8, help="seeds per ordered pairing and kickoff")

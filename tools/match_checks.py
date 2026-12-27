@@ -18,7 +18,7 @@ def validate(result, n, seconds):
         assert math.hypot(*c["after"]) <= 36
         if c["action"] in ("parry", "catch"):
             assert c["player"] % n == 0 and c["part"].endswith("glove")
-        if c["action"] in ("pass", "through", "long", "cross", "shot", "dribble", "trap"):
+        if c["action"] in ("pass", "through", "cutback", "long", "cross", "shot", "dribble", "trap"):
             assert c["part"].endswith("boot")
     for a,b in zip(events,events[1:]):
         assert a["tick"] <= b["tick"]

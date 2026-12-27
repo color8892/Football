@@ -111,6 +111,68 @@ impl Pitch {
         }
         self.clamp(target)
     }
+    /// Side of the pitch (sign of x) when the ball is in an attacking wide area.
+    pub fn flank(self, team: usize, p: V) -> Option<f32> {
+        (p.dot(self.dir(team)) > self.z * 0.2 && p.x.abs() > self.x * 0.42).then_some(p.x.signum())
+    }
+    /// Level with the six-yard box and still outside the post: a poor shooting
+    /// angle, but every teammate arriving behind the ball is onside.
+    pub fn byline(self, team: usize, p: V) -> bool {
+        self.z - p.dot(self.dir(team)) < 9. && p.x.abs() > 5.5
+    }
+    /// Direction a carrier works the ball: forward, then along the goal line.
+    pub fn heading(self, team: usize, p: V) -> V {
+        let d = self.dir(team);
+        if self.z - p.dot(d) < 5.5 && p.x.abs() > 5.5 {
+            (-V::X * p.x.signum() + d * 0.12).normalize()
+        } else {
+            d
+        }
+    }
+    /// Near post, far post and penalty spot for a ball on side `s`.
+    pub fn zones(self, team: usize, s: f32) -> [(&'static str, V); 3] {
+        let d = self.dir(team);
+        [
+            ("near", d * (self.z - 5.5) + V::X * s * 3.2),
+            ("far", d * (self.z - 6.5) - V::X * s * 4.8),
+            ("spot", d * (self.z - 12.) + V::X * s * 0.8),
+        ]
+    }
+    /// Low ball pulled back from the byline to a teammate facing the goal.
+    fn cutback(self, i: usize, p: V, players: &[Runner]) -> Option<Plan> {
+        let team = i / self.n;
+        let d = self.dir(team);
+        self.ids(team)
+            .skip(1)
+            .filter(|&j| j != i)
+            .filter_map(|j| {
+                let r = players[j];
+                let b = self.clamp(r.pos + r.vel * 0.35);
+                let left = self.z - b.dot(d);
+                if !(5.5..=19.).contains(&left)
+                    || b.x.abs() > 11.
+                    || b.dot(d) > p.dot(d) - 1.5
+                    || p.distance(b) < 4.
+                {
+                    return None;
+                }
+                let open = self.lane(p, b, team, players);
+                let space = self
+                    .ids(1 - team)
+                    .map(|k| players[k].pos.distance(b))
+                    .fold(6., f32::min);
+                (open > 0.).then_some((
+                    open.min(3.) + space,
+                    Plan {
+                        kind: "cutback",
+                        target: b,
+                        receiver: Some(j),
+                    },
+                ))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1)
+    }
     pub fn lane(self, a: V, b: V, team: usize, players: &[Runner]) -> f32 {
         let delta = b - a;
         self.ids(1 - team)
@@ -214,6 +276,24 @@ impl Pitch {
             target: goal + V::X * if keeper.x > 0. { -2.65 } else { 2.65 },
             receiver: None,
         };
+        if restart.is_none() && !i.is_multiple_of(self.n) {
+            if self.byline(team, p)
+                && let Some(plan) = self.cutback(i, p, players)
+            {
+                return plan;
+            }
+            // Beat the full back on the outside while the way is clear.
+            if self.flank(team, p).is_some()
+                && (7.0..32.).contains(&left)
+                && self.lane(p, p + d * 5., team, players) > 1.
+            {
+                return Plan {
+                    kind: "carry",
+                    target: p + d * 5.,
+                    receiver: None,
+                };
+            }
+        }
         if restart == Some("penalty")
             || (left < 18. && p.x.abs() < 11. && !matches!(restart, Some("offside" | "throw")))
         {
@@ -265,6 +345,15 @@ impl Pitch {
                     + space * 0.65
                     - dist * 0.28
                     - (dist - 18.).max(0.) * 0.84
+                    // Release a player who has gone past on the same wing.
+                    + if self.flank(team, p) == Some(b.x.signum())
+                        && b.x.abs() > self.x * 0.42
+                        && progress > 3.
+                    {
+                        5.
+                    } else {
+                        0.
+                    }
                     + if style == Style::Wide {
                         b.x.abs() * 0.23
                     } else {

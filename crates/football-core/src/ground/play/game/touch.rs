@@ -119,7 +119,7 @@ impl Match {
             let axis = if let Some((_, plan, _)) = strike {
                 (plan.target - flat(p)).normalize_or(dir)
             } else if receiving || carry {
-                (dir * 2. + r.vel).normalize_or(dir)
+                (f.heading(team, flat(p)) * 2. + r.vel).normalize_or(dir)
             } else {
                 (-flat(v)).normalize_or((flat(p) - r.pos).normalize_or(dir))
             };
@@ -139,7 +139,10 @@ impl Match {
             let aim = flat(p + v * DT) - axis * behind;
             let goal =
                 hip + (aim - hip).clamp_length_max(0.37) + UP * (p.y - 0.025).clamp(FLOOR, 0.22);
-            r.toes[j] += (goal - r.toes[j]).clamp_length_max(8.2 * DT);
+            // Stab at a dead ball. At normal pace the stance pulls the foot back
+            // as fast as it reaches, and two players could block each other.
+            let pace = if v.length() < 0.3 { 17. } else { 8.2 };
+            r.toes[j] += (goal - r.toes[j]).clamp_length_max(pace * DT);
         }
     }
     pub(super) fn contacts(
@@ -268,7 +271,8 @@ impl Match {
             {
                 // Cushion with a compliant ankle, then meter the next touch.
                 // The ball remains free between actual swept foot contacts.
-                let lead = (r.vel * 0.45 + f.dir(team)).normalize_or(f.dir(team));
+                let ahead = f.heading(team, flat(p));
+                let lead = (r.vel * 0.45 + ahead).normalize_or(ahead);
                 let aim = flat(r.pos + lead * 0.32 - p);
                 let stride = if self.roles[i] == "drive" { 5.4 } else { 3.3 };
                 let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride);
