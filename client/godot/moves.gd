@@ -105,6 +105,10 @@ func gait(i:int)->Array:
 		travel+=step.length()
 		smooth=smooth.lerp(step*HZ,0.25)
 		var face:=vec(frames[f].players[i].face)
+		# Newer replays say where in its stride a player is. The factor turns
+		# strides into the metres of the older, fixed step.
+		if frames[f].has("strides"):
+			travel=frames[f].strides[i]*TAU/3.8
 		out.append([travel,smooth.length(),face.signed_angle_to(smooth,Vector3.UP) if smooth.length()>0.2 else 0.0])
 	return out
 

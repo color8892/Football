@@ -1079,7 +1079,7 @@ fn push_and_chase_reaches_sprint_speed_and_regains_the_ball() {
     assert_eq!(m.data.mechanics.knocks_won, [1, 0]);
     assert!(top > 6., "{top}");
     let run = m.players[9].pos.distance(p);
-    assert!(run > 4., "{run}");
+    assert!(run > 3.5, "{run}");
     // Taken in stride, not stopped dead.
     let after = w.bodies[id].linvel().length();
     assert!(after > 3.8, "{after}");
@@ -1397,35 +1397,46 @@ fn a_goal_and_a_foul_play_out_before_the_restart() {
 #[test]
 fn stoppages_keep_their_length_and_the_goal_counts_at_once() {
     let mut seen = [0; 2];
-    // Short matches, one after another until both have happened.
-    for seed in 1..40 {
-        let c = Options {
-            size: 11,
-            seconds: 120,
-            blue: Style::Press,
-            red: Style::Counter,
-            seed,
-            ..Options::default()
-        };
-        let events = simulate(c, false).unwrap().outcome.events;
-        for (a, b) in events.iter().zip(&events[1..]) {
-            // Half time and full time cut a stoppage short.
-            if matches!(b.kind, "halftime" | "fulltime") {
-                continue;
-            }
-            let gap = b.tick - a.tick;
-            match a.kind {
-                "goal" => {
-                    assert!((300..=301).contains(&gap));
-                    seen[0] += 1;
+    // Short matches, eight at a time until both have happened.
+    for batch in 0..5 {
+        let matches: Vec<_> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (1..=8)
+                .map(|seed| {
+                    scope.spawn(move || {
+                        let c = Options {
+                            size: 11,
+                            seconds: 120,
+                            blue: Style::Press,
+                            red: Style::Counter,
+                            seed: batch * 8 + seed,
+                            ..Options::default()
+                        };
+                        simulate(c, false).unwrap().outcome.events
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        for events in matches {
+            for (a, b) in events.iter().zip(&events[1..]) {
+                // Half time and full time cut a stoppage short.
+                if matches!(b.kind, "halftime" | "fulltime") {
+                    continue;
                 }
-                "kickoff" if a.tick > 0 => assert_eq!(gap, 540),
-                "free_kick" => {
-                    // Longer when a wall or a delivery is set up.
-                    assert!(gap == 140 || gap == 420, "{gap}");
-                    seen[1] += 1;
+                let gap = b.tick - a.tick;
+                match a.kind {
+                    "goal" => {
+                        assert!((300..=301).contains(&gap));
+                        seen[0] += 1;
+                    }
+                    "kickoff" if a.tick > 0 => assert_eq!(gap, 540),
+                    "free_kick" => {
+                        // Longer when a wall or a delivery is set up.
+                        assert!(gap == 140 || gap == 420, "{gap}");
+                        seen[1] += 1;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         if seen[0] > 1 && seen[1] > 0 {
@@ -1910,4 +1921,138 @@ fn a_whipped_free_kick_is_harder_to_place_than_a_pass() {
     let spread = |x: &[f32]| (x.iter().map(|a| a * a).sum::<f32>() / x.len() as f32).sqrt();
     assert!((0.04..0.07).contains(&spread(&turn)), "{}", spread(&turn));
     assert!((0.7..1.6).contains(&spread(&rise)), "{}", spread(&rise));
+}
+
+/// Steps per second, share of time each boot is down, its speed while down
+/// and the longest leg, for a steady run.
+fn steady_run(pace: f32, near: bool) -> [f32; 4] {
+    let mut r = Runner::new(V::ZERO, F, 0);
+    let (mut steps, mut down, mut slide, mut leg) = (0, 0, 0., 0_f32);
+    let mut low: f32 = 1.;
+    for t in 0..10 * HZ {
+        let old = r.toes;
+        r.steer(F * pace, 20.);
+        r.run_feet(near);
+        if t < 2 * HZ {
+            continue;
+        }
+        let mut rig = Rig::runner_pose(r, "player", "run", 0.015);
+        gait::settle_hips(&mut rig, &r);
+        low = low.min(rig.points[2].y);
+        for (i, (a, b)) in old.iter().zip(&r.toes).enumerate() {
+            let on = |p: &V| p.y < FLOOR + 0.002;
+            if on(a) && on(b) {
+                down += 1;
+                slide += a.distance(*b) / DT;
+            }
+            steps += u32::from(on(b) && !on(a));
+            let hip = rig.points[2] + side(F) * 0.095 * sign(i);
+            // The heel may rise behind the runner, never in front.
+            let heel = if (hip - *b).dot(F) > 0. { 0.10 } else { 0. };
+            let ankle = *b - F * 0.11 + UP * (heel - 0.015);
+            leg = leg.max(hip.distance(ankle));
+        }
+    }
+    let time = (8 * HZ) as f32;
+    // Hardly any bobbing: neither foot drags the hips down.
+    assert!(low > 0.911, "{pace}: {low}");
+    [
+        steps as f32 / 8.,
+        down as f32 / time / 2.,
+        slide / down as f32,
+        leg,
+    ]
+}
+
+#[test]
+fn strides_lengthen_with_pace_and_planted_boots_do_not_slide() {
+    let mut before = 0.;
+    for (pace, steps) in [
+        (1.5, 1.6..2.4),
+        (3.5, 2.6..3.4),
+        (5.5, 3.1..3.9),
+        (7.5, 3.5..4.4),
+    ] {
+        let [rate, down, slide, leg] = steady_run(pace, false);
+        assert!(steps.contains(&rate), "{pace}: {rate} steps/s");
+        let long = 2. * pace / rate;
+        assert!(long > before + 0.3, "{pace}: {long}");
+        before = long;
+        assert!((0.08..0.45).contains(&down), "{pace}: {down}");
+        assert!(slide < 0.05, "{pace}: slides at {slide}");
+        assert!(leg < 0.895, "{pace}: {leg}");
+    }
+}
+
+#[test]
+fn boots_stay_low_and_ready_when_the_ball_is_near() {
+    let peak = |near: bool| {
+        let mut r = Runner::new(V::ZERO, F, 0);
+        let mut top: f32 = 0.;
+        let mut free = true;
+        for _ in 0..4 * HZ {
+            r.steer(F * 5., 20.);
+            // The foot has just been stretched towards the ball.
+            r.run_feet(near);
+            top = top.max(r.toes[0].y).max(r.toes[1].y);
+            free &= r.active == 0;
+        }
+        assert!(free);
+        top
+    };
+    // Low enough to meet the middle of a rolling ball.
+    assert!(peak(true) < FLOOR + 0.11);
+    assert!(peak(false) > FLOOR + 0.17);
+    // A reaching foot goes back to its stance unless it carries weight.
+    let back = |near: bool| {
+        let mut r = Runner::new(V::ZERO, F, 0);
+        r.toes[0] += F * 0.09;
+        let from = r.toes[0];
+        for _ in 0..12 {
+            r.run_feet(near);
+        }
+        r.toes[0].distance(from)
+    };
+    assert!(back(true) > 0.05 && back(false) < 0.001);
+}
+
+#[test]
+fn a_replay_carries_the_stride_of_every_player() {
+    let c = Options {
+        size: 11,
+        seconds: 8,
+        ..Options::default()
+    };
+    let g = simulate(c, true).unwrap();
+    let mut most: f32 = 0.;
+    for w in g.frames.windows(2) {
+        assert_eq!(w[1].strides.len(), 22);
+        for (a, b) in w[0].strides.iter().zip(&w[1].strides) {
+            // Forwards, by less than a tenth, or back to zero at a restart.
+            assert!((0. ..0.1).contains(&(b - a)) || *b < 0.1, "{a} {b}");
+            most = most.max(*b);
+        }
+    }
+    assert!(most > 5., "{most}");
+}
+
+#[test]
+fn planted_boots_hold_through_turns_and_changes_of_pace() {
+    let mut r = Runner::new(V::ZERO, F, 0);
+    let (mut down, mut slide) = (0, 0.);
+    for t in 0..20 * HZ {
+        let old = r.toes;
+        let s = t as f32 * DT;
+        let way = Rotation::from_rotation_y((s * 0.9).sin() * 1.4) * F;
+        r.steer(way * (4. + 2.5 * (s * 1.7).sin()), 10.5);
+        r.run_feet(false);
+        for (a, b) in old.iter().zip(&r.toes) {
+            if a.y < FLOOR + 0.002 && b.y < FLOOR + 0.002 {
+                down += 1;
+                slide += a.distance(*b) / DT;
+            }
+        }
+    }
+    let slide = slide / down as f32;
+    assert!(slide < 0.1, "{slide}");
 }

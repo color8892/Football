@@ -5,6 +5,7 @@ mod combos;
 mod counter;
 mod defence;
 mod fitness;
+mod gait;
 mod goalkeeper;
 mod noise;
 mod rules;
@@ -194,6 +195,8 @@ pub struct Sample {
     owner: Option<usize>,
     players: Vec<Actor>,
     energy: Vec<f32>,
+    /// Strides completed since the last restart, per player.
+    strides: Vec<f32>,
 }
 #[derive(Serialize)]
 pub struct Game {
@@ -1018,9 +1021,8 @@ impl Match {
                 pressure(a, b, 0.);
             }
         }
-        for (i, r) in self.players.iter_mut().enumerate() {
-            let dir = f.dir(i / f.n);
-            r.step_feet(UP, v, dir, Settings::new(Drill::Dribble), false);
+        for r in &mut self.players {
+            r.run_feet(p.y < 0.5 && flat(p).distance(r.pos) < 1.2);
         }
         self.reach(p, v);
         self.try_volley(p, v);
@@ -1031,6 +1033,7 @@ impl Match {
         let r = self.players[i];
         let mut rig = Rig::runner_pose(r, "player", self.roles[i], 0.015);
         rig.boot = TOE;
+        gait::settle_hips(&mut rig, &r);
         if i.is_multiple_of(self.field.n) {
             self.keepers[i / self.field.n].apply(&mut rig);
         }
@@ -1519,6 +1522,7 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
                 ball: world.bodies[id].translation().to_array(),
                 owner: m.owner,
                 energy: m.data.fitness.iter().map(|a| a.energy).collect(),
+                strides: m.players.iter().map(Runner::strides).collect(),
                 players: (0..2 * c.size).map(|i| m.pose(i).snapshot()).collect(),
             });
         }

@@ -98,8 +98,7 @@ impl Match {
         }
         self.bump();
         for r in &mut self.players {
-            let face = r.face;
-            r.step_feet(UP, V::ZERO, face, Settings::new(Drill::Dribble), false);
+            r.run_feet(false);
         }
         // The keepers straighten up again.
         for (team, k) in self.keepers.iter_mut().enumerate() {

@@ -14,7 +14,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 STYLES = ("counter", "press", "balanced", "wide")
 # Rare scenes such as an overhead kick need particular matches.
-SEEDS = (3, 7, 16, 27, 48, 52, 58, 71)
+SEEDS = (7, 17, 18, 20, 22, 30, 48)
 
 
 def play(seed):

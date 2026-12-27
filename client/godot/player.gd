@@ -436,6 +436,9 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	var keeper:bool=idx%int(plan.count)==0
 	var stand:=locomotion(plan,cursor,idx,keeper)
 	var move=plan.current(idx,cursor)
+	var gait:Array=plan.gaits[idx][int(cursor)]
+	var rush:float=gait[1]
+	var heading:Vector3=face.rotated(Vector3.UP,gait[2])
 	var body:=stand
 	var w:=0.0
 	var shift:=Vector3.ZERO
@@ -526,8 +529,12 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	var ankles:Array[Vector3]=[]
 	var feet:=[]
 	for j in 2:
-		var ankle:Vector3=targets[j+3]-turned*Vector3(0,toe_y,0.11)
 		var basis3:=turned
+		# The heel comes up behind a runner, with the ball of the foot in place.
+		var behind:=(targets[2]-targets[j+3]).dot(heading)+0.11
+		var heel:=smoothstep(0.02,0.36,behind)*smoothstep(0.6,2.2,rush)
+		basis3=Basis(across,0.85*heel)*turned
+		var ankle:Vector3=targets[j+3]-basis3*Vector3(0,toe_y,0.11)
 		var k:float=w*(1.-held[3+j])
 		if k>0:
 			var src:=11+j*4

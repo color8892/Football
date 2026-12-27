@@ -519,9 +519,7 @@ impl Match {
                 }
             }
             for job in &routine.jobs {
-                let r = &mut self.players[job.player];
-                let face = r.face;
-                r.step_feet(UP, V::ZERO, face, Settings::new(Drill::Dribble), false);
+                self.players[job.player].run_feet(false);
             }
         }
         self.routine = Some(routine);
