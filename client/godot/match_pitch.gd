@@ -96,6 +96,39 @@ func _unhandled_key_input(e):
 		KEY_C: total=not total
 		KEY_SPACE,KEY_LEFT,KEY_RIGHT,KEY_ESCAPE,KEY_R,KEY_S: super._unhandled_key_input(e)
 
+# Average ball position around the cursor, half a second each way. It depends
+# only on the cursor, so pausing, stepping and rewinding show the same view.
+func follow() -> Vector3:
+	var middle:=int(cursor)
+	var sum:=Vector3.ZERO
+	var weight:=0.
+	for way in [-1,1]:
+		for k in range(0 if way==1 else 1,17):
+			var i:int=middle+way*k
+			if i<0 or i>=data.frames.size() or cuts.has(i if way==1 else i+1) and k>0:
+				break
+			var w:=maxf(0.,16.-absf(i-cursor))
+			sum+=xyz(data.frames[i].ball)*w
+			weight+=w
+	return sum/weight
+
+# Touchline camera, low and close like a broadcast. C shows the whole pitch.
+func place_camera():
+	if total:
+		camera.projection=Camera3D.PROJECTION_ORTHOGONAL
+		camera.size=2*data.pitch.x+11
+		camera.position=Vector3(29,55,0)
+		camera.look_at(Vector3.ZERO)
+		return
+	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
+	camera.fov=30.
+	var target:=follow()
+	target.x=clampf(target.x,-data.pitch.x+4,data.pitch.x-4)
+	target.y=1.
+	target.z=clampf(target.z,-data.pitch.z+8,data.pitch.z-8)
+	camera.position=target+Vector3(25,12,0)
+	camera.look_at(target)
+
 func update_pose():
 	var i:=int(cursor)
 	var j:=mini(i+1,data.frames.size()-1)
@@ -106,13 +139,7 @@ func update_pose():
 		squad[k].pose_play(a.players[k],b.players[k],u,cursor/30.)
 	ball.position=xyz(a.ball).lerp(xyz(b.ball),u)
 	shade.position=Vector3(ball.position.x,0.02,ball.position.z)
-	var target:=Vector3.ZERO
-	camera.size=2*data.pitch.x+11 if total else 31.
-	if not total:
-		target.x=clampf(ball.position.x*0.8,-data.pitch.x+7,data.pitch.x-7)
-		target.z=clampf(ball.position.z,-data.pitch.z+12,data.pitch.z-12)
-	camera.position=target+Vector3(29,55,0)
-	camera.look_at(target)
+	place_camera()
 	var scores:=[0,0]
 	var last:="READY"
 	for e in data.outcome.events:
