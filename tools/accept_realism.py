@@ -32,7 +32,7 @@ for swapped in (False, True):
     assert history[-1]["kind"] == "fulltime"
     counts = Counter(e["kind"] for e in history)
     release = median((b["tick"]-a["tick"])/120 for a,b in zip(history,history[1:])
-                     if a["kind"] in ("receive","intercept") and b["kind"] in ("pass","through","cutback","long","shot"))
+                     if a["kind"] in ("receive","intercept") and b["kind"] in ("pass","through","cutback","one_two","long","shot"))
     passes, completed = sum(r["passes"]), sum(r["completed"])
     assert baseline["completed"]/baseline["passes"] < completed/passes <= 1
     assert 0 < r["turnovers"] < baseline["turnovers"]
@@ -48,7 +48,7 @@ for swapped in (False, True):
     for prev,e in zip(history,history[1:]):
         if e["kind"] == "catch":
             held.add(e["player"])
-        if e["kind"] in ("pass","through","cutback","cross","long","shot"):
+        if e["kind"] in ("pass","through","cutback","one_two","cross","long","shot"):
             if prev["kind"] not in ("kickoff","halftime","goal_kick","free_kick","corner","offside","penalty") and e["player"] not in held:
                 assert (e["tick"],e["player"],e["kind"]) in impacts
             held.clear()

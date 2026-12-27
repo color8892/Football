@@ -88,6 +88,8 @@ impl Pitch {
             1.18
         } else if attacking {
             0.96
+        } else if style == Style::Counter {
+            0.62
         } else {
             0.74
         };
@@ -100,7 +102,11 @@ impl Pitch {
         } else {
             0.05
         };
-        let z = base.dot(d) * 0.76 + depth * 0.72 + push * self.z;
+        let mut z = base.dot(d) * 0.76 + depth * 0.72 + push * self.z;
+        if !attacking && style == Style::Counter {
+            // A narrow, short block: little room between or behind the lines.
+            z = base.dot(d) * 0.5 + depth * 0.72 - 0.2 * self.z;
+        }
         let mut target = V::X * (base.x * width + p.x * 0.17) + d * z;
         if attacking
             && depth > self.z - 21.

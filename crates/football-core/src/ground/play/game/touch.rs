@@ -116,10 +116,11 @@ impl Match {
             let carry = self.owner == Some(i);
             let receiving = self.trial.is_some_and(|(j, _)| i == j);
             let strike = self.strike.filter(|(id, _, _)| *id == i);
+            let course = f.course(team, flat(p), self.roles[i]);
             let axis = if let Some((_, plan, _)) = strike {
                 (plan.target - flat(p)).normalize_or(dir)
             } else if receiving || carry {
-                (f.heading(team, flat(p)) * 2. + r.vel).normalize_or(dir)
+                (course * 2. + r.vel).normalize_or(dir)
             } else {
                 (-flat(v)).normalize_or((flat(p) - r.pos).normalize_or(dir))
             };
@@ -271,10 +272,14 @@ impl Match {
             {
                 // Cushion with a compliant ankle, then meter the next touch.
                 // The ball remains free between actual swept foot contacts.
-                let ahead = f.heading(team, flat(p));
+                let ahead = f.course(team, flat(p), self.roles[i]);
                 let lead = (r.vel * 0.45 + ahead).normalize_or(ahead);
                 let aim = flat(r.pos + lead * 0.32 - p);
-                let stride = if self.roles[i] == "drive" { 5.4 } else { 3.3 };
+                let stride = if matches!(self.roles[i], "drive" | "cut") {
+                    5.4
+                } else {
+                    3.3
+                };
                 let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride);
                 let limit = if controlling {
                     3.8

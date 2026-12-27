@@ -766,3 +766,223 @@ fn foot_reaches_a_dead_ball_faster_than_the_stance_pulls_it_back() {
         assert_eq!(moved > STANCE, stab, "{speed} {moved}");
     }
 }
+
+// Red defends `wing_play`: full back on the winger, one midfielder close by.
+fn wide_defence() -> (Match, V, f32, usize, usize) {
+    let (mut m, p, s) = wing_play(28.);
+    let f = m.field;
+    let d = f.dir(0);
+    let back = (12..16)
+        .max_by(|&a, &b| (f.anchor(a).x * s).total_cmp(&(f.anchor(b).x * s)))
+        .unwrap();
+    m.players[back].pos = p + d * 2.;
+    m.players[17].pos = p - V::X * s * 5.;
+    for (i, r) in m.players.iter_mut().enumerate().take(10).skip(1) {
+        r.pos = -d * 20. + V::X * (i as f32 * 3. - 15.);
+    }
+    (m, p, s, back, 17)
+}
+
+#[test]
+fn full_back_hands_the_winger_over_and_follows_the_overlap() {
+    let (mut m, p, s, back, mid) = wide_defence();
+    let d = m.field.dir(0);
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[back], "press");
+    assert!(m.roles.iter().all(|&r| r != "cover"));
+    // Somebody runs past the winger on the outside.
+    m.players[4].pos = p + d * 6. + V::X * s * 3.;
+    m.players[4].vel = d * 5.;
+    m.plan(p, V::ZERO);
+    assert_eq!((m.roles[back], m.roles[mid]), ("cover", "press"));
+    assert_eq!(m.data.mechanics.handovers, [0, 1]);
+    // Goal side of the runner, and counted once while it lasts.
+    assert!(m.targets[back].dot(d) > m.players[4].pos.dot(d) + 1.);
+    m.plan(p, V::ZERO);
+    assert_eq!(m.data.mechanics.handovers, [0, 1]);
+}
+
+#[test]
+fn each_dangerous_zone_in_the_box_gets_its_own_defender() {
+    let (mut m, _, s, ..) = wide_defence();
+    let f = m.field;
+    let d = f.dir(0);
+    let p = V::X * s * 24. + d * (f.z - 12.);
+    m.players[10].pos = p;
+    let zones = f.zones(0, s);
+    m.players[9].pos = zones[0].1;
+    m.players[8].pos = zones[1].1;
+    // One defender is the closest to all three zones; the rest are far away.
+    for (k, r) in m.players[12..].iter_mut().enumerate() {
+        r.pos = d * 10. + V::X * (k as f32 * 2. - 9.);
+    }
+    m.players[13].pos = d * (f.z - 8.);
+    m.players[17].pos = p + d * 1.5;
+    m.plan(p, V::ZERO);
+    let marks: Vec<_> = (11..22).filter(|&i| m.roles[i] == "mark").collect();
+    assert_eq!(marks.len(), 3);
+    for (threat, zone) in [(Some(9), 0), (Some(8), 1), (None, 2)] {
+        let at = threat.map_or(zones[zone].1, |i: usize| m.players[i].pos);
+        let near: Vec<_> = marks
+            .iter()
+            .filter(|&&i| m.targets[i].distance(at) < 1.6)
+            .collect();
+        assert_eq!(near.len(), 1, "zone {zone}");
+        assert!(m.targets[*near[0]].dot(d) > at.dot(d));
+    }
+}
+
+#[test]
+fn counter_defends_in_a_narrow_short_block_behind_the_ball() {
+    let mut m = open_play();
+    let f = m.field;
+    let d = f.dir(0);
+    let size = |style| {
+        let spots: Vec<_> = (12..22)
+            .map(|i| f.shape(i, V::ZERO, false, style))
+            .collect();
+        let span = |axis: V| {
+            let v = spots.iter().map(|q| q.dot(axis));
+            v.clone().fold(f32::MIN, f32::max) - v.fold(f32::MAX, f32::min)
+        };
+        (span(V::X), span(d))
+    };
+    let (counter, balanced) = (size(Style::Counter), size(Style::Balanced));
+    assert!(counter.0 < balanced.0 - 3. && counter.1 < balanced.1 - 4.);
+    // Anyone the ball has gone past sprints back; the others jog.
+    m.styles[1] = Style::Counter;
+    m.owner = Some(9);
+    m.last = 9;
+    m.players[20].pos = V::X * 20. - d * 20.;
+    m.players[14].pos = V::X * 5. + d * 30.;
+    m.plan(V::ZERO, V::ZERO);
+    assert_eq!((m.roles[20], m.roles[14]), ("drop", "retreat"));
+}
+
+#[test]
+fn wing_defence_leaves_set_pieces_alone() {
+    let (mut m, _, s, ..) = wide_defence();
+    let f = m.field;
+    let p = V::X * s * 24. + f.dir(0) * (f.z - 12.);
+    m.players[10].pos = p;
+    assert!(m.defend(1, p).marks[0].is_some());
+    m.held = true;
+    assert!(m.defend(1, p).marks[0].is_none());
+    // A corner in the air has no owner and is not an open-play cross.
+    m.held = false;
+    m.owner = None;
+    m.crossing = None;
+    assert!(m.defend(1, p).marks[0].is_none());
+    m.crossing = Some(s);
+    assert!(m.defend(1, p).marks[0].is_some());
+}
+
+#[test]
+fn winger_cuts_inside_only_when_the_outside_is_blocked() {
+    let (mut m, p, s) = wing_play(24.);
+    let f = m.field;
+    let d = f.dir(0);
+    m.styles[0] = Style::Wide;
+    m.plan(p, V::ZERO);
+    assert_ne!(m.roles[10], "cut");
+    // The full back stands in the way down the line.
+    m.players[12].pos = p + d * 3. + V::X * s * 0.8;
+    m.plan(p, V::ZERO);
+    assert_eq!(m.roles[10], "cut");
+    let run = m.targets[10] - p;
+    assert!(run.x * s < 0. && run.dot(d) > 0.);
+    m.plan(p, V::ZERO);
+    assert_eq!(m.data.mechanics.cuts, [1, 0]);
+    // A second defender inside closes that way as well.
+    m.players[13].pos = p + f.diagonal(0, p) * 2.5;
+    m.plan(p, V::ZERO);
+    assert_ne!(m.roles[10], "cut");
+}
+
+#[test]
+fn wide_teams_cut_inside_through_a_smaller_gap() {
+    let (mut m, p, s) = wing_play(24.);
+    let f = m.field;
+    let inward = f.diagonal(0, p);
+    m.players[12].pos = p + f.dir(0) * 3. + V::X * s * 0.8;
+    m.players[13].pos = p + inward * 2.5 + side(inward) * 1.9;
+    m.players[14].pos = p + inward * 2.5 - side(inward) * 1.9;
+    let cuts = |style| f.inside(10, p, style, false, &m.players);
+    assert!(cuts(Style::Wide) && !cuts(Style::Balanced));
+}
+
+// Blue winger 10, closed down, plays a short ball infield to player 7.
+fn give_and_go() -> (Match, V, V) {
+    let (mut m, p, s) = wing_play(28.);
+    let d = m.field.dir(0);
+    let q = p - V::X * s * 8.;
+    m.players[12].pos = p + d * 1.8;
+    m.players[7].pos = q;
+    let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    w.bodies[id].set_translation(p + UP * R, true);
+    let pass = Plan {
+        kind: "pass",
+        target: q,
+        receiver: Some(7),
+    };
+    m.kick(&mut w.bodies[id], 10, pass);
+    (m, p, q)
+}
+
+#[test]
+fn one_two_returns_the_ball_to_the_player_who_ran_on() {
+    let (mut m, p, q) = give_and_go();
+    let d = m.field.dir(0);
+    m.owner = Some(7);
+    m.last = 7;
+    m.plan(q, V::ZERO);
+    assert_eq!(m.roles[10], "burst");
+    assert!(m.targets[10].dot(d) > p.dot(d) + 5.);
+    assert!(m.targets[10].dot(d) < m.field.line(0, q, &m.players));
+    // Not before the runner is past the marker.
+    assert!(m.wall_pass(7, q).is_none());
+    m.players[10].pos = p + d * 6.;
+    m.players[10].vel = d * 6.;
+    let back = m.wall_pass(7, q).unwrap();
+    assert_eq!((back.kind, back.receiver), ("one_two", Some(10)));
+    assert!(back.target.dot(d) > p.dot(d) + 6.);
+    // Only the player who was given the ball returns it.
+    assert!(m.wall_pass(6, q).is_none());
+    // A defender in the lane, or an offside runner, rules it out.
+    let marker = m.players[13].pos;
+    m.players[13].pos = q.lerp(back.target, 0.5);
+    assert!(m.wall_pass(7, q).is_none());
+    m.players[13].pos = marker;
+    // One step either side of the defensive line.
+    let line = m.field.line(0, q, &m.players);
+    m.players[10].vel = V::ZERO;
+    m.players[10].pos = p + d * (line - 0.5 - p.dot(d));
+    assert!(m.wall_pass(7, q).is_some());
+    m.players[10].pos += d;
+    assert!(m.wall_pass(7, q).is_none());
+}
+
+#[test]
+fn one_two_ends_on_a_turnover_or_a_dead_ball() {
+    let (mut w, id) = setup_pitch(Cross::default(), Some(52.5));
+    let (mut m, _, _) = give_and_go();
+    assert!(m.wall.is_some());
+    m.acquire(7, &mut w.bodies[id]);
+    assert!(m.wall.is_some());
+    m.acquire(13, &mut w.bodies[id]);
+    assert!(m.wall.is_none());
+    let (mut m, p, q) = give_and_go();
+    m.restart(Restart::new("throw", 0, p), &mut w.bodies[id]);
+    assert!(m.wall.is_none());
+    // A pass from a set piece never starts one.
+    m.players[10].pos = p;
+    m.players[12].pos = p + m.field.dir(0) * 1.8;
+    m.dead = Some(Restart::new("free_kick", 0, p));
+    let pass = Plan {
+        kind: "pass",
+        target: q,
+        receiver: Some(7),
+    };
+    m.kick(&mut w.bodies[id], 10, pass);
+    assert!(m.wall.is_none());
+}
