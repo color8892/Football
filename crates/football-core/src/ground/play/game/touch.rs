@@ -90,6 +90,7 @@ impl Match {
     }
     pub(super) fn reach(&mut self, p: V, v: V) {
         let f = self.field;
+        let swerve = self.owner.and_then(|i| Some((i, self.swerve_way(i)?)));
         for (i, r) in self.players.iter_mut().enumerate() {
             let team = i / f.n;
             let dir = f.dir(team);
@@ -127,7 +128,9 @@ impl Match {
             let carry = self.owner == Some(i);
             let receiving = self.trial.is_some_and(|(j, _)| i == j);
             let strike = self.strike.filter(|(id, _, _)| *id == i);
-            let course = if let Some(c) = self.pilot[i] {
+            let course = if let Some(way) = swerve.filter(|s| s.0 == i).map(|s| s.1) {
+                way
+            } else if let Some(c) = self.pilot[i] {
                 c.way(dir).normalize_or(r.face)
             } else if matches!(self.roles[i], "shield" | "feint" | "beat" | "rush") {
                 self.guard
@@ -327,7 +330,9 @@ impl Match {
             {
                 // Cushion with a compliant ankle, then meter the next touch.
                 // The ball remains free between actual swept foot contacts.
-                let ahead = if let Some(way) = self.ordered_way(i) {
+                let ahead = if let Some(way) = self.swerve_way(i) {
+                    way
+                } else if let Some(way) = self.ordered_way(i) {
                     way
                 } else if matches!(self.roles[i], "shield" | "feint" | "beat" | "rush") {
                     self.guard
@@ -344,7 +349,10 @@ impl Match {
                     3.3
                 };
                 let rush = controlling && self.roles[i] == "rush";
-                let desired = if rush {
+                let swerve = self.swerve_touch(i);
+                let desired = if let Some(way) = swerve {
+                    way + aim * 1.5
+                } else if rush {
                     // Out of the way of the legs, to be met again in stride.
                     let pace = r.vel.length();
                     let side = aim - ahead * aim.dot(ahead);
@@ -352,7 +360,9 @@ impl Match {
                 } else {
                     (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride)
                 };
-                let limit = if rush {
+                let limit = if swerve.is_some() {
+                    8.
+                } else if rush {
                     6.
                 } else if controlling {
                     3.8

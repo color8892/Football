@@ -1,6 +1,7 @@
 //! Continuous two-ended match. Tactical decisions at 20 Hz, physics at 120 Hz.
 use super::*;
 use sprint::RUSH;
+use swerve::Swerve;
 mod body;
 mod combos;
 mod counter;
@@ -16,6 +17,7 @@ mod setpiece;
 mod skills;
 mod sprint;
 mod stage;
+mod swerve;
 mod touch;
 use body::Cushion;
 use combos::Wall;
@@ -163,6 +165,10 @@ pub struct Mechanics {
     pub rushes: [u32; 2],
     /// Ticks spent on them.
     pub rushing: [u32; 2],
+    /// Runs at pace broken off with a hard stop and the ball taken another way.
+    pub turns: [u32; 2],
+    /// Of those, ending with the ball kept and the defender left behind.
+    pub turns_won: [u32; 2],
     /// Sprints chosen by players without the ball.
     pub sprints: [u32; 2],
     /// Balls taken down on the chest or thigh.
@@ -240,6 +246,7 @@ struct Match {
     // Direction in which the carrier shields the ball.
     guard: V,
     feint: Option<Feint>,
+    swerve: Option<Swerve>,
     halt: Option<Halt>,
     routine: Option<Routine>,
     // Team and tick of the last set piece near goal, while it is still on.
@@ -252,6 +259,8 @@ struct Match {
     volley: Option<(usize, u32)>,
     // Earliest tick of each player's next feint.
     tricks: Vec<u32>,
+    // The same for hard changes of direction.
+    swerves: Vec<u32>,
     skills: Vec<Skill>,
     won_deep: bool,
     sprint: Vec<bool>,
@@ -321,6 +330,7 @@ impl Match {
             cushion: None,
             guard: V::ZERO,
             feint: None,
+            swerve: None,
             halt: None,
             routine: None,
             served: None,
@@ -330,6 +340,7 @@ impl Match {
             victim: None,
             volley: None,
             tricks: vec![0; 2 * c.size],
+            swerves: vec![0; 2 * c.size],
             skills: (0..2 * n).map(|i| field.skill(i)).collect(),
             won_deep: false,
             sprint: vec![false; 2 * c.size],
@@ -505,6 +516,7 @@ impl Match {
         self.won = None;
         self.cushion = None;
         self.feint = None;
+        self.swerve = None;
         self.halt = None;
         self.late = None;
         self.served = None;
@@ -661,6 +673,8 @@ impl Match {
                 } else if self.owner == Some(i) {
                     if self.held {
                         ("hold", r.pos)
+                    } else if let Some(run) = self.swerve_run(i, p, v) {
+                        run
                     } else {
                         let threat = f
                             .ids(1 - team)
@@ -876,7 +890,10 @@ impl Match {
                 self.advice[i] = self.advise(i, role, target, p, v);
                 let (role, target) = self.obey(i, role, p, v).unwrap_or((role, target));
                 self.roles[i] = role;
-                let target = self.fooled(i).unwrap_or(target);
+                let target = self
+                    .fooled(i)
+                    .or_else(|| self.wrong_footed(i))
+                    .unwrap_or(target);
                 self.targets[i] = if matches!(
                     role,
                     "carry"
@@ -892,6 +909,8 @@ impl Match {
                         | "guide"
                         | "surge"
                         | "rush"
+                        | "check"
+                        | "turn"
                 ) {
                     f.overrun(target)
                 } else {
@@ -939,7 +958,7 @@ impl Match {
         // A carrier at full pace is met at pace.
         let rushed = self
             .owner
-            .filter(|&o| self.roles[o] == "rush")
+            .filter(|&o| matches!(self.roles[o], "rush" | "check" | "turn"))
             .map(|o| o / f.n);
         for i in 0..2 * f.n {
             let chased = rushed.is_some_and(|t| t != i / f.n);
@@ -952,6 +971,8 @@ impl Match {
                 "drive" | "surge" => 4.9,
                 "guide" | "free" => self.ordered_pace(i),
                 "rush" => RUSH,
+                "check" => 3.,
+                "turn" => 6.2,
                 "cut" => 4.5,
                 // Take the ball in stride after a push.
                 "trap" if self.chase == Some(i) => 5.,
@@ -1351,6 +1372,9 @@ impl Match {
         }
     }
     fn play_ball(&mut self, ball: &mut RigidBody) {
+        if self.swerve.is_some_and(|s| self.owner != Some(s.player)) {
+            self.swerve = None;
+        }
         let Some(i) = self.owner else { return };
         let p = ball.translation();
         let r = self.players[i];
@@ -1358,7 +1382,11 @@ impl Match {
         let team = i / f.n;
         let age = self.tick - self.since;
         // At pace the ball runs further ahead, and still belongs to nobody else.
-        let leash = if self.roles[i] == "rush" { 2.4 } else { 0.88 };
+        let leash = match self.roles[i] {
+            "rush" => 2.4,
+            "check" | "turn" => 1.6,
+            _ => 0.88,
+        };
         if !self.held && (r.pos.distance(flat(p)) > leash || p.y > 0.48) {
             self.finish_hold();
             self.owner = None;
@@ -1382,6 +1410,15 @@ impl Match {
         }
         if self.strike.is_some_and(|(_, _, t)| self.tick - t > 45) {
             self.strike = None;
+        }
+        self.settle_swerve(p);
+        if self.pilot[i].is_some()
+            && let Some(s) = self.ordered_swerve(i)
+        {
+            self.swerve = Some(s);
+        }
+        if self.swerve.is_some() {
+            return;
         }
         // A keeper who waits too long still has to play it.
         if self.pilot[i].is_some() && !(self.held && age >= 300) {
@@ -1411,6 +1448,11 @@ impl Match {
         }
         self.settle_feint(p);
         if self.feint.is_some() {
+            return;
+        }
+        if let Some(s) = self.try_swerve(i, flat(p)) {
+            self.swerve = Some(s);
+            self.swerves[i] = self.tick + 20 * HZ;
             return;
         }
         if self.strike.is_none()

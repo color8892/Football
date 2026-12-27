@@ -25,7 +25,7 @@ CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "wind
            "driving", "long_shots", "overlaps", "bylines", "cutbacks",
            "cutbacks_completed", "box_arrivals", "box_marked", "overlaps_tracked", "handovers",
            "cuts", "cut_shots", "one_twos", "one_twos_completed",
-           "knocks", "knocks_won", "rushes", "rushing", "sprints",
+           "knocks", "knocks_won", "rushes", "rushing", "turns", "turns_won", "sprints",
            "launches", "break_shots", "body_traps", "body_traps_kept", "shielding",
            "feints", "feints_won", "volleys", "headed_shots", "deliveries", "deliveries_won", "short_corners",
            "direct_free_kicks", "set_piece_goals", "penalties_scored", "advantages")

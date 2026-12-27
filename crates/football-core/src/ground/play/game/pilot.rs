@@ -79,6 +79,10 @@ impl Match {
         if self.owner != Some(i) {
             return Some(("free", r.pos + way * 10.));
         }
+        // Once begun, a hard change of direction is carried through.
+        if let Some(run) = self.swerve_run(i, p, v) {
+            return Some(run);
+        }
         // Same stride behind the rolling ball as any other carrier.
         let wish = way.normalize_or(r.face);
         let gap = flat(p - r.pos);
@@ -179,7 +183,10 @@ impl Match {
         let go = target - r.pos;
         let far = go.length();
         let style = self.styles[i / f.n];
-        let way = if self.owner == Some(i) {
+        let swerve = self.swerving(i).or_else(|| self.try_swerve(i, flat(p)));
+        let way = if let Some(s) = swerve {
+            s.way
+        } else if self.owner == Some(i) {
             // Take the steps that only follow the ball out of the target.
             let gap = flat(p - r.pos);
             (go * 3.6 - gap * 6. - flat(v) * 0.32).normalize_or_zero()
@@ -194,7 +201,7 @@ impl Match {
         let sprint = match role {
             "race" => far > 0.5,
             "press" => style == Style::Press && far > 0.5,
-            "drive" | "beat" | "cut" | "rush" => true,
+            "drive" | "beat" | "cut" | "rush" | "check" | "turn" => true,
             "run" | "burst" | "break" | "overlap" | "near" | "far" | "spot" => far > 2.,
             "cover" | "mark" | "drop" => far > 8.,
             _ => false,

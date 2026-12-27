@@ -2130,3 +2130,130 @@ fn planted_boots_hold_through_turns_and_changes_of_pace() {
     let slide = slide / down as f32;
     assert!(slide < 0.1, "{slide}");
 }
+
+/// Carrier 9 at full pace, defender 17 coming to meet them.
+fn head_on() -> (Match, PhysicsWorld, RigidBodyHandle, Vec<Rig>) {
+    let (mut m, mut w, id, _) = runaway();
+    let d = m.field.dir(0);
+    let p = m.players[9].pos;
+    m.players[9].vel = d * 6.4;
+    m.owner = Some(9);
+    m.roles[9] = "rush";
+    m.guard = d;
+    m.rush = 60;
+    m.players[17] = Runner::new(p + d * 7. + V::X * 0.5, -d, 0);
+    m.players[17].vel = -d * 5.;
+    let b = &mut w.bodies[id];
+    b.set_linvel(d * 6.6, true);
+    b.set_angvel(UP.cross(d) * 6.6 / R, true);
+    let old = (0..22).map(|i| m.pose(i)).collect();
+    (m, w, id, old)
+}
+
+#[test]
+fn a_run_met_by_a_defender_stops_hard_and_leaves_another_way() {
+    let (mut m, mut w, id, mut old) = head_on();
+    let d = m.field.dir(0);
+    let (mut slow, mut steps) = (9_f32, vec![]);
+    for _ in 0..2 * HZ {
+        m.tick += 1;
+        m.live(&mut w, id, &mut old);
+        assert_eq!(m.owner, Some(9), "{steps:?}");
+        if let Some(s) = m.swerve
+            && steps.last() != Some(&s.step)
+        {
+            steps.push(s.step);
+        }
+        slow = slow.min(m.players[9].vel.length());
+        if !steps.is_empty() && m.swerve.is_none() {
+            break;
+        }
+    }
+    use swerve::Step::*;
+    assert_eq!(steps, [Ready, Brake, Away]);
+    assert!(m.swerve.is_none());
+    assert!(slow < 3., "{slow} m/s");
+    let v = m.players[9].vel;
+    assert!(v.length() > 3.5 && v.normalize().dot(d) < 0.7, "{v}");
+    assert_eq!(m.data.mechanics.turns, [1, 0]);
+    // Not again straight away.
+    assert!(m.swerves[9] > m.tick + 10 * HZ);
+}
+
+#[test]
+fn a_hard_turn_needs_pace_and_a_defender_at_the_right_distance() {
+    let (m, ..) = head_on();
+    let p = m.players[9].pos;
+    let d = m.field.dir(0);
+    let s = m.try_swerve(9, p).unwrap();
+    assert_eq!((s.player, s.victim), (9, 17));
+    assert!(s.way.dot(d) < 0.6 && s.from.dot(d) > 0.99);
+    let not = |change: &dyn Fn(&mut Match)| {
+        let (mut m, ..) = head_on();
+        change(&mut m);
+        m.try_swerve(9, p).is_none()
+    };
+    assert!(not(&|m| m.players[17].pos = p + d * 14.), "too early");
+    assert!(not(&|m| m.players[17].pos = p + d * 1.5), "too late");
+    assert!(not(&|m| m.players[17].pos = p - d * 5.), "already past");
+    assert!(not(&|m| m.players[9].vel = d * 4.), "slow");
+    assert!(not(&|m| m.rush = 10), "hardly started");
+    assert!(not(&|m| m.swerves[9] = m.tick + 5), "just done");
+    assert!(not(&|m| m.winded[9] = true), "winded");
+    // Near touch the only way is inside.
+    let (mut m, ..) = head_on();
+    let edge = V::X * (m.field.x - 3.);
+    for i in [9, 17] {
+        m.players[i].pos += edge - V::X * p.x;
+    }
+    let s = m.try_swerve(9, m.players[9].pos).unwrap();
+    assert!(s.way.x < 0., "{}", s.way);
+    // With the defender coming from there, no turn at all.
+    m.players[17].pos -= V::X * 2.5;
+    assert!(m.try_swerve(9, m.players[9].pos).is_none());
+}
+
+#[test]
+fn only_a_fooled_defender_runs_on_and_losing_the_ball_ends_the_turn() {
+    let (mut m, mut w, id, _) = head_on();
+    let p = m.players[9].pos;
+    let d = m.field.dir(0);
+    let s = m.try_swerve(9, p).unwrap();
+    for sold in [true, false] {
+        m.swerve = Some(Swerve {
+            sold,
+            step: swerve::Step::Brake,
+            ..s
+        });
+        let on = m.wrong_footed(17).map(|t| (t - m.players[17].pos).dot(-d));
+        assert_eq!(on.is_some_and(|x| x > 1.), sold);
+        assert!(m.wrong_footed(16).is_none());
+    }
+    m.owner = Some(17);
+    m.play_ball(&mut w.bodies[id]);
+    assert!(m.swerve.is_none());
+    assert_eq!(m.data.mechanics.turns_won, [0, 0]);
+}
+
+#[test]
+fn an_order_the_other_way_at_full_pace_is_a_hard_turn() {
+    let (mut m, ..) = head_on();
+    let order = |across: f32, ahead: f32, sprint| {
+        Some(Command {
+            across,
+            ahead,
+            sprint,
+            ..Command::default()
+        })
+    };
+    m.pilot[9] = order(1., 0., true);
+    let s = m.ordered_swerve(9).unwrap();
+    assert!(s.way.x.abs() > 0.99);
+    m.swerve = Some(s);
+    assert_eq!(m.swerve_way(9), Some(s.from));
+    m.swerve = None;
+    m.pilot[9] = order(0.3, 1., true);
+    assert!(m.ordered_swerve(9).is_none());
+    m.pilot[9] = order(1., 0., false);
+    assert!(m.ordered_swerve(9).is_none());
+}

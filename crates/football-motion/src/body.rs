@@ -171,6 +171,26 @@ fn ties(replay: &Replay, i: usize) -> (Vec<f32>, Vec<f32>) {
     (legs, spread(&trunk, 6., 14.))
 }
 
+/// How hard the player works to stop or turn, 0 to 1. It grows and fades over
+/// a few frames, like the push itself.
+fn effort(replay: &Replay, i: usize) -> Vec<f32> {
+    let marks: Vec<bool> = replay.players[i]
+        .iter()
+        .enumerate()
+        // Upright again once under way in the new direction.
+        .map(|(f, p)| p.hard && !(f >= 14 && replay.players[i][f - 14].hard))
+        .collect();
+    let mut out = spread(&marks, 0., 6.);
+    // Never across a restart.
+    for (f, x) in out.iter_mut().enumerate() {
+        let near = f.saturating_sub(6)..(f + 7).min(replay.cuts.len());
+        if replay.cuts[near].contains(&true) {
+            *x = 0.;
+        }
+    }
+    out
+}
+
 /// Everything the search needs to know about the way of one player.
 struct Way {
     path: Vec<V2>,
@@ -263,6 +283,7 @@ pub fn follow(replay: &Replay, i: usize, bank: &Bank) -> Vec<Shown> {
     let track = &replay.players[i];
     let way = Way::new(track, &replay.cuts);
     let (legs, trunk) = ties(replay, i);
+    let hard = effort(replay, i);
     let mut out = Vec::with_capacity(track.len());
     let mut at = 0_f32;
     let mut blend = Blend::new();
@@ -322,7 +343,12 @@ pub fn follow(replay: &Replay, i: usize, bank: &Bank) -> Vec<Shown> {
         // Lean into a start, a stop or a turn.
         let push = turn(way.push[f], -way.heading[f]);
         let size = dot(push, push).sqrt().max(0.01);
-        let lean = (0.055 * size).min(0.28) / size;
+        let e = hard[f];
+        let lean = (0.055 * (1. + e) * size).min(0.28 + 0.14 * e) / size;
+        // Low over bent knees when it is done hard.
+        for joint in &mut p[..=10] {
+            joint[1] -= 0.07 * e;
+        }
         let hip = p[0][1];
         for joint in &mut p[1..=10] {
             let up = joint[1] - hip;

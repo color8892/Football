@@ -122,6 +122,7 @@ fn replay(n: usize, way: impl Fn(usize) -> (V2, f32)) -> Replay {
                     at(1.),
                 ],
                 strides,
+                hard: false,
             }
         })
         .collect();
@@ -322,5 +323,32 @@ fn running_with_the_ball_borrows_the_legs_only_for_the_touch() {
             _ => assert_eq!(s.legs, 0., "stride, frame {f}"),
         }
         assert_eq!(s.trunk, 0.);
+    }
+}
+
+#[test]
+fn a_hard_stop_leans_back_over_bent_knees() {
+    // Six metres a second down to one within a third of a second.
+    let way = |f: usize| {
+        let t = f as f32 / 30.;
+        let z = if t < 2. {
+            6. * t
+        } else {
+            let s = (t - 2.).min(1. / 3.);
+            12. + 6. * s - 7.5 * s * s + (t - 2. - s)
+        };
+        ([0., z], 0.)
+    };
+    let plain = replay(120, way);
+    let mut braking = replay(120, way);
+    for p in &mut braking.players[0][60..80] {
+        p.hard = true;
+    }
+    let (a, b) = (shown(&plain), shown(&braking));
+    let tilt = |s: &Shown| s.pose[4][2] - s.pose[0][2];
+    assert!(tilt(&b[65]) < tilt(&a[65]) - 0.05);
+    assert!(b[65].pose[0][1] < a[65].pose[0][1] - 0.04);
+    for f in (0..52).chain(90..120) {
+        assert!(len(sub(a[f].pose[0], b[f].pose[0])) < 0.01, "frame {f}");
     }
 }

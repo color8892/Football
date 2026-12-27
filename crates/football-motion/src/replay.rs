@@ -10,6 +10,8 @@ pub struct At {
     pub points: [V3; 7],
     /// Strides since the last restart.
     pub strides: f32,
+    /// Stopping hard or turning away with the ball.
+    pub hard: bool,
 }
 pub struct Replay {
     pub players: Vec<Vec<At>>,
@@ -84,6 +86,7 @@ impl Replay {
                     face: [face[0], face[2]],
                     points,
                     strides: number(&strides[i])?,
+                    hard: matches!(p["phase"].as_str(), Some("check" | "turn")),
                 });
             }
         }
