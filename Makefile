@@ -148,6 +148,19 @@ accept-a11: motion teams python-check
 matches: build
 	target/release/football-cli --match 7 --replay client/godot/match-7.json >/dev/null
 	target/release/football-cli --match 11 --blue counter --red balanced --replay client/godot/match-11.json >/dev/null
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin client/godot/match-7.json client/godot/match-11.json >/dev/null
+
+# Recorded running for full matches. Reads about 14 MB of the 100STYLE dataset
+# (CC BY 4.0) from Zenodo the first time. Without it the older gait plays.
+.PHONY: gait
+gait: motion build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --path client/godot --script "$(CURDIR)/tools/dump_loops.gd" -- "$(CURDIR)/target/mocap/loops.json"
+	python3 tools/bake_gait.py target/mocap/loops.json target/gait.bin
+
+# Any replay: make poses REPLAY=target/demo.json
+.PHONY: poses
+poses: build
+	target/release/football-motion target/gait.bin $(REPLAY)
 
 view-7 view-a12: matches motion
 	godot --path client/godot res://match_pitch.tscn -- res://match-7.json

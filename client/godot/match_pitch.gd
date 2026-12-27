@@ -12,6 +12,7 @@ var blobs:Array=[]
 const Character=preload("res://character.gd")
 const PARTS=["head","chest","hip","left_boot","right_boot","left_glove","right_glove"]
 const Moves=preload("res://moves.gd")
+const Recorded=preload("res://recorded.gd")
 
 func _ready():
 	var args:=OS.get_cmdline_user_args()
@@ -85,6 +86,8 @@ func _ready():
 		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in"]:
 			cuts[ceili(e.tick/4.)]=true
 	plan=Moves.new(data,match_bank,cuts)
+	if not args.has("--no-poses"):
+		plan.recorded=Recorded.open(path+".pose",data,FileAccess.get_file_as_bytes(path).size())
 	panel(0,0,1280,66,INK)
 	panel(0,657,1280,63,INK)
 	panel(35,20,5,26,MINT)
@@ -103,6 +106,7 @@ func _ready():
 			for g in [f,f+1]:
 				touches["%d/%d"%[g,c.player]]=PARTS.find(c.part)
 		var furthest:=0.
+		var astray:=0.
 		var before:=[]
 		var jump:=[0.]
 		for index in data.frames.size():
@@ -129,18 +133,31 @@ func _ready():
 					var gap:=marker.distance_to(xyz(data.frames[index].players[j].points[k]))
 					# Exact wherever the ball is met, and exact everywhere while
 					# no clip plays. Hands count only for a keeper near the ball.
-					var strict:bool=k==hit or actor.active<=0. and (k<5 or keeper and actor.wary>=1.)
+					var free:float=actor.free_trunk if k<3 else actor.free_legs
+					var strict:bool=k==hit or actor.active<=0. and free<=0. and (k<5 or keeper and actor.wary>=1.)
 					if not marker.is_finite() or strict and gap>0.0001 or marker.y<0.:
 						push_error("Invalid match skeleton at %d / %d part %d off %.4f clip %s"%[index,j,k,gap,plan.current(j,index)])
 						get_tree().quit(1)
 						return
+					# Recorded running stays around the body of the physics.
+					if k==2 and actor.active<=0.:
+						astray=maxf(astray,gap)
 					if k==2:
 						furthest=maxf(furthest,gap)
+		if astray>0.3:
+			push_error("Recorded running leaves the player's position by %.2f m"%astray)
+			get_tree().quit(1)
+			return
 		if furthest>1.9:
 			push_error("Body leaves the player's position by %.2f m"%furthest)
 			get_tree().quit(1)
 			return
 		var names:Array=plan.used.keys().filter(func(x): return plan.used[x]>0)
+		if plan.recorded!=null:
+			for clip in plan.recorded.names:
+				if not names.has(clip):
+					names.append(clip)
+			print("RECORDED hips at most %.3f m away"%astray)
 		names.sort()
 		print("STEP ",jump)
 		print("CLIPS ",JSON.stringify(names))

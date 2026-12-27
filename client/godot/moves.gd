@@ -57,6 +57,8 @@ var offsets:Dictionary={}
 var carried:Array=[]
 # Every contact of a player: frame to body part.
 var pins:Array=[]
+# Recorded running matched to this replay, or null.
+var recorded
 
 static func vec(a:Array)->Vector3:
 	return Vector3(a[0],a[1],a[2])
@@ -448,6 +450,15 @@ func settle():
 			if speed(i,f*4)<0.45 and speed(i,f*4-24)>0.9 and speed(i,f*4+40)<0.45:
 				if add(i,"transition",f*4+12):
 					next=f+240
+
+# 1 during a move, 0 more than ten frames away from it.
+func nearness(player:int,cursor:float)->float:
+	var out:=0.
+	for m in moves[player]:
+		var away:=maxf(m.first-cursor,cursor-m.last)
+		if away<10.:
+			out=maxf(out,1.-smoothstep(0.,10.,away))
+	return out
 
 func current(player:int,cursor:float):
 	for m in moves[player]:

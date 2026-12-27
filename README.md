@@ -2,6 +2,10 @@
 
 Rust + Rapier 3D 在 120 Hz 下模拟传中和争顶，Godot 4.8 播放轨迹，Python 通过 PyO3 批量评估。A1–A6 每段 3 秒，A7–A10 每段 5 秒，A11 每段 8 秒。默认 CLI 保留单人传中，加 `--duel` 启用双人运动与受力。详见 [A2 无头验收](docs/A2-无头验收.md) 和 [A1 单人验收](docs/A1-无头验收.md)。
 
+## A25 動作匹配
+
+走、跑、起步、急停和轉身改用真人動作，觸球仍由物理決定。先執行一次 `make gait`，再執行 `make view-11`。使用 [100STYLE](https://zenodo.org/records/8127870) 資料集（Ian Mason，CC BY 4.0）。詳見 [A25 動作匹配](docs/A25-動作匹配.md)。
+
 ## A24 AI 訓練環境
 
 一個模型操作全隊 11 名球員，可模仿規則 AI，再用強化學習改進。執行 `make train`。詳見 [A24 AI 訓練環境](docs/A24-AI訓練環境.md)。

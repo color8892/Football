@@ -26,3 +26,4 @@ __pycache__/
 /client/godot/a6-*.json
 /client/godot/play-*.json
 /client/godot/match-*.json
+*.pose

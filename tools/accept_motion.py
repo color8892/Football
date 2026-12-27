@@ -1,7 +1,8 @@
 """Every clip of the animation pack has to appear in real matches.
 
 Plays a fixed set of five-minute matches, opens each replay in the headless
-viewer, and compares the clips it used with the contents of the pack.
+viewer, and compares the clips it used with the contents of the pack. With a
+gait library (make gait) every replay is checked again on recorded running.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -12,6 +13,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+GAIT = ROOT / "target/gait.bin"
 STYLES = ("counter", "press", "balanced", "wide")
 # Rare scenes such as an overhead kick need particular matches.
 SEEDS = (1, 4, 18, 21, 24, 33, 51, 57, 86)
@@ -27,20 +29,35 @@ def play(seed):
         env = dict(os.environ, XDG_DATA_HOME=str(ROOT / "target/godot-data"))
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(var, None)
-        out = subprocess.run(["godot", "--headless", "--disable-render-loop", "--path", ROOT / "client/godot",
-                              "res://match_pitch.tscn", "--", path, "--check"], env=env, text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120).stdout
-    assert "MATCH OK" in out and "ERROR" not in out, (seed, out[:800])
-    clips, = (line[6:] for line in out.splitlines() if line.startswith("CLIPS "))
-    return seed, json.loads(clips)
+        views = [["--no-poses"]]
+        if GAIT.exists():
+            subprocess.run([ROOT / "target/release/football-motion", GAIT, path], stdout=subprocess.DEVNULL, check=True)
+            views.append([])
+        jobs = [subprocess.Popen(["godot", "--headless", "--disable-render-loop", "--path", ROOT / "client/godot",
+                                  "res://match_pitch.tscn", "--", path, "--check", *view], env=env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for view in views]
+        clips = []
+        try:
+            for view, job in zip(views, jobs):
+                out = job.communicate(timeout=120)[0]
+                assert "MATCH OK" in out and "ERROR" not in out, (seed, view, out[:800])
+                assert view or "RECORDED" in out, (seed, "the poses were not used", out[:800])
+                line, = (line[6:] for line in out.splitlines() if line.startswith("CLIPS "))
+                clips.append(json.loads(line))
+        finally:
+            for job in jobs:
+                job.kill()
+    return seed, clips
 
 
 with zipfile.ZipFile(ROOT / "Soccer Game Pack.zip") as pack:
     wanted = {Path(name).stem for name in pack.namelist() if name.endswith(".fbx")}
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(play, SEEDS))
-seen = {clip: [seed for seed, clips in results if clip in clips] for clip in wanted}
-missing = sorted(clip for clip, seeds in seen.items() if not seeds)
-assert not missing, f"never used: {missing}"
-print(f"MOTION OK: {len(wanted)} clips in {len(SEEDS)} matches; most at once",
-      max(len(wanted & set(clips)) for _, clips in results))
+for k in range(len(results[0][1])):
+    seen = set().union(*(clips[k] for _, clips in results))
+    missing = sorted(wanted - seen)
+    assert not missing, f"never used: {missing}"
+    print(f"MOTION OK: {len(wanted)} clips in {len(SEEDS)} matches,", ("older gait", "recorded running")[k])
+if len(results[0][1]) == 1:
+    print("no target/gait.bin: recorded running not checked (make gait)")

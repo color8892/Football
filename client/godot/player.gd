@@ -422,6 +422,7 @@ func mirrored(body:PackedVector3Array)->PackedVector3Array:
 	return out
 
 const FIT = 0.94
+const JOINT_COUNT = 19
 const LIMB = 0.452
 
 # One frame of a match. The physics decides where a player is and where the
@@ -434,8 +435,29 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	var across:=Vector3.UP.cross(face)
 	var turned:=Basis(across,Vector3.UP,face)
 	var keeper:bool=idx%int(plan.count)==0
-	var stand:=locomotion(plan,cursor,idx,keeper)
 	var move=plan.current(idx,cursor)
+	# Outfield players run on recorded movement where the match was matched to
+	# it. The physics takes over wherever the ball or an opponent is met.
+	var recorded:bool=plan.recorded!=null and not keeper
+	free_legs=0.
+	free_trunk=0.
+	var stand:PackedVector3Array
+	if recorded:
+		var f:=int(cursor)
+		var g:=f if u<=0. else f+1
+		stand=plan.recorded.pose(f,g,u,idx)
+		var tied:Vector2=plan.recorded.tied(f,g,u,idx)
+		var calm:float=1.-plan.nearness(idx,cursor)
+		free_legs=(1.-tied.x)*calm
+		free_trunk=(1.-tied.y)*calm
+		var middle:=targets[2]*Vector3(1,0,1)
+		for j in 3:
+			var from:Vector3=[stand[3].lerp(stand[4],0.5),stand[1],stand[0]][j]
+			targets[j]=targets[j].lerp(middle+turned*from,free_trunk)
+		for j in JOINT_COUNT:
+			stand[j]/=FIT
+	else:
+		stand=locomotion(plan,cursor,idx,keeper)
 	var gait:Array=plan.gaits[idx][int(cursor)]
 	var rush:float=gait[1]
 	var heading:Vector3=face.rotated(Vector3.UP,gait[2])
@@ -453,7 +475,7 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	if move!=null and move.sink>0.:
 		var low:=minf(body[14].y,body[18].y)*FIT-0.03
 		shift.y=-clampf(low,0.,move.sink)
-	var root:=targets[2]*Vector3(1,0,1)+shift
+	var root:=vec(a.points[2]).lerp(vec(b.points[2]),u)*Vector3(1,0,1)+shift
 	var clip:Array[Vector3]=[]
 	var posed_by:=turned
 	if move!=null and move.yaw!=0.:
@@ -488,7 +510,10 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	var girdle:=(across+swing*0.5).normalized().lerp((clip[5]-clip[8]).normalized(),w)
 	var lateral:=girdle.slide(torso_axis).normalized()
 	var front:=lateral.cross(torso_axis).normalized()
-	var hips:=across.lerp((clip[11]-clip[15]).normalized(),w if move!=null and move.whole else 0.0).slide(torso_axis).normalized()
+	var pelvis:=across
+	if recorded:
+		pelvis=across.lerp(turned*(stand[11]-stand[15]).normalized(),free_trunk)
+	var hips:=pelvis.lerp((clip[11]-clip[15]).normalized(),w if move!=null and move.whole else 0.0).slide(torso_axis).normalized()
 	var hip_front:=hips.cross(torso_axis).normalized()
 	var neck:Vector3=targets[0]-torso_axis*0.19
 	if w>0:
@@ -535,6 +560,13 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 		var heel:=smoothstep(0.02,0.36,behind)*smoothstep(0.6,2.2,rush)
 		basis3=Basis(across,0.85*heel)*turned
 		var ankle:Vector3=targets[j+3]-basis3*Vector3(0,toe_y,0.11)
+		if free_legs>0.:
+			var from:=11+j*4
+			var there:=root-shift+turned*(stand[from+2]*FIT)
+			var point:=turned*(stand[from+3]-stand[from+2]).normalized()
+			var right:=Vector3.UP.cross(point).normalized()
+			ankle=ankle.lerp(there,free_legs)
+			basis3=Basis(Quaternion(basis3.orthonormalized()).slerp(Quaternion(Basis(right,point.cross(right),point)),free_legs))
 		var k:float=w*(1.-held[3+j])
 		if k>0:
 			var src:=11+j*4
@@ -549,6 +581,13 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 			basis3=Basis(Quaternion(turned).slerp(Quaternion(Basis(right,ahead.cross(right),ahead).orthonormalized()),k))
 		ankles.append(ankle)
 		feet.append(basis3)
+	if recorded and (free_legs>0. or free_trunk>0.) and targets[2].y>0.6:
+		# Halfway between both, the legs may not reach any more.
+		for j in 2:
+			var socket:Vector3=targets[2]+hips*(1.-2.*j)*0.095
+			var side:=((ankles[j]-socket)*Vector3(1,0,1)).length_squared()
+			targets[2].y=minf(targets[2].y,ankles[j].y+sqrt(maxf(0.,0.8-side)))
+		link(0,targets[2],targets[1],hip_front)
 	if w>0 and held[2]<1.:
 		# Lower the pelvis rather than stretch a leg.
 		for j in 2:
@@ -566,6 +605,9 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 		if w>0 and held[3+j]<1.:
 			ankle=hip+(ankle-hip).limit_length(0.897)
 		var still:=face+across*x*0.18+turned*(stand[src+1]-stand[src])*0.35
+		if free_legs>0.:
+			var bent:=turned*(stand[src+1]-(stand[src]+stand[src+2])*0.5)
+			still=still.lerp(bent.normalized()+turned*(stand[src+3]-stand[src+2]).normalized()*0.4,free_legs)
 		var knee_way:=clip[src+1]-(clip[src]+clip[src+2])*0.5
 		var pole:=still.lerp(knee_way.normalized()+hip_front*0.15,w*(1.-held[3+j]) if move!=null else 0.)
 		var knee:=joint(hip,ankle,pole,LIMB)
@@ -579,6 +621,9 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 
 var active:=0.0
 var wary:=0.0
+# How far the body follows recorded running instead of the physics markers.
+var free_legs:=0.0
+var free_trunk:=0.0
 
 # Standing, or one of eight directions of travel, in step with the feet.
 func locomotion(plan,cursor:float,idx:int,keeper:bool)->PackedVector3Array:

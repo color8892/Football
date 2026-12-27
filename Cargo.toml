@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*"]
-default-members = ["crates/football-core", "crates/football-cli"]
+default-members = ["crates/football-core", "crates/football-cli", "crates/football-motion"]
 resolver = "3"
 
 [workspace.package]
