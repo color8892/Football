@@ -1,0 +1,497 @@
+type Trial = (Option<u32>, Option<u32>, f32);
+use football_core::{Cross, evaluate};
+use pyo3::{exceptions::PyValueError, prelude::*};
+
+/// Evaluate a batch of (jump_ms, lift_m_s, spin_rad_s) actions on the CPU.
+/// Return (header_tick, goal_tick, closest_center_distance_m) for each trial.
+#[pyfunction]
+fn crosses(py: Python<'_>, actions: Vec<(u32, f32, f32)>) -> PyResult<Vec<Trial>> {
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|(jump_ms, lift, spin)| {
+                let result = evaluate(Cross {
+                    jump_ms,
+                    lift,
+                    spin,
+                    ..Cross::default()
+                })
+                .map_err(PyValueError::new_err)?;
+                Ok((result.header_tick, result.goal_tick, result.closest_m))
+            })
+            .collect()
+    })
+}
+
+fn jump_ms(v: f32) -> PyResult<u32> {
+    if (0.0..=1500.).contains(&v) && v.fract() == 0. {
+        Ok(v as u32)
+    } else {
+        Err(PyValueError::new_err(
+            "expected an integer jump time in 0..1500",
+        ))
+    }
+}
+
+fn apply<'a>(c: &mut Cross, values: impl Iterator<Item = (&'a str, f32)>) -> PyResult<()> {
+    for (name, v) in values {
+        match name {
+            "jump_ms" => c.jump_ms = jump_ms(v)?,
+            "lift" => c.lift = v,
+            "speed" => c.speed = v,
+            "angle" => c.angle = v,
+            "spin" => c.spin = v,
+            "backspin" => c.backspin = v,
+            "jump_speed" => c.jump_speed = v,
+            "run" => c.run = v,
+            "offset" => c.offset = v,
+            "power" => c.power = v,
+            "yaw" => c.yaw = v,
+            "press" => c.press = v,
+            _ => return Err(PyValueError::new_err(format!("unknown action: {name}"))),
+        }
+    }
+
+    Ok(())
+}
+
+type DuelResult = (Option<&'static str>, Trial, [f32; 2], [f32; 2], u32, u32);
+
+/// First header, trial, jump heights, balance at takeoff, contact and airborne-contact ticks.
+#[pyfunction]
+#[pyo3(signature=(actions, *, scene="shield", preset="standard", right=false))]
+fn duels(
+    py: Python<'_>,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    scene: &str,
+    preset: &str,
+    right: bool,
+) -> PyResult<Vec<DuelResult>> {
+    use football_core::duel::{Duel, Role};
+    let base = Cross::preset(preset).map_err(PyValueError::new_err)?;
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|values| {
+                let mut cross = Cross { right, ..base };
+                let mut body = Vec::new();
+                apply(
+                    &mut cross,
+                    values.iter().filter_map(|(k, v)| {
+                        let entry = (k.as_str(), *v);
+                        if k.starts_with("defender_") || k.starts_with("attacker_") {
+                            body.push(entry);
+                            None
+                        } else {
+                            Some(entry)
+                        }
+                    }),
+                )?;
+                let mut duel = Duel::new(scene, cross).map_err(PyValueError::new_err)?;
+                let [a, d] = &mut duel.players;
+                d.jump_ms = base.jump_ms;
+                for (k, v) in body {
+                    match k {
+                        "attacker_mass" => a.mass = v,
+                        "defender_mass" => d.mass = v,
+                        "attacker_brace" => a.brace = v,
+                        "defender_brace" => d.brace = v,
+                        "attacker_height" => a.height = v,
+                        "defender_height" => d.height = v,
+                        "defender_jump_ms" => d.jump_ms = jump_ms(v)?,
+                        "defender_jump_speed" => d.jump_speed = v,
+                        "defender_power" => d.power = v,
+                        "defender_run" => d.run = v,
+                        _ => {
+                            return Err(PyValueError::new_err(format!("unknown duel action: {k}")));
+                        }
+                    }
+                }
+                cross.duel = Some(duel);
+                let r = evaluate(cross).map_err(PyValueError::new_err)?;
+                let stats = r.duel.expect("duel requested");
+                let first = stats.first_header.map(|who| match who {
+                    Role::Attacker => "attacker",
+                    Role::Defender => "defender",
+                });
+                Ok((
+                    first,
+                    (r.header_tick, r.goal_tick, r.closest_m),
+                    stats.jumps.map(|j| j.peak_m),
+                    stats.jumps.map(|j| j.takeoff_balance),
+                    stats.contact_ticks,
+                    stats.aerial_ticks,
+                ))
+            })
+            .collect()
+    })
+}
+
+type DrillResult = (Trial, Option<[f32; 3]>, Option<[f32; 3]>);
+
+/// Each action is a dict of numeric overrides. Return the basic result,
+/// outgoing header velocity and first bounce position (None if absent).
+#[pyfunction]
+#[pyo3(signature=(actions, *, preset="standard", right=false, no_header=false))]
+fn drills(
+    py: Python<'_>,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    preset: &str,
+    right: bool,
+    no_header: bool,
+) -> PyResult<Vec<DrillResult>> {
+    let base = Cross::preset(preset).map_err(PyValueError::new_err)?;
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|values| {
+                let mut c = Cross {
+                    right,
+                    no_header,
+                    ..base
+                };
+                apply(&mut c, values.iter().map(|(k, v)| (k.as_str(), *v)))?;
+                let r = evaluate(c).map_err(PyValueError::new_err)?;
+                Ok((
+                    (r.header_tick, r.goal_tick, r.closest_m),
+                    r.impact.map(|i| i.outgoing),
+                    r.first_bounce.map(|b| b.position),
+                ))
+            })
+            .collect()
+    })
+}
+
+type GroundResult = (usize, f32, f32, f32, u32, bool);
+
+/// Batch of (pace, turn_deg, receive_speed, cushion, brace) actions.
+/// Returns touch count, peak lead, final gap and speed, pressure ticks and defender contact.
+#[pyfunction]
+#[pyo3(signature=(drill,actions,*,right=false))]
+fn ground(
+    py: Python<'_>,
+    drill: &str,
+    actions: Vec<(f32, f32, f32, f32, f32)>,
+    right: bool,
+) -> PyResult<Vec<GroundResult>> {
+    use football_core::ground::{Drill, Settings, simulate};
+    let drill = Drill::parse(drill).map_err(PyValueError::new_err)?;
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|(pace, turn_deg, receive_speed, cushion, brace)| {
+                let s = Settings {
+                    drill,
+                    right,
+                    pace,
+                    turn_deg,
+                    receive_speed,
+                    cushion,
+                    brace,
+                };
+                let r = simulate(s, false).map_err(PyValueError::new_err)?.outcome;
+                Ok((
+                    r.touches.len(),
+                    r.max_lead,
+                    r.end_distance,
+                    r.end_speed,
+                    r.pressure_ticks,
+                    r.defender_touch,
+                ))
+            })
+            .collect()
+    })
+}
+
+type PassResult = (
+    Option<[f32; 3]>,
+    Option<[f32; 3]>,
+    f32,
+    Option<(f32, [f32; 3])>,
+    Option<[f32; 3]>,
+);
+
+/// Per trial: outgoing velocity, launch spin, peak, gate (time, position), first bounce.
+#[pyfunction]
+#[pyo3(signature=(preset,actions,*,right=false))]
+fn passes(
+    py: Python<'_>,
+    preset: &str,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    right: bool,
+) -> PyResult<Vec<PassResult>> {
+    use football_core::ground::pass::{Kick, simulate};
+    let base = Kick::preset(preset).map_err(PyValueError::new_err)?;
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|values| {
+                let mut k = Kick { right, ..base };
+                if values.contains_key("cushion") && !values.contains_key("receive_speed") {
+                    return Err(PyValueError::new_err("pass cushion requires receive_speed"));
+                }
+                for (key, v) in values {
+                    match key.as_str() {
+                        "swing" => k.swing = v,
+                        "height" => k.height = v,
+                        "plant" => k.plant = v,
+                        "brush" => k.brush = v,
+                        "aim_deg" => k.aim_deg = v,
+                        "distance" => k.distance = v,
+                        "receive_speed" => k.receive_speed = Some(v),
+                        "cushion" => k.cushion = v,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "unknown pass option {key}"
+                            )));
+                        }
+                    }
+                }
+                let r = simulate(k, false).map_err(PyValueError::new_err)?.outcome;
+                Ok((
+                    r.touches.first().map(|t| t.outgoing),
+                    r.launch_spin,
+                    r.peak_m,
+                    r.arrival.map(|a| (a.time_s, a.position)),
+                    r.first_bounce.map(|b| b.position),
+                ))
+            })
+            .collect()
+    })
+}
+
+type ShotResult = (
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+    Option<[f32; 3]>,
+    Option<[f32; 3]>,
+    Option<[f32; 3]>,
+    u32,
+);
+
+/// Strike, goal and woodwork ticks, outgoing velocity, spin, line crossing and pressure ticks.
+#[pyfunction]
+#[pyo3(signature=(preset,actions,*,right=false))]
+fn shots(
+    py: Python<'_>,
+    preset: &str,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    right: bool,
+) -> PyResult<Vec<ShotResult>> {
+    use football_core::ground::shot::{Shot, simulate};
+    let base = Shot::preset(preset).map_err(PyValueError::new_err)?;
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|values| {
+                let mut k = Shot { right, ..base };
+                for (key, v) in values {
+                    match key.as_str() {
+                        "swing" => k.swing = v,
+                        "height" => k.height = v,
+                        "plant" => k.plant = v,
+                        "brush" => k.brush = v,
+                        "aim_deg" => k.aim_deg = v,
+                        "distance" => k.distance = v,
+                        "timing_ms" => k.timing_ms = v,
+                        "balance" => k.balance = v,
+                        "pressure" => k.pressure = v,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "unknown shot option {key}"
+                            )));
+                        }
+                    }
+                }
+                let r = simulate(k, false).map_err(PyValueError::new_err)?.outcome;
+                let outgoing = r
+                    .touches
+                    .iter()
+                    .find(|t| t.player == 0 && t.foot == usize::from(!right))
+                    .map(|t| t.outgoing);
+                Ok((
+                    r.strike_tick,
+                    r.goal_tick,
+                    r.frame_tick,
+                    outgoing,
+                    r.launch_spin,
+                    r.arrival.map(|a| a.position),
+                    r.pressure_ticks,
+                ))
+            })
+            .collect()
+    })
+}
+
+type PlayResult = (
+    Option<u32>,
+    bool,
+    Option<&'static str>,
+    Option<u32>,
+    Option<u32>,
+    Vec<(u32, &'static str, &'static str, [f32; 3])>,
+);
+
+/// Full continuous drill with no replay allocations. Each event is
+/// (tick, role, action, outgoing velocity), in physical contact order.
+#[pyfunction]
+#[pyo3(signature=(scene,actions,*,right=false))]
+fn plays(
+    py: Python<'_>,
+    scene: &str,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    right: bool,
+) -> PyResult<Vec<PlayResult>> {
+    map_plays(py, scene, actions, right, |r| {
+        Ok((
+            r.goal_tick,
+            r.held,
+            r.second_ball,
+            r.fall_tick,
+            r.recovery_tick,
+            r.events
+                .into_iter()
+                .map(|e| (e.tick, e.role, e.action, e.outgoing))
+                .collect(),
+        ))
+    })
+}
+
+type TeamResult = (
+    Option<u32>,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<u32>,
+    u32,
+    Vec<(u32, &'static str, &'static str)>,
+);
+/// Goal, second touch, second control, counter exit, reversals, control history.
+#[pyfunction]
+#[pyo3(signature=(scene,actions,*,right=false))]
+fn teams(
+    py: Python<'_>,
+    scene: &str,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    right: bool,
+) -> PyResult<Vec<TeamResult>> {
+    if !football_core::ground::play::Config::preset(scene)
+        .map_err(PyValueError::new_err)?
+        .team()
+    {
+        return Err(PyValueError::new_err(
+            "expected box, break, recycle or wide",
+        ));
+    }
+    map_plays(py, scene, actions, right, |r| {
+        let stats = r.teams.expect("team scene");
+        Ok((
+            r.goal_tick,
+            r.second_ball,
+            stats.second_control,
+            stats.exit_tick,
+            stats.reversals,
+            stats
+                .controls
+                .into_iter()
+                .map(|c| (c.tick, c.side, c.role))
+                .collect(),
+        ))
+    })
+}
+
+fn map_plays<T: Send>(
+    py: Python<'_>,
+    scene: &str,
+    actions: Vec<std::collections::HashMap<String, f32>>,
+    right: bool,
+    project: impl Fn(football_core::ground::play::Report) -> PyResult<T> + Send,
+) -> PyResult<Vec<T>> {
+    use football_core::ground::play::{Config, simulate};
+    let base = Config::preset(scene).map_err(PyValueError::new_err)?;
+    py.detach(move || {
+        actions
+            .into_iter()
+            .map(|values| {
+                let mut c = Config { right, ..base };
+                for (key, v) in values {
+                    match key.as_str() {
+                        "timing_ms" => c.timing_ms = v,
+                        "reaction_ms" => c.reaction_ms = v,
+                        "grip" => c.grip = v,
+                        "power" => c.power = v,
+                        "offset" => c.offset = v,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "unknown play option {key}"
+                            )));
+                        }
+                    }
+                }
+                let r = simulate(c, false).map_err(PyValueError::new_err)?.outcome;
+                project(r)
+            })
+            .collect()
+    })
+}
+
+#[pymodule]
+fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(plays, m)?)?;
+    m.add_function(wrap_pyfunction!(teams, m)?)?;
+    m.add_function(wrap_pyfunction!(matches, m)?)?;
+    m.add_function(wrap_pyfunction!(shots, m)?)?;
+    m.add_function(wrap_pyfunction!(passes, m)?)?;
+    m.add_function(wrap_pyfunction!(ground, m)?)?;
+    m.add_function(wrap_pyfunction!(duels, m)?)?;
+    m.add_function(wrap_pyfunction!(drills, m)?)?;
+    m.add_function(wrap_pyfunction!(crosses, m)?)
+}
+
+type MatchTrial = (usize, String, String, u16, u16, bool);
+type MatchSummary = (
+    [u32; 2],
+    [u32; 2],
+    [u32; 2],
+    [u32; 2],
+    [u32; 2],
+    u32,
+    Vec<(u32, &'static str, usize)>,
+);
+/// Batch of (size, blue tactics, red tactics, blue shape, red shape, red kickoff).
+#[pyfunction]
+#[pyo3(signature=(trials,*,seconds=60))]
+fn matches(py: Python<'_>, trials: Vec<MatchTrial>, seconds: u32) -> PyResult<Vec<MatchSummary>> {
+    use football_core::ground::play::game::{Options, Style, simulate};
+    py.detach(move || {
+        trials
+            .into_iter()
+            .map(|(size, b, r, bs, rs, red_starts)| {
+                let options = Options {
+                    size,
+                    seconds,
+                    blue: Style::parse(&b).map_err(PyValueError::new_err)?,
+                    red: Style::parse(&r).map_err(PyValueError::new_err)?,
+                    shapes: [bs, rs],
+                    red_starts,
+                };
+                let result = simulate(options, false)
+                    .map_err(PyValueError::new_err)?
+                    .outcome;
+                Ok((
+                    result.score,
+                    result.possession,
+                    result.passes,
+                    result.completed,
+                    result.shots,
+                    result.turnovers,
+                    result
+                        .events
+                        .into_iter()
+                        .map(|e| (e.tick, e.kind, e.team))
+                        .collect(),
+                ))
+            })
+            .collect()
+    })
+}

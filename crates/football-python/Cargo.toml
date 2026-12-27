@@ -1,0 +1,12 @@
+[package]
+name = "football-python"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "football_sim"
+crate-type = ["cdylib"]
+
+[dependencies]
+football-core.workspace = true
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py310"] }

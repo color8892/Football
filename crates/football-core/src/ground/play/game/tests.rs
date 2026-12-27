@@ -1,0 +1,382 @@
+use super::*;
+
+fn setup_game() -> (Match, PhysicsWorld, RigidBodyHandle) {
+    let mut m = Match::new(Options::default());
+    let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    m.restart(Restart::new("kickoff", 0, V::ZERO), &mut world.bodies[id]);
+    (m, world, id)
+}
+
+#[test]
+fn both_ends_require_the_whole_ball_and_swap_at_half_time() {
+    let mut f = setup_game().0.field;
+    for half in [0, 1] {
+        f.half = half;
+        for attacking in 0..2 {
+            let d = f.dir(attacking);
+            let p = d * f.z + UP;
+            assert!(f.boundary(p, p + d * 0.1, attacking).is_none());
+            let goal = f.boundary(p, p + d * 0.12, attacking).unwrap();
+            assert_eq!((goal.kind, goal.team), ("goal", 1 - attacking));
+            for miss in [p + V::X * 3.6, p + UP * 1.4] {
+                assert_eq!(
+                    f.boundary(miss, miss + d, attacking).unwrap().kind,
+                    "goal_kick"
+                );
+                let corner = f.boundary(miss, miss + d, 1 - attacking).unwrap();
+                assert_eq!((corner.kind, corner.team), ("corner", attacking));
+                assert_eq!(corner.spot.x.abs(), f.x);
+            }
+        }
+    }
+}
+#[test]
+fn corner_uses_first_plane_crossed() {
+    let f = setup_game().0.field;
+    let p = V::new(f.x, R, f.z);
+    let r = f.boundary(p, p + V::new(0.6, 0., 0.2), 0).unwrap();
+    assert_eq!((r.kind, r.team), ("throw", 1));
+    assert_eq!(
+        f.boundary(p, p + V::new(0.2, 0., 0.6), 0).unwrap().kind,
+        "corner"
+    );
+}
+#[test]
+fn offside_is_frozen_at_release_and_enforced_only_on_involvement() {
+    let (mut m, mut w, id) = setup_game();
+    let ball = &mut w.bodies[id];
+    let d = m.field.dir(0);
+    for j in m.field.ids(1) {
+        m.players[j].pos = d * 8. + V::X * 5.;
+    }
+    m.players[7].pos = d * 28.;
+    m.players[4].pos = d * 16.;
+    m.players[3].pos = d * 8.;
+    assert_eq!(m.field.offside(0, V::ZERO, &m.players), 1 << 4);
+    assert_eq!(m.field.offside(0, d * 17., &m.players), 0);
+    let plan = Plan {
+        kind: "pass",
+        target: d * 16.,
+        receiver: Some(4),
+    };
+    m.kick(ball, 6, plan);
+    assert_eq!(m.offside, 1 << 4);
+    m.players[4] = Runner::new(d * 4., d, 0);
+    ball.set_translation(d * 4. + UP * R, true);
+    let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+    let toe = old[4].points[3];
+    ball.set_translation(toe + UP * 0.025, true);
+    let call = m.contacts(ball, toe + UP * 0.025 - F * 0.3, &old).unwrap();
+    assert_eq!((call.kind, call.team), ("offside", 1));
+    for kind in ["throw", "corner", "goal_kick"] {
+        m.players[4].pos = d * 16.;
+        m.dead = Some(Restart::new(kind, 0, V::ZERO));
+        m.kick(ball, 6, plan);
+        assert_eq!(m.offside, 0);
+    }
+}
+#[test]
+fn late_challenge_inside_and_outside_box() {
+    for (depth, kind) in [(26., "penalty"), (14., "free_kick")] {
+        let (mut m, mut world, id) = setup_game();
+        let pos = F * depth;
+        m.tick = 61;
+        m.dead = None;
+        m.owner = Some(4);
+        m.players[4] = Runner::new(pos, F, 0);
+        m.players[9] = Runner::new(pos - F * 0.53, F, 0);
+        m.players[9].vel = F * 5.;
+        let call = m.movement(pos + F * 0.3, V::ZERO).unwrap();
+        assert_eq!((call.kind, call.team), (kind, 0));
+        m.restart(call, &mut world.bodies[id]);
+        assert_eq!(world.bodies[id].translation(), call.spot);
+        if kind == "penalty" {
+            assert_eq!(call.spot.z, -21.);
+            assert_eq!(
+                m.field
+                    .decide(m.last, call.spot, &m.players, Style::Balanced, Some(kind))
+                    .kind,
+                "shot"
+            );
+        }
+    }
+}
+#[test]
+fn pass_selection_avoids_blocked_lane() {
+    let (mut m, _, _) = setup_game();
+    for (i, player) in m.players.iter_mut().enumerate() {
+        player.pos = if i < 7 { V::ZERO } else { F * 23. };
+    }
+    m.players[2].pos = F * 11.;
+    m.players[3].pos = F * 9. + V::X * 8.;
+    let decide = |m: &Match| {
+        m.field
+            .decide(6, V::ZERO, &m.players, Style::Balanced, Some("free_kick"))
+            .receiver
+    };
+    assert_eq!(decide(&m), Some(2));
+    m.players[9].pos = F * 6.;
+    assert_eq!(decide(&m), Some(3));
+}
+#[test]
+fn pressing_commits_an_extra_runner_and_wide_spreads_support() {
+    let (mut m, _, _) = setup_game();
+    m.owner = Some(6);
+    for (style, count) in [(Style::Press, 2), (Style::Balanced, 1)] {
+        m.styles[1] = style;
+        m.plan(V::ZERO, V::ZERO);
+        assert_eq!(m.roles.iter().filter(|&&r| r == "press").count(), count);
+    }
+    let width = |style| m.field.shape(3, V::ZERO, true, style).x.abs();
+    assert!(width(Style::Wide) > width(Style::Balanced));
+}
+#[test]
+fn batch_and_recorded_match_are_identical() {
+    let options = Options {
+        seconds: 12,
+        ..Options::default()
+    };
+    let a = simulate(options, false).unwrap();
+    let b = simulate(options, true).unwrap();
+    assert_eq!(a.outcome, b.outcome);
+    assert_eq!(b.frames.len(), 361);
+    assert!(a.frames.is_empty());
+}
+
+#[test]
+fn restarts_keep_clearance_and_separate_players() {
+    for (size, shapes) in [(7, [231, 321]), (11, [442, 433])] {
+        let mut m = Match::new(Options {
+            size,
+            shapes,
+            ..Options::default()
+        });
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let f = m.field;
+        for team in 0..2 {
+            for (kind, spot) in [
+                ("kickoff", V::ZERO),
+                ("corner", f.dir(team) * f.z + V::X * f.x),
+                ("goal_kick", -f.dir(team) * (f.z - 5.5)),
+                ("throw", V::X * f.x),
+                ("penalty", f.dir(team) * (f.z - 11.)),
+                ("free_kick", F * 8.),
+            ] {
+                let call = Restart::new(kind, team, spot);
+                m.restart(call, &mut world.bodies[id]);
+                for (j, p) in m.players.iter().enumerate() {
+                    for other in &m.players[..j] {
+                        assert!(p.pos.distance(other.pos) > 0.53, "{kind} {size}");
+                    }
+                    if j / size != team && j % size != 0 {
+                        assert!(p.pos.distance(spot) >= if kind == "throw" { 1.99 } else { 9.14 });
+                    }
+                }
+                let plan = f.decide(m.last, spot, &m.players, m.styles[team], Some(kind));
+                m.kick(&mut world.bodies[id], m.last, plan);
+                assert!(m.dead.is_none() && world.bodies[id].linvel().length() > 1.);
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_sprints_cost_more_than_jogging_and_rest_recovers_burst() {
+    let mut jog = Fitness::default();
+    let mut fast = jog;
+    for tick in 0..HZ * 12 {
+        jog.step(2., 0., false);
+        fast.step(7., 8., tick == 5);
+    }
+    assert!(fast.capacity() < jog.capacity() && fast.energy < jog.energy);
+    assert!(fast.sprint_m > 83. && fast.jumps == 1);
+    let tired = fast;
+    for _ in 0..HZ * 6 {
+        fast.step(0., 0., false);
+    }
+    assert!(fast.burst > tired.burst && fast.energy == tired.energy);
+    fast.rest(true);
+    assert!(fast.energy <= 1. && fast.burst == 1.);
+}
+
+#[test]
+fn no_foot_contact_no_pass_or_control() {
+    let (mut m, mut w, id) = setup_game();
+    let b = &mut w.bodies[id];
+    m.dead = None;
+    m.owner = Some(4);
+    let r = m.players[4];
+    let start = r.pos + V::X * 0.5 + UP * R;
+    b.set_translation(start, true);
+    let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+    m.tick = 360;
+    m.strike = Some((
+        4,
+        Plan {
+            kind: "pass",
+            target: F * 8.,
+            receiver: Some(6),
+        },
+        345,
+    ));
+    m.contacts(b, start, &old);
+    assert_eq!(m.data.passes, [0, 0]);
+    assert!(m.data.contacts.is_empty());
+    m.trial = Some((4, 355));
+    m.owner = None;
+    m.contacts(b, start, &old);
+    assert_eq!(m.owner, None);
+    b.set_linvel(V::X * 10., true);
+    m.contacts(b, start, &old);
+    assert_eq!(m.trial, None);
+}
+
+#[test]
+fn keeper_hand_sweep_catches_soft_ball_and_parries_fast_ball() {
+    for (speed, held) in [(8., true), (24., false)] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 100;
+        let base = m.players[0].pos + UP * 1.0 + F * 0.48;
+        for _ in 0..36 {
+            m.reach(base, V::ZERO);
+        }
+        let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+        let glove = old[0].points[5];
+        let b = &mut w.bodies[id];
+        let start = glove + F * 0.24;
+        b.set_translation(start - F * speed * DT, true);
+        b.set_linvel(-F * speed, true);
+        m.contacts(b, start, &old);
+        assert_eq!(m.held, held);
+        assert_eq!(
+            m.data.contacts[0].action,
+            if held { "catch" } else { "parry" }
+        );
+        assert_eq!(m.data.saves, [1, 0]);
+        assert!(b.linvel().dot(F) >= 0.);
+    }
+}
+
+#[test]
+fn tackle_does_not_immediately_transfer_possession() {
+    let (mut m, mut w, id) = setup_game();
+    m.dead = None;
+    m.owner = Some(4);
+    m.control = Some(0);
+    m.last = 4;
+    m.roles[10] = "press";
+    m.tick = 100;
+    let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+    let toe = old[10].points[4];
+    let b = &mut w.bodies[id];
+    let start = toe + UP * 0.025 + F * 0.18;
+    b.set_translation(start - F * 0.04, true);
+    b.set_linvel(-F * 4.8, true);
+    m.contacts(b, start, &old);
+    assert!(m.owner.is_none() && m.trial == Some((10, 100)));
+    assert_eq!(m.data.turnovers, 0);
+    m.tick += 22;
+    m.contacts(b, b.translation(), &old);
+    assert_eq!(m.owner, Some(10));
+    assert_eq!(m.data.turnovers, 1);
+}
+
+#[test]
+fn header_uses_the_jump_and_nod_velocity() {
+    let (mut m, mut w, id) = setup_game();
+    m.dead = None;
+    // Player 6 heads the ball midway through the nod, clear of everyone else.
+    m.players[6] = Runner::new(F * 10. + V::X * 15., F, 0);
+    m.targets[6] = m.players[6].pos;
+    m.since = 50;
+    m.tick = 98;
+    m.jump[6] = Some(60);
+    let mut old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+    let far = m.players[6].pos + F * 3. + UP * 4.;
+    w.bodies[id].set_translation(far, true);
+    m.tick = 99;
+    assert!(m.live(&mut w, id, &mut old).is_none());
+    assert!(m.data.contacts.is_empty());
+    let before = m.pose(6).points[0];
+    let ball = &mut w.bodies[id];
+    ball.set_translation(before + F * (R + 0.115 + 0.03), true);
+    ball.set_linvel(-F * 10., true);
+    ball.set_angvel(V::ZERO, true);
+    m.tick = 100;
+    assert!(m.live(&mut w, id, &mut old).is_none());
+    let speed = (m.pose(6).points[0] - before) / DT;
+    assert!(speed.dot(F) > 1. && speed.y < -0.1, "{speed:?}");
+    let [hit] = m.data.contacts.as_slice() else {
+        panic!("expected one header: {:?}", m.data.contacts);
+    };
+    assert_eq!((hit.player, hit.part), (6, "head"));
+    let n = (V::from_array(hit.ball) - V::from_array(hit.center)).normalize();
+    let v = V::from_array(hit.before);
+    let expected = v + header::impulse(v - speed, n) / MASS;
+    let error = expected.distance(V::from_array(hit.after));
+    assert!(error < 0.02, "{error}");
+}
+
+// Roll the ball onto a player's right boot at a controllable speed.
+fn roll_onto_boot(m: &mut Match, b: &mut RigidBody, i: usize) {
+    let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+    let d = m.field.dir(i / 7);
+    let start = old[i].points[4] + UP * 0.025 + d * 0.18;
+    b.set_translation(start - d * 0.04, true);
+    b.set_linvel(-d * 4.8, true);
+    assert!(m.contacts(b, start, &old).is_none());
+}
+
+#[test]
+fn teammate_touch_is_not_a_tackle() {
+    for (toucher, tackled) in [(5, false), (10, true)] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.owner = Some(4);
+        m.control = Some(0);
+        m.last = 4;
+        m.roles[toucher] = "press";
+        m.tick = 100;
+        roll_onto_boot(&mut m, &mut w.bodies[id], toucher);
+        assert_eq!(m.trial, Some((toucher, 100)));
+        assert_eq!(m.owner, None);
+        assert_eq!(m.recovery[4] > m.tick, tackled);
+        assert_eq!(m.data.events.iter().any(|e| e.kind == "tackle"), tackled);
+    }
+}
+
+#[test]
+fn touches_refresh_offside_but_a_block_does_not_play_opponents_onside() {
+    let flag = 1 << 4;
+    // A deliberate trap by either side ends the phase of the earlier pass.
+    for toucher in [5, 10] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 100;
+        m.last = 6;
+        m.offside = flag;
+        m.roles[toucher] = "press";
+        let b = &mut w.bodies[id];
+        roll_onto_boot(&mut m, b, toucher);
+        assert_eq!(m.trial, Some((toucher, 100)));
+        // Lose it before control is confirmed.
+        b.set_linvel(V::X * 12., true);
+        let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+        m.contacts(b, b.translation(), &old);
+        assert_eq!((m.trial, m.owner), (None, None));
+        assert_eq!(m.offside & flag, 0, "toucher {toucher}");
+    }
+    // An involuntary block refreshes only the blocker's own side.
+    for (toucher, kept) in [(5, 0), (10, flag)] {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 100;
+        m.last = 6;
+        m.offside = flag;
+        m.roles[toucher] = "support";
+        roll_onto_boot(&mut m, &mut w.bodies[id], toucher);
+        assert_eq!(m.data.contacts[0].action, "block");
+        assert_eq!(m.offside & flag, kept, "toucher {toucher}");
+    }
+}

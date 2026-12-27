@@ -1,0 +1,375 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Contact {
+    pub tick: u32,
+    pub fraction: f32,
+    pub player: usize,
+    pub part: &'static str,
+    pub action: &'static str,
+    pub ball: [f32; 3],
+    pub center: [f32; 3],
+    pub before: [f32; 3],
+    pub after: [f32; 3],
+}
+#[derive(Clone, Copy, Default)]
+pub(super) struct Keeper {
+    lean: V,
+    hands: [V; 2],
+    ready: bool,
+    recover: u32,
+}
+impl Keeper {
+    pub fn apply(&self, rig: &mut Rig) {
+        if !self.ready {
+            return;
+        }
+        rig.points[0] += self.lean;
+        rig.points[1] += self.lean * 0.58;
+        rig.points[5] = self.hands[0];
+        rig.points[6] = self.hands[1];
+    }
+    fn track(&mut self, rig: Rig, target: V, dir: V, dt: f32) {
+        let hip = rig.points[2];
+        let offset = target - hip;
+        let lean = V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.68, 0.08);
+        self.lean += (lean - self.lean).clamp_length_max(dt * 3.8);
+        let chest = rig.points[1] + self.lean * 0.58;
+        for k in 0..2 {
+            let shoulder = chest + side(rig.face) * sign(k) * 0.19;
+            let wanted = target + side(dir) * sign(k) * 0.12;
+            let current = if self.ready {
+                self.hands[k]
+            } else {
+                rig.points[5 + k]
+            };
+            let hand = current + (wanted - current).clamp_length_max(dt * 7.8);
+            self.hands[k] = shoulder + (hand - shoulder).clamp_length_max(0.62);
+            self.hands[k].y = self.hands[k].y.max(0.10);
+        }
+        self.ready = true;
+    }
+}
+impl Match {
+    // Yield the animated extremities after impact, including the backswing
+    // during recovery. Never push the ball a second time to correct a pose.
+    pub(super) fn separate_limbs(&mut self, p: V) {
+        for (i, r) in self.players.iter_mut().enumerate() {
+            if flat(p - r.pos).length_squared() > 4. {
+                continue;
+            }
+            let h = self.jump[i].map_or(0., |start| {
+                let t = (self.tick - start) as f32 * DT;
+                (3.1 * self.data.fitness[i].capacity() * t - 4.905 * t * t).max(0.)
+            });
+            for (j, toe) in r.toes.iter_mut().enumerate() {
+                let delta = *toe + UP * h - p;
+                if delta.length_squared() < (R + TOE).powi(2) {
+                    let dir = flat(delta).normalize_or(side(r.face) * sign(j));
+                    *toe = flat(p)
+                        + dir * ((R + TOE + 0.0001).powi(2) - delta.y * delta.y).sqrt()
+                        + UP * toe.y;
+                }
+            }
+            if i.is_multiple_of(self.field.n) {
+                let k = &mut self.keepers[i / self.field.n];
+                for (j, hand) in k.hands.iter_mut().enumerate() {
+                    let delta = *hand - p;
+                    if delta.length_squared() < (R + 0.095).powi(2) {
+                        *hand = p + delta.normalize_or(side(r.face) * sign(j)) * (R + 0.0951);
+                        hand.y = hand.y.max(0.10);
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn reach(&mut self, p: V, v: V) {
+        let f = self.field;
+        for (i, r) in self.players.iter_mut().enumerate() {
+            let team = i / f.n;
+            let dir = f.dir(team);
+            if i.is_multiple_of(f.n) {
+                let k = &mut self.keepers[team];
+                let base = Rig::runner_pose(*r, "keeper", "set", 0.015);
+                let active = self.tick >= k.recover
+                    && self.tick >= self.since + 16
+                    && self.owner.is_none()
+                    && flat(p).distance(r.pos) < 10.;
+                let target = if active {
+                    // Meet the flight in front of the keeper instead of
+                    // chasing the instantaneous ball position through goal.
+                    let arrival = ((p - r.pos).dot(dir) - 0.44) / (-v.dot(dir)).max(0.2);
+                    let dt = arrival.clamp(0., 0.38);
+                    let intercept = p + v * dt - UP * (4.905 * dt * dt);
+                    V::new(intercept.x, intercept.y.max(0.17), r.pos.z + dir.z * 0.44)
+                } else {
+                    r.pos + dir * 0.45 + UP * 1.04
+                };
+                k.track(base, target, dir, DT * self.data.fitness[i].capacity());
+            }
+            if p.y > 0.44 || flat(p).distance(r.pos) > 1.15 || self.jump[i].is_some() {
+                continue;
+            }
+            if self.tick < self.recovery[i] {
+                continue;
+            }
+            let carry = self.owner == Some(i);
+            let receiving = self.trial.is_some_and(|(j, _)| i == j);
+            let strike = self.strike.filter(|(id, _, _)| *id == i);
+            let axis = if let Some((_, plan, _)) = strike {
+                (plan.target - flat(p)).normalize_or(dir)
+            } else if receiving || carry {
+                (dir * 2. + r.vel).normalize_or(dir)
+            } else {
+                (-flat(v)).normalize_or((flat(p) - r.pos).normalize_or(dir))
+            };
+            let lane = (p - r.pos).dot(side(r.face));
+            if lane.abs() > 0.055 {
+                r.active = usize::from(lane < 0.);
+            }
+            let j = r.active;
+            let hip = r.pos + side(r.face) * 0.095 * sign(j) + r.face * 0.11;
+            let behind = if let Some((_, _, t)) = strike {
+                if self.tick - t < 6 { 0.24 } else { 0.06 }
+            } else if carry || receiving {
+                if r.cooldown > 0. { 0.29 } else { 0.13 }
+            } else {
+                0.04
+            };
+            let aim = flat(p + v * DT) - axis * behind;
+            let goal =
+                hip + (aim - hip).clamp_length_max(0.37) + UP * (p.y - 0.025).clamp(FLOOR, 0.22);
+            r.toes[j] += (goal - r.toes[j]).clamp_length_max(8.2 * DT);
+        }
+    }
+    pub(super) fn contacts(
+        &mut self,
+        ball: &mut RigidBody,
+        start: V,
+        old: &[Rig],
+    ) -> Option<Restart> {
+        if self.held {
+            return None;
+        }
+        let f = self.field;
+        let end = ball.translation();
+        let mut first = 2.;
+        let mut hit = None;
+        for (i, prev) in old.iter().enumerate() {
+            if flat(start).distance_squared(self.players[i].pos) > 4.
+                || self.tick < self.recovery[i]
+            {
+                continue;
+            }
+            if self.trial.map_or(self.last, |t| t.0) == i
+                && self.tick < self.locked
+                && self.strike.is_none()
+            {
+                continue;
+            }
+            let rig = self.pose(i);
+            let team = i / f.n;
+            let gloves = i.is_multiple_of(f.n)
+                && -start.dot(f.dir(team)) > f.z - f.area()
+                && start.x.abs() < f.box_width();
+            for j in 0..if gloves { 7 } else { 5 } {
+                let motion = rig.points[j] - prev.points[j];
+                // A lingering overlap after a block is not another strike.
+                if (start - prev.points[j]).length_squared() < (R + rig.radius(j) - 0.0001).powi(2)
+                {
+                    continue;
+                }
+                let (_, t) = header::sweep_radius(
+                    start - prev.points[j],
+                    end - start - motion,
+                    R + rig.radius(j),
+                );
+                if let Some(u) = t
+                    && u < first
+                {
+                    first = u;
+                    hit = Some((i, j, prev.points[j] + motion * u, motion / DT));
+                }
+            }
+        }
+        if let Some((i, j, center, speed)) = hit {
+            let p = start.lerp(end, first);
+            let team = i / f.n;
+            if self.offside & (1 << i) != 0 {
+                return Some(Restart::new("offside", 1 - team, p));
+            }
+            let r = self.players[i];
+            let n = (p - center).normalize_or(f.dir(team));
+            let v = ball.linvel();
+            let arm = -R * n;
+            let rel = v + ball.angvel().cross(arm) - speed;
+            if let Some((id, plan, t)) = self.strike
+                && i == id
+                && (3..=4).contains(&j)
+                && self.tick >= t + 6
+            {
+                ball.set_translation(p, true);
+                self.kick(ball, i, plan);
+                let after = ball.linvel();
+                let mut q = p + after * (DT * (1. - first));
+                q.y = q.y.max(R);
+                ball.set_translation(q, true);
+                self.data.contacts.push(Contact {
+                    tick: self.tick,
+                    fraction: first,
+                    player: i,
+                    part: PARTS[j],
+                    action: plan.kind,
+                    ball: p.to_array(),
+                    center: center.to_array(),
+                    before: v.to_array(),
+                    after: after.to_array(),
+                });
+                return None;
+            }
+            let mut impulse = if j == 0 {
+                header::impulse(rel, n)
+            } else {
+                header::contact_impulse(rel, n, if j >= 5 { 0.32 } else { 0.24 }, 8.)
+            };
+            let mut out = v + impulse / MASS;
+            let old_owner = self.owner;
+            let controlling = old_owner == Some(i) || self.trial.is_some_and(|(id, _)| id == i);
+            let deliberate = matches!(self.roles[i], "race" | "press" | "keeper")
+                || controlling
+                || self.pending == Some(i);
+            let action = if j >= 5 {
+                let k = &mut self.keepers[team];
+                let both = k.hands[0].distance(k.hands[1]) < 0.48;
+                let catch =
+                    both && k.recover <= self.tick && (v - r.vel).length() < 14. && p.y > 0.26;
+                if v.dot(f.dir(team)) < -1. {
+                    let t = (-f.z - p.dot(f.dir(team))) / v.dot(f.dir(team));
+                    let goal_line = p + v * t - UP * (4.905 * t * t);
+                    if t >= 0. && goal_line.x.abs() < 3.66 && goal_line.y < 2.44 {
+                        self.data.saves[team] += 1;
+                    }
+                }
+                if catch {
+                    out = r.vel;
+                    self.held = true;
+                    "catch"
+                } else {
+                    k.recover = self.tick + 76;
+                    let face = f.dir(team);
+                    let push = (n + face * 1.2).normalize_or(face);
+                    let parry = header::contact_impulse(v - r.vel, push, 0.36, 10.);
+                    out = (v + parry / MASS + face * 1.2).clamp_length_max(v.length() * 0.85 + 1.5);
+                    "parry"
+                }
+            } else if j == 0 {
+                "header"
+            } else if (3..=4).contains(&j) && deliberate && (v - r.vel).length() < 18. && p.y < 0.36
+            {
+                // Cushion with a compliant ankle, then meter the next touch.
+                // The ball remains free between actual swept foot contacts.
+                let lead = (r.vel * 0.45 + f.dir(team)).normalize_or(f.dir(team));
+                let aim = flat(r.pos + lead * 0.32 - p);
+                let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(3.3);
+                let limit = if controlling {
+                    3.8
+                } else {
+                    15. * self.data.fitness[i].capacity()
+                };
+                out = v + (desired - v).clamp_length_max(limit);
+                if controlling { "dribble" } else { "trap" }
+            } else {
+                "block"
+            };
+            if p.y < R + 0.02 && out.y < 0. {
+                out.y = 0.;
+            }
+            out = out.clamp_length_max(35.);
+            impulse = (out - v) * MASS;
+            let mut q = p + out * (DT * (1. - first));
+            if q.y < R {
+                q.y = R;
+                out.y = out.y.abs() * 0.48;
+            }
+            ball.set_translation(q, true);
+            ball.set_linvel(out, true);
+            let spin = match action {
+                "catch" => V::ZERO,
+                "trap" | "dribble" => UP.cross(flat(out)) / R * 0.78,
+                _ => ball.angvel() + arm.cross(impulse) / flight::INERTIA,
+            };
+            ball.set_angvel(spin.clamp_length_max(95.), true);
+            self.data.contacts.push(Contact {
+                tick: self.tick,
+                fraction: first,
+                player: i,
+                part: PARTS[j],
+                action,
+                ball: p.to_array(),
+                center: center.to_array(),
+                before: v.to_array(),
+                after: out.to_array(),
+            });
+            if let Some(other) = old_owner
+                && other != i
+            {
+                self.finish_hold();
+                if other / f.n != team {
+                    self.recovery[other] = self.tick + 80;
+                    self.log("tackle", team, Some(i), None, p);
+                }
+                self.owner = None;
+            }
+            if action == "catch" {
+                self.log("catch", team, Some(i), None, p);
+                self.acquire(i, ball);
+                self.trial = None;
+            } else if matches!(action, "trap" | "dribble") {
+                if !controlling {
+                    self.trial = Some((i, self.tick));
+                }
+                if self.owner.is_none() {
+                    // A deliberate touch starts a new phase for either side,
+                    // even if this player then fails to bring it under control.
+                    self.offside = f.offside(team, p, &self.players) & !(1 << i);
+                }
+                self.players[i].cooldown = 0.14;
+                self.locked = self.tick + 10;
+            } else {
+                if self.owner.is_some() {
+                    self.finish_hold();
+                }
+                self.owner = None;
+                self.trial = None;
+                self.pending = None;
+                self.log(action, team, Some(i), None, p);
+                self.last = i;
+                self.locked = self.tick + 10;
+                self.loose = true;
+                let mask = f.offside(team, p, &self.players) & !(1 << i);
+                self.offside = if j == 0 {
+                    mask
+                } else {
+                    // A block or save refreshes the toucher's own side. It does
+                    // not play opponents onside.
+                    let own = ((1 << f.n) - 1) << (team * f.n);
+                    self.offside & !own | mask
+                };
+            }
+        }
+        if let Some((i, t)) = self.trial {
+            let r = self.players[i];
+            let p = ball.translation();
+            if flat(p).distance(r.pos) > 0.81 || (ball.linvel() - r.vel).length() > 5. || p.y > 0.42
+            {
+                self.trial = None;
+                self.pending = None;
+                self.last = i;
+            } else if self.tick - t >= 22 {
+                self.acquire(i, ball);
+                self.trial = None;
+            }
+        }
+        None
+    }
+}

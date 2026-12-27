@@ -1,0 +1,806 @@
+//! Continuous two-ended match. Tactical decisions at 20 Hz, physics at 120 Hz.
+use super::*;
+mod fitness;
+mod rules;
+mod touch;
+use fitness::Fitness;
+use touch::{Contact, Keeper};
+mod tactics;
+use rules::Restart;
+use tactics::Plan;
+pub use tactics::Style;
+
+#[derive(Clone, Copy, Serialize, Debug)]
+pub struct Options {
+    pub size: usize,
+    pub seconds: u32,
+    pub blue: Style,
+    pub red: Style,
+    pub red_starts: bool,
+    pub shapes: [u16; 2],
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            size: 7,
+            seconds: 60,
+            blue: Style::Wide,
+            red: Style::Press,
+            red_starts: false,
+            shapes: [0; 2],
+        }
+    }
+}
+#[derive(Clone, Copy, Serialize, Debug)]
+struct Pitch {
+    n: usize,
+    x: f32,
+    z: f32,
+    half: u8,
+    shapes: [u16; 2],
+}
+impl Pitch {
+    fn dir(self, team: usize) -> V {
+        F * sign(team) * sign(self.half as usize)
+    }
+    fn ids(self, team: usize) -> std::ops::Range<usize> {
+        team * self.n..(team + 1) * self.n
+    }
+    fn clamp(self, p: V) -> V {
+        V::new(
+            p.x.clamp(0.5 - self.x, self.x - 0.5),
+            0.,
+            p.z.clamp(0.5 - self.z, self.z - 0.5),
+        )
+    }
+    fn area(self) -> f32 {
+        if self.n == 7 { 12. } else { 16.5 }
+    }
+    fn box_width(self) -> f32 {
+        if self.n == 7 { 13. } else { 20.16 }
+    }
+}
+#[derive(Serialize, PartialEq, Debug)]
+pub struct Entry {
+    pub tick: u32,
+    pub kind: &'static str,
+    pub team: usize,
+    pub player: Option<usize>,
+    pub target: Option<usize>,
+    pub ball: [f32; 3],
+}
+#[derive(Serialize, Default, PartialEq, Debug)]
+pub struct ResultData {
+    pub score: [u32; 2],
+    pub possession: [u32; 2],
+    pub passes: [u32; 2],
+    pub completed: [u32; 2],
+    pub shots: [u32; 2],
+    pub turnovers: u32,
+    pub events: Vec<Entry>,
+    pub fitness: Vec<Fitness>,
+    pub contacts: Vec<Contact>,
+    pub holds: Vec<u32>,
+    pub saves: [u32; 2],
+}
+#[derive(Serialize)]
+pub struct Sample {
+    tick: u32,
+    ball: [f32; 3],
+    owner: Option<usize>,
+    players: Vec<Actor>,
+    energy: Vec<f32>,
+}
+#[derive(Serialize)]
+pub struct Game {
+    options: Options,
+    pitch: Pitch,
+    pub outcome: ResultData,
+    frames: Vec<Sample>,
+}
+struct Match {
+    field: Pitch,
+    styles: [Style; 2],
+    players: Vec<Runner>,
+    roles: Vec<&'static str>,
+    targets: Vec<V>,
+    jump: Vec<Option<u32>>,
+    recovery: Vec<u32>,
+    trial: Option<(usize, u32)>,
+    keepers: [Keeper; 2],
+    held: bool,
+    strike: Option<(usize, Plan, u32)>,
+
+    tick: u32,
+    owner: Option<usize>,
+    last: usize,
+    control: Option<usize>,
+    pending: Option<usize>,
+    offside: u32,
+    since: u32,
+    dead: Option<Restart>,
+    locked: u32,
+    loose: bool,
+    data: ResultData,
+}
+impl Match {
+    fn new(c: Options) -> Self {
+        let n = c.size;
+        let (x, z) = if n == 7 { (21., 32.) } else { (34., 52.5) };
+        Self {
+            field: Pitch {
+                n,
+                x,
+                z,
+                half: 0,
+                shapes: c.shapes.map(|shape| {
+                    if shape == 0 {
+                        if n == 7 { 231 } else { 433 }
+                    } else {
+                        shape
+                    }
+                }),
+            },
+            styles: [c.blue, c.red],
+            players: vec![Runner::new(V::ZERO, F, 0); 2 * n],
+            roles: vec!["shape"; 2 * n],
+            targets: vec![V::ZERO; 2 * n],
+            jump: vec![None; 2 * n],
+            recovery: vec![0; 2 * n],
+            tick: 0,
+            owner: None,
+            last: 0,
+            control: None,
+            pending: None,
+            offside: 0,
+            since: 0,
+            dead: None,
+            locked: 0,
+            loose: false,
+            data: ResultData {
+                fitness: vec![Fitness::default(); 2 * n],
+                ..Default::default()
+            },
+            trial: None,
+            keepers: [Keeper::default(); 2],
+            held: false,
+            strike: None,
+        }
+    }
+    fn log(
+        &mut self,
+        kind: &'static str,
+        team: usize,
+        player: Option<usize>,
+        target: Option<usize>,
+        p: V,
+    ) {
+        self.data.events.push(Entry {
+            tick: self.tick,
+            kind,
+            team,
+            player,
+            target,
+            ball: p.to_array(),
+        });
+    }
+    fn restart(&mut self, s: Restart, ball: &mut RigidBody) {
+        let f = self.field;
+        let spot = flat(s.spot);
+        let dir = f.dir(s.team);
+        let kickoff = matches!(s.kind, "kickoff" | "goal" | "halftime");
+        let taker = if s.kind == "goal_kick" {
+            s.team * f.n
+        } else {
+            f.ids(s.team)
+                .skip(1)
+                .min_by(|&a, &b| {
+                    f.anchor(a)
+                        .distance(spot)
+                        .total_cmp(&f.anchor(b).distance(spot))
+                })
+                .unwrap()
+        };
+        let mut occupied = Vec::<V>::with_capacity(2 * f.n);
+        // Place the taker first. Projecting several defenders onto the same
+        // exclusion circle can otherwise put them at exactly the same point.
+        for i in std::iter::once(taker).chain((0..2 * f.n).filter(|i| *i != taker)) {
+            let t = i / f.n;
+            let mut pos = if kickoff || i % f.n == 0 {
+                f.anchor(i)
+            } else {
+                f.shape(i, spot, t == s.team, self.styles[t])
+            };
+            // Reorganise at a stoppage without erasing the previous run.
+            // Only the two half starts use the exact formation template.
+            if !matches!(s.kind, "kickoff" | "halftime" | "penalty") && i % f.n != 0 {
+                let residual = self.players[i].pos - pos;
+                pos += residual.clamp_length_max(6.) * if kickoff { 0.17 } else { 0.42 };
+                pos = f.clamp(pos);
+                if kickoff && pos.dot(f.dir(t)) > -0.5 {
+                    pos -= f.dir(t) * (pos.dot(f.dir(t)) + 0.5);
+                }
+            }
+            if s.kind == "penalty" {
+                if i == (1 - s.team) * f.n {
+                    pos = dir * (f.z - 0.16);
+                } else if pos.dot(dir) > f.z - 18. {
+                    pos -= dir * (pos.dot(dir) - f.z + 18.);
+                }
+            }
+            if t != s.team && i % f.n != 0 {
+                let delta = pos - spot;
+                let distance = if s.kind == "throw" { 2. } else { 9.15 };
+                if delta.length() < distance {
+                    pos = f.clamp(spot + delta.normalize_or(-dir) * distance);
+                }
+            }
+            if i == taker {
+                pos = spot
+                    - (if kickoff {
+                        dir
+                    } else {
+                        (dir * f.z - spot).normalize_or(dir)
+                    }) * 0.32;
+            }
+            if i != taker {
+                let min = if t == s.team || i % f.n == 0 {
+                    0.65
+                } else if s.kind == "throw" {
+                    2.
+                } else {
+                    9.15
+                };
+                let legal = |q: V| {
+                    q.distance(spot) >= min - 0.001
+                        && (!kickoff || q.dot(f.dir(t)) <= 0.)
+                        && (s.kind != "penalty" || i % f.n == 0 || q.dot(dir) <= f.z - 16.5)
+                        && occupied
+                            .iter()
+                            .all(|other| q.distance(*other) > duel::WIDTH)
+                };
+                if !legal(pos)
+                    && let Some(q) = (1..=32)
+                        .flat_map(|ring| {
+                            (0..24).map(move |k| {
+                                let (x, z) = (k as f32 * std::f32::consts::TAU / 24.).sin_cos();
+                                f.clamp(pos + V::new(x, 0., z) * (ring as f32 * 0.72))
+                            })
+                        })
+                        .find(|&q| legal(q))
+                {
+                    pos = q;
+                }
+            }
+            occupied.push(pos);
+            self.players[i] = Runner::new(pos, f.dir(t), 0);
+            self.jump[i] = None;
+            self.recovery[i] = 0;
+            self.roles[i] = if i == taker { "restart" } else { "set" };
+        }
+        for fit in &mut self.data.fitness {
+            fit.rest(s.kind == "halftime");
+        }
+        self.trial = None;
+        self.strike = None;
+        self.held = false;
+        self.keepers = [Keeper::default(); 2];
+        self.last = taker;
+        self.owner = None;
+        self.control = None;
+        self.pending = None;
+        self.offside = 0;
+        self.loose = false;
+        self.dead = Some(s);
+        self.since = self.tick;
+        ball.set_translation(s.spot, true);
+        ball.set_linvel(V::ZERO, true);
+        ball.set_angvel(V::ZERO, true);
+        ball.reset_forces(true);
+        self.log(
+            if s.kind == "goal" { "kickoff" } else { s.kind },
+            s.team,
+            Some(taker),
+            None,
+            s.spot,
+        );
+    }
+    fn plan(&mut self, p: V, v: V) {
+        let f = self.field;
+        for team in 0..2 {
+            let dir = f.dir(team);
+            let style = self.styles[team];
+            let attack = self.owner.or(self.trial.map(|t| t.0)).unwrap_or(self.last) / f.n == team;
+            let depth = p.dot(dir);
+            let press = style == Style::Press
+                || depth < -0.18 * f.z
+                || (style != Style::Counter && depth < 0.08 * f.z);
+            let mut hunt = [usize::MAX; 2];
+            let mut best = [f32::MAX; 2];
+            for i in f.ids(team).skip(1) {
+                let r = self.players[i];
+                let lead = (flat(p).distance(r.pos) / 10.).clamp(0.05, 0.85);
+                let score = (flat(p + v * lead) - r.pos - r.vel * 0.18).length()
+                    - if self.pending == Some(i) { 3. } else { 0. }
+                    - if self.roles[i] == "race" { 0.6 } else { 0. };
+                if score < best[0] {
+                    best[1] = best[0];
+                    hunt[1] = hunt[0];
+                    best[0] = score;
+                    hunt[0] = i;
+                } else if score < best[1] {
+                    best[1] = score;
+                    hunt[1] = i;
+                }
+            }
+            for i in f.ids(team) {
+                let r = self.players[i];
+                let keeper = i % f.n == 0;
+                let dist = r.pos.distance(flat(p));
+                let (role, target) = if self.tick < self.recovery[i] {
+                    ("recover", r.pos)
+                } else if self.owner == Some(i) {
+                    if self.held {
+                        ("hold", r.pos)
+                    } else {
+                        let threat = f
+                            .ids(1 - team)
+                            .map(|j| r.pos - self.players[j].pos)
+                            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                            .unwrap();
+                        let escape = threat.normalize_or_zero() * (4. - threat.length()).max(0.);
+                        ("carry", {
+                            let wish =
+                                (dir * 1.4 + escape * 0.66 - V::X * p.x * 0.028).normalize_or(dir);
+                            // Keep a playable stride relative to the rolling ball.
+                            let gap = flat(p - r.pos);
+                            let chase = (gap - wish * 0.24) * 6.;
+                            r.pos + (wish * 1.65 + chase + flat(v) * 0.32) / 3.6
+                        })
+                    }
+                } else if keeper {
+                    let goal = -dir * (f.z - 1.25);
+                    let t = if v.z.abs() > 0.01 {
+                        ((goal.z - p.z) / v.z).clamp(0., 0.65)
+                    } else {
+                        0.
+                    };
+                    (
+                        "keeper",
+                        if dist < 5. && self.owner.is_none() && v.length() < 9. {
+                            flat(p)
+                        } else {
+                            goal + V::X
+                                * ((p.x + v.x * t)
+                                    * if t > 0. && v.dot(dir) < -6. { 1. } else { 0.54 })
+                                .clamp(-3.45, 3.45)
+                        },
+                    )
+                } else if self.trial.is_some_and(|(j, _)| j == i) {
+                    ("trap", flat(p) + flat(v) * 0.22 - dir * 0.12)
+                } else if self.owner.is_none()
+                    && self.trial.is_none()
+                    && (hunt[0] == i || self.pending == Some(i))
+                {
+                    let t = (dist / (6. + flat(v).length())).clamp(0.02, 0.78);
+                    let target = flat(p + v * t) - dir * 0.12;
+                    ("race", target)
+                } else if !attack
+                    && !self.held
+                    && (press || dist < 5.)
+                    && (hunt[0] == i || style == Style::Press && hunt[1] == i)
+                {
+                    (
+                        "press",
+                        flat(p + v * 0.16)
+                            - dir
+                                * if style == Style::Press && depth < 0.
+                                    || depth < -f.z * 0.64
+                                    || v.length() > 4.8
+                                {
+                                    0.
+                                } else {
+                                    2.35
+                                },
+                    )
+                } else {
+                    (
+                        if attack { "support" } else { "retreat" },
+                        f.shape(i, p, attack, style),
+                    )
+                };
+                self.roles[i] = role;
+                self.targets[i] = f.clamp(target);
+            }
+        }
+    }
+    fn movement(&mut self, p: V, v: V) -> Option<Restart> {
+        let f = self.field;
+        if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
+            self.plan(p, v);
+        }
+        for (i, r) in self.players.iter_mut().enumerate() {
+            let max = match self.roles[i] {
+                "carry" => 2.65,
+                "trap" => 2.,
+                "race" => 7.35,
+                "press" => {
+                    if self.styles[i / f.n] == Style::Press {
+                        6.4
+                    } else {
+                        4.6
+                    }
+                }
+                "keeper" => 5.8,
+                _ => 3.45,
+            };
+            let factor = self.data.fitness[i].capacity();
+            let old = r.vel;
+            let delta = self.targets[i] - r.pos;
+            let gain = if matches!(self.roles[i], "support" | "retreat") {
+                0.8
+            } else {
+                3.6
+            };
+            r.steer((delta * gain).clamp_length_max(max * factor), 10.5 * factor);
+
+            if self.roles[i] == "keeper" {
+                r.face = f.dir(i / f.n);
+            }
+            let dt = 0.29;
+            if self.jump[i].is_none()
+                && self.roles[i] == "race"
+                && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
+                && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4
+            {
+                self.jump[i] = Some(self.tick);
+            }
+            self.data.fitness[i].step(
+                r.vel.length(),
+                (r.vel - old).length() / DT,
+                self.jump[i] == Some(self.tick),
+            );
+            if self.jump[i].is_some_and(|t| self.tick - t > 78) {
+                self.jump[i] = None;
+            }
+        }
+        let mut foul = None;
+        for i in 0..2 * f.n {
+            for j in i + 1..2 * f.n {
+                let (l, r) = self.players.split_at_mut(j);
+                let (a, b) = (&mut l[i], &mut r[0]);
+                let gap = b.pos - a.pos;
+                if gap.length_squared() > duel::WIDTH.powi(2) {
+                    continue;
+                }
+                if gap.length_squared() < 1e-10 {
+                    b.pos.x += 0.001;
+                }
+                if i / f.n != j / f.n && self.tick > self.since + 14 {
+                    for (id, carrier, other) in [(i, *a, *b), (j, *b, *a)] {
+                        if self.owner == Some(id)
+                            && rules::reckless(other, carrier)
+                            && other.pos.distance(flat(p)) > 0.56
+                        {
+                            foul = Some(f.foul(id / f.n, carrier.pos));
+                        }
+                    }
+                }
+                pressure(a, b, 0.);
+            }
+        }
+        for (i, r) in self.players.iter_mut().enumerate() {
+            let dir = f.dir(i / f.n);
+            r.step_feet(UP, v, dir, Settings::new(Drill::Dribble), false);
+        }
+        self.reach(p, v);
+        foul
+    }
+    fn pose(&self, i: usize) -> Rig {
+        let r = self.players[i];
+        let mut rig = Rig::runner_pose(r, "player", self.roles[i], 0.015);
+        rig.boot = TOE;
+        if i.is_multiple_of(self.field.n) {
+            self.keepers[i / self.field.n].apply(&mut rig);
+        }
+        if let Some(start) = self.jump[i] {
+            let t = (self.tick - start) as f32 * DT;
+            let h = (3.1 * self.data.fitness[i].capacity() * t - 4.905 * t * t).max(0.);
+            for pt in &mut rig.points {
+                *pt += UP * h;
+            }
+            rig.points[0] += self.field.dir(i / self.field.n) * header::nod(t - 0.30, 0.85);
+            rig.phase = if t < 0.31 { "rise" } else { "descend" };
+        }
+        rig
+    }
+    fn capture(&self, poses: &mut [Rig]) {
+        for (i, pose) in poses.iter_mut().enumerate() {
+            *pose = self.pose(i);
+        }
+    }
+    // `old` holds the poses from the end of the previous tick. Jump height and
+    // nod depend on the clock, so recomputing them now would hide that motion.
+    fn live(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: RigidBodyHandle,
+        old: &mut [Rig],
+    ) -> Option<Restart> {
+        let ball = &mut world.bodies[id];
+        let p = ball.translation();
+        let foul = self.movement(p, ball.linvel());
+        if foul.is_some() {
+            return foul;
+        }
+        self.play_ball(ball);
+        if self.held {
+            ball.set_gravity_scale(0., true);
+            ball.reset_forces(true);
+        } else {
+            ball.set_gravity_scale(1., true);
+            flight::prepare(ball);
+        }
+        world.step();
+        let ball = &mut world.bodies[id];
+        let next = self.contacts(ball, p, old).or_else(|| {
+            self.field.boundary(
+                p,
+                ball.translation(),
+                self.trial.map_or(self.last, |t| t.0) / self.field.n,
+            )
+        });
+        self.separate_limbs(ball.translation());
+        self.capture(old);
+        next
+    }
+    fn kick(&mut self, ball: &mut RigidBody, i: usize, plan: Plan) {
+        let p = ball.translation();
+        let f = self.field;
+        let team = i / f.n;
+        let restart = self.dead.take().map(|s| s.kind);
+        self.finish_hold();
+        self.held = false;
+        self.trial = None;
+        self.strike = None;
+        let delta = plan.target - flat(p);
+        let distance = delta.length();
+        let mut dir = delta.normalize_or(f.dir(team));
+        let mut error = 0.;
+        if plan.kind == "shot" && restart.is_none() {
+            // A rushed shot across the body follows the approach angle.
+            let r = self.players[i];
+            let close = f
+                .ids(1 - team)
+                .map(|j| r.pos.distance(self.players[j].pos))
+                .fold(3., f32::min);
+            let pressure = (1. - close / 3.).max(0.);
+            let lean = side(dir).dot(r.face);
+            let plant = side(dir).dot(p - r.pos);
+            error = 0.22 * lean
+                + 0.28 * plant
+                + (0.09 * pressure + 0.09 * (1. - r.balance)) * sign(r.active);
+            dir = (dir + side(dir) * error).normalize();
+        }
+        let (speed, lift, spin) = match plan.kind {
+            "shot" => (
+                23. - error.abs() * 6.,
+                (distance * 0.24).min(5.5) + error.abs() * 7.,
+                -3.,
+            ),
+            "cross" => ((distance * 0.84 + 2.).clamp(12., 24.), 6.4, 9.),
+            "long" => ((distance * 0.62 + 4.).clamp(14., 27.), 7.2, 5.),
+            "throw_in" => ((distance * 0.65).clamp(6., 14.), 4., 0.),
+            _ => ((distance * 0.55 + 6.).clamp(7., 18.), 0.65, 0.),
+        };
+        let speed = speed * (0.78 + 0.22 * self.data.fitness[i].capacity());
+        if plan.kind == "throw_in" {
+            ball.set_translation(flat(p) + UP * 1.94, true);
+        }
+        // Effective moving boot. Match the desired normal speed through the
+        // shared finite-mass contact law; keep tangential motion and spin.
+        let normal = (dir * speed + UP * lift).normalize();
+        let boot = normal * (speed.hypot(lift) * (1. + MASS / 7.) / (1. + STRIKE.restitution));
+        // Compensate for the tangential velocity already in the carried ball.
+        let incoming = ball.linvel();
+        let lateral = incoming - normal * normal.dot(incoming);
+        let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
+            - lateral.clamp_length_max(2.2) * MASS * 0.68;
+        ball.apply_impulse(impulse, true);
+        ball.set_angvel(side(dir) * spin + ball.angvel() * 0.08, true);
+        self.offside = if matches!(restart, Some("throw" | "goal_kick" | "corner")) {
+            0
+        } else {
+            f.offside(team, p, &self.players) & !(1 << i)
+        };
+        self.owner = None;
+        self.pending = plan.receiver;
+        self.last = i;
+        self.since = self.tick;
+        self.locked = self.tick + 20;
+        if plan.kind == "shot" {
+            self.data.shots[team] += 1;
+        } else {
+            self.data.passes[team] += 1;
+        }
+        self.log(plan.kind, team, Some(i), plan.receiver, p);
+    }
+    fn acquire(&mut self, i: usize, ball: &mut RigidBody) {
+        let team = i / self.field.n;
+        let p = ball.translation();
+        let kind = if self.last / self.field.n != team {
+            "intercept"
+        } else {
+            "receive"
+        };
+        if self.pending.is_some() && self.last != i && self.last / self.field.n == team {
+            self.data.completed[team] += 1;
+        }
+        if self.control.is_some_and(|t| t != team) {
+            self.data.turnovers += 1;
+        }
+        self.control = Some(team);
+        self.owner = Some(i);
+        self.last = i;
+        self.pending = None;
+        self.since = self.tick;
+        self.offside = 0;
+        self.log(kind, team, Some(i), None, p);
+        if self.loose {
+            self.log("second_ball", team, Some(i), None, p);
+            self.loose = false;
+        }
+    }
+    fn finish_hold(&mut self) {
+        self.strike = None;
+        if self.owner.is_some() {
+            self.data.holds.push(self.tick - self.since);
+        }
+    }
+    fn play_ball(&mut self, ball: &mut RigidBody) {
+        let Some(i) = self.owner else { return };
+        let p = ball.translation();
+        let r = self.players[i];
+        let f = self.field;
+        let team = i / f.n;
+        let age = self.tick - self.since;
+        if !self.held && (r.pos.distance(flat(p)) > 0.88 || p.y > 0.48) {
+            self.finish_hold();
+            self.owner = None;
+            self.since = self.tick;
+            return;
+        }
+        self.data.possession[team] += 1;
+        let nearest = f
+            .ids(1 - team)
+            .map(|j| self.players[j].pos.distance(r.pos))
+            .fold(10., f32::min);
+        let wait = if self.held {
+            300
+        } else if nearest < 1.7 {
+            66
+        } else if p.dot(f.dir(team)) > f.z - 18. {
+            95
+        } else if self.styles[team] == Style::Counter {
+            248
+        } else {
+            324
+        };
+        if self.strike.is_some_and(|(_, _, t)| self.tick - t > 45) {
+            self.strike = None;
+        }
+        if self.strike.is_none()
+            && age >= wait
+            && age.is_multiple_of(12)
+            && (self.held || r.pos.distance(flat(p)) < 0.54)
+        {
+            let plan = f.decide(i, p, &self.players, self.styles[team], None);
+            if plan.kind != "carry" {
+                if self.held {
+                    self.kick(ball, i, plan);
+                } else {
+                    self.strike = Some((i, plan, self.tick));
+                }
+                return;
+            }
+        }
+        if self.held {
+            let pose = self.pose(i);
+            let dest = (pose.points[5] + pose.points[6]) * 0.5 + f.dir(team) * 0.13;
+            ball.set_linvel((dest - p).clamp_length_max(DT * 3.) / DT, true);
+        }
+    }
+}
+pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
+    if !matches!(c.size, 7 | 11) || !(4..=5400).contains(&c.seconds) {
+        return Err("match size 7 or 11; seconds 4..5400");
+    }
+    if c.shapes
+        .iter()
+        .any(|shape| !matches!((c.size, *shape), (_, 0) | (7, 231 | 321) | (11, 433 | 442)))
+    {
+        return Err("7 players: 231 or 321; 11 players: 433 or 442");
+    }
+    if record && c.seconds > 300 {
+        return Err("replay limit 300 seconds; omit --replay for longer matches");
+    }
+    let mut m = Match::new(c);
+    let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    let mut frames = Vec::new();
+    let mut old: Vec<_> = (0..2 * c.size).map(|i| m.pose(i)).collect();
+    let mut next = Some(Restart::new("kickoff", c.red_starts as usize, V::ZERO));
+    for tick in 0..=c.seconds * HZ {
+        m.tick = tick;
+
+        if tick == c.seconds * HZ / 2 {
+            m.field.half = 1;
+            next = Some(Restart::new(
+                "halftime",
+                usize::from(!c.red_starts),
+                V::ZERO,
+            ));
+        }
+        let ball = &mut world.bodies[id];
+        if let Some(s) = next.take() {
+            m.finish_hold();
+            m.restart(s, ball);
+            m.capture(&mut old);
+        }
+        if let Some(s) = m.dead {
+            if tick - m.since
+                >= match s.kind {
+                    "kickoff" | "halftime" => 60,
+                    "goal" => 840,
+                    "throw" => 420,
+                    "corner" | "goal_kick" => 680,
+                    _ => 500,
+                }
+            {
+                let plan =
+                    m.field
+                        .decide(m.last, s.spot, &m.players, m.styles[s.team], Some(s.kind));
+                m.control = Some(s.team);
+                m.kick(ball, m.last, plan);
+            }
+        } else {
+            next = m.live(&mut world, id, &mut old);
+            if let Some(s) = next
+                && s.kind == "goal"
+            {
+                m.data.score[1 - s.team] += 1;
+                m.log(
+                    "goal",
+                    1 - s.team,
+                    Some(m.trial.map_or(m.last, |t| t.0)),
+                    None,
+                    world.bodies[id].translation(),
+                );
+            }
+        }
+        if record && tick % 4 == 0 {
+            frames.push(Sample {
+                tick,
+                ball: world.bodies[id].translation().to_array(),
+                owner: m.owner,
+                energy: m.data.fitness.iter().map(|a| a.energy).collect(),
+                players: (0..2 * c.size).map(|i| m.pose(i).snapshot()).collect(),
+            });
+        }
+    }
+    m.log(
+        "fulltime",
+        m.last / c.size,
+        None,
+        None,
+        world.bodies[id].translation(),
+    );
+    Ok(Game {
+        options: c,
+        pitch: m.field,
+        outcome: m.data,
+        frames,
+    })
+}
+
+#[cfg(test)]
+mod tests;

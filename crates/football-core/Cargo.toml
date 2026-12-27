@@ -1,0 +1,8 @@
+[package]
+name = "football-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rapier3d = "0.36.1"
+serde = { version = "1", features = ["derive"] }

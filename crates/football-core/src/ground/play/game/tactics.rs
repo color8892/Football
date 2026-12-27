@@ -1,0 +1,227 @@
+use super::*;
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    Balanced,
+    Press,
+    Counter,
+    Wide,
+}
+impl Style {
+    pub fn parse(s: &str) -> Result<Self, &'static str> {
+        match s {
+            "balanced" => Ok(Self::Balanced),
+            "press" => Ok(Self::Press),
+            "counter" => Ok(Self::Counter),
+            "wide" => Ok(Self::Wide),
+            _ => Err("style: balanced, press, counter or wide"),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Plan {
+    pub kind: &'static str,
+    pub target: V,
+    pub receiver: Option<usize>,
+}
+impl Pitch {
+    pub fn anchor(self, i: usize) -> V {
+        let team = i / self.n;
+        let k = i % self.n;
+        let (x, d) = if self.shapes[team] == 321 {
+            [
+                (0., -0.94),
+                (-0.6, -0.54),
+                (0., -0.60),
+                (0.6, -0.54),
+                (-0.39, -0.24),
+                (0.39, -0.24),
+                (0., -0.04),
+            ][k]
+        } else if self.shapes[team] == 442 {
+            [
+                (0., -0.96),
+                (-0.76, -0.56),
+                (-0.25, -0.62),
+                (0.25, -0.62),
+                (0.76, -0.56),
+                (-0.82, -0.26),
+                (-0.29, -0.31),
+                (0.29, -0.31),
+                (0.82, -0.26),
+                (-0.24, -0.055),
+                (0.24, -0.055),
+            ][k]
+        } else if self.n == 7 {
+            [
+                (0., -0.94),
+                (-0.42, -0.52),
+                (0.42, -0.52),
+                (-0.76, -0.18),
+                (0., -0.22),
+                (0.76, -0.18),
+                (0., -0.04),
+            ][k]
+        } else {
+            [
+                (0., -0.96),
+                (-0.76, -0.56),
+                (-0.25, -0.62),
+                (0.25, -0.62),
+                (0.76, -0.56),
+                (-0.42, -0.27),
+                (0., -0.38),
+                (0.42, -0.27),
+                (-0.76, -0.11),
+                (0., -0.045),
+                (0.76, -0.11),
+            ][k]
+        };
+        V::X * x * self.x * self.dir(team).z + self.dir(team) * d * self.z
+    }
+    pub fn shape(self, i: usize, p: V, attacking: bool, style: Style) -> V {
+        let team = i / self.n;
+        let d = self.dir(team);
+        let base = self.anchor(i);
+        let depth = p.dot(d);
+        let width = if attacking && style == Style::Wide {
+            1.18
+        } else if attacking {
+            0.96
+        } else {
+            0.74
+        };
+        let push = if attacking {
+            if style == Style::Counter { 0.46 } else { 0.35 }
+        } else if style == Style::Press {
+            0.22
+        } else if style == Style::Counter {
+            -0.08
+        } else {
+            0.05
+        };
+        let z = base.dot(d) * 0.76 + depth * 0.72 + push * self.z;
+        let mut target = V::X * (base.x * width + p.x * 0.17) + d * z;
+        if attacking
+            && depth > self.z - 21.
+            && p.x.abs() > self.x * 0.42
+            && base.dot(d) > -self.z * 0.24
+        {
+            target = d * (self.z - 7. - base.x.abs() * 0.13) + V::X * base.x * 0.25;
+        }
+        self.clamp(target)
+    }
+    fn lane(self, a: V, b: V, team: usize, players: &[Runner]) -> f32 {
+        let delta = b - a;
+        self.ids(1 - team)
+            .map(|j| {
+                let r = players[j];
+                let t = ((r.pos - a).dot(delta) / delta.length_squared().max(0.01)).clamp(0., 1.);
+                let dt = t * delta.length() / 15.;
+                (r.pos + r.vel * dt.min(0.35)).distance(a + t * delta) - 2.4 * dt
+            })
+            .fold(12., f32::min)
+    }
+    pub fn decide(
+        self,
+        i: usize,
+        p: V,
+        players: &[Runner],
+        style: Style,
+        restart: Option<&str>,
+    ) -> Plan {
+        let team = i / self.n;
+        let d = self.dir(team);
+        let p = flat(p);
+        let left = self.z - p.dot(d);
+        let goal = d * self.z;
+        let keeper = players[(1 - team) * self.n].pos;
+        let shot = Plan {
+            kind: "shot",
+            target: goal + V::X * if keeper.x > 0. { -2.65 } else { 2.65 },
+            receiver: None,
+        };
+        if restart == Some("penalty")
+            || (left < 18. && p.x.abs() < 11. && !matches!(restart, Some("offside" | "throw")))
+        {
+            return shot;
+        }
+        let cross = restart == Some("corner")
+            || (left < 20. && p.x.abs() > self.x * 0.42 && restart != Some("throw"));
+        let illegal = if matches!(restart, Some("corner" | "throw" | "goal_kick")) {
+            0
+        } else {
+            self.offside(team, p, players)
+        };
+        let mut best = None;
+        let mut high = f32::NEG_INFINITY;
+        for j in self.ids(team) {
+            if j == i || j % self.n == 0 || illegal & (1 << j) != 0 {
+                continue;
+            }
+            let r = players[j];
+            let dist = p.distance(r.pos);
+            if dist < 2. || dist > 42. {
+                continue;
+            }
+            let mut b = self.clamp(r.pos + r.vel * (dist / 26.).min(0.44));
+            if cross {
+                b = b.lerp(goal - d * 7., 0.45);
+            }
+            let progress = (b - p).dot(d);
+            let open = self.lane(p, b, team, players);
+            let space = self
+                .ids(1 - team)
+                .map(|k| players[k].pos.distance(b))
+                .fold(8., f32::min);
+            let score = if cross {
+                -b.distance(goal - d * 7.) + space * 0.4
+            } else {
+                progress * if style == Style::Counter { 0.89 } else { 0.58 }
+                    + open.clamp(-3., 4.) * 2.65
+                    + space * 0.65
+                    - dist * 0.28
+                    - (dist - 18.).max(0.) * 0.84
+                    + if style == Style::Wide {
+                        b.x.abs() * 0.23
+                    } else {
+                        0.
+                    }
+            };
+            if score > high {
+                high = score;
+                let kind = if restart == Some("throw") {
+                    "throw_in"
+                } else if cross {
+                    "cross"
+                } else if dist > 23. || open < 0. && dist > 15. {
+                    "long"
+                } else {
+                    "pass"
+                };
+                best = Some(Plan {
+                    kind,
+                    target: b,
+                    receiver: Some(j),
+                });
+            }
+        }
+        let space = self.lane(p, p + d * 6., team, players);
+        if restart.is_none() && !cross && !i.is_multiple_of(self.n) && space > 2. && high < 12. {
+            return Plan {
+                kind: "carry",
+                target: p + d * 5.,
+                receiver: None,
+            };
+        }
+        best.unwrap_or(Plan {
+            kind: if restart == Some("throw") {
+                "throw_in"
+            } else {
+                "long"
+            },
+            target: p.lerp(V::ZERO, 0.5) + d * 9.,
+            receiver: None,
+        })
+    }
+}
