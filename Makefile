@@ -150,3 +150,8 @@ accept-match: matches motion python-check
 .PHONY: accept-a15.5
 accept-a15.5: accept-match
 	python3 tools/accept_realism.py
+
+# Seeded 11v11 batch. Fails while any pairing is outside its target range.
+.PHONY: balance
+balance: build
+	python3 tools/balance.py

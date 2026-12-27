@@ -126,6 +126,9 @@ struct Args {
     blue_shape: Option<u16>,
     #[arg(long, requires = "size")]
     red_shape: Option<u16>,
+    /// Repeatable kick variation for batches. 0 (default) is noise-free
+    #[arg(long, requires = "size")]
+    seed: Option<u32>,
     /// Write a replay for Godot
     #[arg(long)]
     replay: Option<PathBuf>,
@@ -188,6 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     args.blue_shape.unwrap_or_default(),
                     args.red_shape.unwrap_or_default(),
                 ],
+                seed: args.seed.unwrap_or_default(),
             },
             args.replay.is_some(),
         )?;

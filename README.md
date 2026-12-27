@@ -6,6 +6,13 @@ Rust + Rapier 3D 在 120 Hz 下模拟传中和争顶，Godot 4.8 播放轨迹，
 
 运行 `make accept-a15.5` 进行 8 场短赛、骨骼回放与两场 90 分钟无头对照。查看 [A15.5 验收和统计口径](docs/A15.5-无头验收.md)。`make view-7` 与 `make view-11` 播放新版本回放，持球时显示球员剩余体能。历史 A12–A15 报告中的接触模型与测试结果仅对应旧版本。
 
+`make balance` 用随机种子批量对照 11 对 11 的四种战术，并检查进球、射门、传球成功率和胜负是否在目标范围内。目前 press 过强，该目标会失败。`--seed` 让每次出脚带有可重复的小误差，默认 0 为无扰动。
+
+```sh
+make balance
+target/release/football-cli --match 11 --seconds 5400 --blue press --red wide --seed 7
+```
+
 ## A12–A15 全场比赛
 
 运行 `make view-7` 或 `make view-11` 查看比赛，按 C 切换全场视角。运行 `make accept-a15` 联合验收四个阶段。详见 [场景、参数、验收和已知限制](docs/A12-A15-无头验收.md)。

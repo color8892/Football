@@ -380,3 +380,36 @@ fn touches_refresh_offside_but_a_block_does_not_play_opponents_onside() {
         assert_eq!(m.offside & flag, kept, "toucher {toucher}");
     }
 }
+
+#[test]
+fn seeds_are_repeatable_and_vary_the_match() {
+    let run = |seed| {
+        let c = Options {
+            size: 11,
+            seconds: 40,
+            seed,
+            ..Options::default()
+        };
+        simulate(c, false).unwrap().outcome
+    };
+    assert_eq!(run(7), run(7));
+    assert_ne!(run(7), run(8));
+    assert_ne!(run(0), run(7));
+}
+#[test]
+fn kick_noise_is_small_unbiased_and_off_for_seed_zero() {
+    assert_eq!(Noise::new(0).kick(F, 20.), (F, 20.));
+    let mut noise = Noise::new(3);
+    let n = 20_000;
+    let (mut turn, mut power, mut spread) = (0., 0., 0.);
+    for _ in 0..n {
+        let (dir, speed) = noise.kick(F, 1.);
+        let angle = dir.x.atan2(-dir.z);
+        assert!(angle.abs() < 0.079 && (speed - 1.).abs() < 0.076);
+        turn += angle / n as f32;
+        power += (speed - 1.) / n as f32;
+        spread += angle * angle / n as f32;
+    }
+    assert!(turn.abs() < 0.001 && power.abs() < 0.001);
+    assert!((spread.sqrt() - 0.026).abs() < 0.001);
+}

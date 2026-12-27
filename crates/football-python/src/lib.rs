@@ -459,14 +459,25 @@ type MatchSummary = (
     Vec<(u32, &'static str, usize)>,
 );
 /// Batch of (size, blue tactics, red tactics, blue shape, red shape, red kickoff).
+/// `seeds` gives one kick-variation seed per trial; omitted or 0 is noise-free.
 #[pyfunction]
-#[pyo3(signature=(trials,*,seconds=60))]
-fn matches(py: Python<'_>, trials: Vec<MatchTrial>, seconds: u32) -> PyResult<Vec<MatchSummary>> {
+#[pyo3(signature=(trials,*,seconds=60,seeds=None))]
+fn matches(
+    py: Python<'_>,
+    trials: Vec<MatchTrial>,
+    seconds: u32,
+    seeds: Option<Vec<u32>>,
+) -> PyResult<Vec<MatchSummary>> {
+    let seeds = seeds.unwrap_or_else(|| vec![0; trials.len()]);
+    if seeds.len() != trials.len() {
+        return Err(PyValueError::new_err("seeds must match trials"));
+    }
     use football_core::ground::play::game::{Options, Style, simulate};
     py.detach(move || {
         trials
             .into_iter()
-            .map(|(size, b, r, bs, rs, red_starts)| {
+            .zip(seeds)
+            .map(|((size, b, r, bs, rs, red_starts), seed)| {
                 let options = Options {
                     size,
                     seconds,
@@ -474,6 +485,7 @@ fn matches(py: Python<'_>, trials: Vec<MatchTrial>, seconds: u32) -> PyResult<Ve
                     red: Style::parse(&r).map_err(PyValueError::new_err)?,
                     shapes: [bs, rs],
                     red_starts,
+                    seed,
                 };
                 let result = simulate(options, false)
                     .map_err(PyValueError::new_err)?

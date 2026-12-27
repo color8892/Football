@@ -1,9 +1,11 @@
 //! Continuous two-ended match. Tactical decisions at 20 Hz, physics at 120 Hz.
 use super::*;
 mod fitness;
+mod noise;
 mod rules;
 mod touch;
 use fitness::Fitness;
+use noise::Noise;
 use touch::{Contact, Keeper};
 mod tactics;
 use rules::Restart;
@@ -18,6 +20,8 @@ pub struct Options {
     pub red: Style,
     pub red_starts: bool,
     pub shapes: [u16; 2],
+    /// 0 is noise-free; any other value gives a repeatable variation.
+    pub seed: u32,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -28,6 +32,7 @@ impl Default for Options {
             red: Style::Press,
             red_starts: false,
             shapes: [0; 2],
+            seed: 0,
         }
     }
 }
@@ -110,6 +115,7 @@ struct Match {
     keepers: [Keeper; 2],
     held: bool,
     strike: Option<(usize, Plan, u32)>,
+    noise: Noise,
 
     tick: u32,
     owner: Option<usize>,
@@ -165,6 +171,7 @@ impl Match {
             keepers: [Keeper::default(); 2],
             held: false,
             strike: None,
+            noise: Noise::new(c.seed),
         }
     }
     fn log(
@@ -594,6 +601,7 @@ impl Match {
             _ => ((distance * 0.55 + 6.).clamp(7., 18.), 0.65, 0.),
         };
         let speed = speed * (0.78 + 0.22 * self.data.fitness[i].capacity());
+        let (dir, speed) = self.noise.kick(dir, speed);
         if plan.kind == "throw_in" {
             ball.set_translation(flat(p) + UP * 1.94, true);
         }
