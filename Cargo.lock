@@ -199,6 +199,7 @@ version = "0.1.0"
 dependencies = [
  "football-core",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

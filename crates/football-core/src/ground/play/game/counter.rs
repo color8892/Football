@@ -39,7 +39,7 @@ impl Match {
                 // A long ball clears the players in between.
                 let kind = if dist > 22. { "long" } else { "through" };
                 let travel = if kind == "long" { 1.5 } else { dist / 12. };
-                (rival - own > if kind == "long" { 0.7 } else { 0.35 }
+                (rival - own > if kind == "long" { 1.2 } else { 0.7 }
                     && own < travel + 1.6
                     && (kind == "long" || open > 0.3))
                     .then_some((

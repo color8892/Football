@@ -127,7 +127,9 @@ impl Match {
             let carry = self.owner == Some(i);
             let receiving = self.trial.is_some_and(|(j, _)| i == j);
             let strike = self.strike.filter(|(id, _, _)| *id == i);
-            let course = if matches!(self.roles[i], "shield" | "feint" | "beat") {
+            let course = if let Some(c) = self.pilot[i] {
+                c.way(dir).normalize_or(r.face)
+            } else if matches!(self.roles[i], "shield" | "feint" | "beat") {
                 self.guard
             } else {
                 f.course(team, flat(p), self.roles[i])
@@ -289,7 +291,7 @@ impl Match {
             }
             let old_owner = self.owner;
             let controlling = old_owner == Some(i) || self.trial.is_some_and(|(id, _)| id == i);
-            let deliberate = matches!(self.roles[i], "race" | "press" | "keeper")
+            let deliberate = matches!(self.roles[i], "race" | "press" | "keeper" | "free")
                 || controlling
                 || self.pending == Some(i);
             let action = if j >= 5 {
@@ -325,19 +327,22 @@ impl Match {
             {
                 // Cushion with a compliant ankle, then meter the next touch.
                 // The ball remains free between actual swept foot contacts.
-                let ahead = if matches!(self.roles[i], "shield" | "feint" | "beat") {
+                let ahead = if let Some(way) = self.ordered_way(i) {
+                    way
+                } else if matches!(self.roles[i], "shield" | "feint" | "beat") {
                     self.guard
                 } else {
                     f.course(team, flat(p), self.roles[i])
                 };
                 let lead = (r.vel * 0.45 + ahead).normalize_or(ahead);
                 let aim = flat(r.pos + lead * 0.32 - p);
-                let stride =
-                    if matches!(self.roles[i], "drive" | "cut" | "beat") || self.chase == Some(i) {
-                        5.4
-                    } else {
-                        3.3
-                    };
+                let stride = if matches!(self.roles[i], "drive" | "cut" | "beat" | "surge")
+                    || self.chase == Some(i)
+                {
+                    5.4
+                } else {
+                    3.3
+                };
                 let desired = (r.vel * 0.88 + aim * 2.8).clamp_length_max(stride);
                 let limit = if controlling {
                     3.8

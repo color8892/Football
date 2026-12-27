@@ -73,7 +73,7 @@ impl Match {
             || self.data.fitness[i].burst < 0.45
             || self.tick < self.tricks[i]
             // Nobody dribbles every time: now and then per team.
-            || f.ids(team).any(|j| self.tricks[j] > self.tick + 10 * HZ)
+            || f.ids(team).any(|j| self.tricks[j] > self.tick + 30 * HZ)
             || p.dot(d) < -0.3 * f.z
             || f.byline(team, p)
         {

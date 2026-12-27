@@ -80,6 +80,12 @@ impl Match {
                 }
                 _ => false,
             };
+            if let Some(c) = self.pilot[i] {
+                // Anybody goes flat out for a loose ball nearby.
+                let loose = self.owner.is_none() && flat(p).distance(r.pos) < 15.;
+                self.sprint[i] = c.sprint && self.roles[i] == "free" && (loose || !self.winded[i]);
+                continue;
+            }
             let going = self.sprint[i];
             self.sprint[i] = reason
                 && !self.winded[i]
@@ -98,7 +104,7 @@ impl Match {
     pub(super) fn pace(&self, i: usize, usual: f32) -> f32 {
         let attack = matches!(
             self.roles[i],
-            "burst" | "overlap" | "near" | "far" | "spot" | "run" | "break"
+            "burst" | "overlap" | "near" | "far" | "spot" | "run" | "break" | "free"
         );
         if self.sprint[i] {
             if attack { ATTACK } else { DEFENCE }

@@ -1,0 +1,312 @@
+"""Teach one policy to play all eleven positions of a team.
+
+First it copies the built-in tactics (imitate), then it improves on them by
+playing (improve: PPO with a reward shared by the whole team).
+
+    python3 training/train.py imitate --out target/policy.pt
+    python3 training/train.py improve --policy target/policy.pt --out target/better.pt
+    python3 training/train.py evaluate --policy target/better.pt
+    python3 training/train.py replay --policy target/better.pt --out target/ai-demo.json
+"""
+import argparse
+import copy
+import math
+import time
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+import football_sim
+from football_env import ACTS, BUILT_IN, MASK, OBS, SIGNALS, TEAM, FootballEnv
+
+# Wanted velocity (two numbers), then one choice each: sprint, act, receiver.
+HEADS = [2, 2, len(ACTS), TEAM]
+AIMED = torch.tensor([a in ("pass", "through", "long", "cross") for a in ACTS])
+
+
+def net(out):
+    return nn.Sequential(nn.Linear(OBS, 512), nn.LayerNorm(512), nn.ReLU(),
+                         nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 256), nn.ReLU(),
+                         nn.Linear(256, out))
+
+
+class Policy(nn.Module):
+    """The same weights for every player. The observation says who they are."""
+
+    def __init__(self):
+        super().__init__()
+        self.actor, self.critic = net(sum(HEADS)), net(1)
+        self.spread = nn.Parameter(torch.full((2,), -2.0))  # log deviation of the run
+
+    def heads(self, obs, mask):
+        run, sprint, act, mate = self.actor(obs).split(HEADS, -1)
+        return [run, sprint, act.masked_fill(mask[..., :len(ACTS)] == 0, -1e9),
+                mate.masked_fill(mask[..., len(ACTS):] == 0, -1e9)]
+
+    def log_prob(self, heads, choice):
+        """Choice: across, ahead, sprint, act, mate - just as in an order."""
+        run = torch.distributions.Normal(heads[0], self.spread.exp())
+        total = run.log_prob(choice[..., :2]).sum(-1)
+        picks = choice[..., 2:].long()
+        for i, x in enumerate(heads[1:]):
+            each = F.log_softmax(x, -1).gather(-1, picks[..., i:i + 1]).squeeze(-1)
+            # A receiver only matters for a pass.
+            total = total + (each * AIMED.to(x.device)[picks[..., 1]] if i == 2 else each)
+        return total
+
+    def distance(self, heads, old):
+        """How far play has moved from another policy's heads (KL divergence)."""
+        apart = ((heads[0] - old[0]) ** 2 / (2 * self.spread.detach().exp() ** 2)).sum(-1)
+        for x, y in zip(heads[1:], old[1:]):
+            y = F.log_softmax(y, -1)
+            apart = apart + (y.exp() * (y - F.log_softmax(x, -1)).clamp(-20, 20)).sum(-1)
+        return apart.mean()
+
+    def sample(self, heads, calm=False):
+        """Calm: the best guess instead of a try."""
+        def pick(x):
+            if calm:
+                return x.argmax(-1)
+            # Gumbel noise. A masked choice can never win.
+            return (x - torch.log(-torch.log(torch.rand_like(x).clamp(1e-9, 1 - 1e-7)))).argmax(-1)
+        run = heads[0] if calm else heads[0] + torch.randn_like(heads[0]) * self.spread.exp()
+        return torch.cat([run, torch.stack([pick(x) for x in heads[1:]], -1).float()], -1)
+
+
+def tensor(x, device):
+    return torch.from_numpy(np.array(x)).to(device)
+
+
+def make(args, **kw):
+    kw = {"seconds": args.seconds, "start": args.start, "red": args.red, "seed": args.seed, **kw}
+    return FootballEnv(args.count, **kw)
+
+
+def imitate(args, policy, device):
+    env = make(args)
+    opt = torch.optim.Adam(policy.actor.parameters(), 1e-3)
+    obs, mask = env.reset()
+    expert = np.zeros((args.count, 1, TEAM, 5), np.float32)
+    # The last iterations, kept where the learning happens.
+    size = args.count * TEAM
+    shape = (args.memory, args.steps, size)
+    half = torch.float16 if device != "cpu" else torch.float32
+    O, M, E = (torch.zeros(*shape, k, dtype=half, device=device) for k in (OBS, MASK, 5))
+    for it in range(args.iterations):
+        for group in opt.param_groups:
+            group["lr"] = 1e-3 * (0.05 + 0.95 * math.cos(it / args.iterations * math.pi / 2))
+        # Watch the built-in side first, then play and ask what it would do.
+        student = it / max(1, args.iterations * 0.4)
+        lead = np.random.random((args.count, 1, 1, 1)) < student
+        slot = it % args.memory
+        for t in range(args.steps):
+            with torch.no_grad():
+                o, m = tensor(obs, device), tensor(mask, device)
+                own = policy.sample(policy.heads(o, m)).cpu().numpy()
+            obs, mask, _, _, info = env.step(np.where(lead, own, BUILT_IN))
+            for store, x in zip((O, M, E), (obs, mask, info["expert"])):
+                store[slot, t] = tensor(x, device).view(size, -1)
+        full = min(it + 1, args.memory) * args.steps * size
+        total, right = torch.zeros(2, 4, device=device)
+        for _ in range(args.updates):
+            pick = torch.randint(full, (args.batch,), device=device)
+            o, m, e = (x.view(-1, x.shape[-1])[pick].float() for x in (O, M, E))
+            heads = policy.heads(o, m)
+            picks = e[:, 2:].long()
+            # What to do with the ball only counts for the player who has it.
+            on = m[:, 1] > 0
+            use = [torch.ones_like(on), on, on & AIMED.to(device)[picks[:, 1]]]
+            miss = (heads[0] - e[:, :2]).norm(dim=-1)
+            # Precise steps matter most around the ball.
+            near = 1 + 4 * (o[:, 35:37].norm(dim=-1) < 3)
+            loss = 5 * (F.smooth_l1_loss(heads[0], e[:, :2], reduction="none", beta=0.1)
+                        .sum(-1) * near).mean()
+            total[0] += len(o)
+            right[0] += (miss < 0.25).sum()
+            for i, (x, u) in enumerate(zip(heads[1:], use)):
+                each = F.cross_entropy(x, picks[:, i], reduction="none").clamp(max=20)
+                loss = loss + (each * u).sum() / u.sum().clamp(min=1)
+                total[i + 1] += u.sum()
+                right[i + 1] += ((x.argmax(-1) == picks[:, i]) & u).sum()
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(policy.actor.parameters(), 1.0)
+            opt.step()
+        if it % 10 == 9 or it == args.iterations - 1:
+            save(args, policy)
+            print(f"{it + 1:4} loss {loss.item():.3f}  agrees: run {right[0] / total[0]:.0%}"
+                  f" sprint {right[1] / total[1]:.0%} act {right[2] / total[2]:.0%}"
+                  f" receiver {right[3] / max(1, total[3].item()):.0%}", flush=True)
+
+
+def save(args, policy):
+    if args.out:
+        torch.save(policy.state_dict(), args.out)
+
+
+def improve(args, policy, device):
+    env = make(args)
+    sides = env.sides
+    # Reward alone soon trades passing for hopeful shots. Staying close to the
+    # play it started from keeps the team a team.
+    first = copy.deepcopy(policy)
+    recent = []
+    opt = torch.optim.Adam([{"params": [*policy.actor.parameters(), policy.spread], "lr": args.lr},
+                            {"params": policy.critic.parameters(), "lr": 1e-3}])
+    obs, mask = env.reset()
+    gamma, lam = 0.995, 0.95
+    began = time.time()
+    for it in range(args.iterations):
+        # The critic learns the value of the present play before it is changed.
+        warm = it < args.warm
+        shape = (args.steps, args.count, sides, TEAM)
+        O = torch.empty(*shape, OBS, device=device)
+        M = torch.empty(*shape, MASK, device=device)
+        C = torch.empty(*shape, 5, device=device)
+        P = torch.empty(*shape, device=device)
+        V = torch.empty(args.steps + 1, *shape[1:], device=device)
+        R = torch.empty(args.steps, args.count, sides, device=device)
+        D = torch.empty(args.steps, args.count, device=device)
+        signals = 0
+        with torch.no_grad():
+            for t in range(args.steps):
+                O[t], M[t] = tensor(obs, device), tensor(mask, device)
+                heads = policy.heads(O[t], M[t])
+                C[t] = policy.sample(heads)
+                P[t] = policy.log_prob(heads, C[t])
+                V[t] = policy.critic(O[t]).squeeze(-1)
+                obs, mask, reward, done, info = env.step(C[t].cpu().numpy())
+                R[t], D[t] = tensor(reward, device), tensor(done, device).float()
+                signals = signals + info["signals"].sum((0, 1))
+            V[-1] = policy.critic(tensor(obs, device)).squeeze(-1)
+            A = torch.empty_like(P)
+            last = 0
+            for t in reversed(range(args.steps)):
+                live = (1 - D[t])[:, None, None]
+                delta = R[t][..., None] + gamma * V[t + 1] * live - V[t]
+                last = A[t] = delta + gamma * lam * live * last
+            G = A + V[:-1]
+        flat = [x.flatten(0, 3) for x in (O, M, C, P, A, G)]
+        kls, errors = [], []
+        for _ in range(args.epochs):
+            for pick in torch.randperm(len(flat[0]), device=device).split(args.batch):
+                o, m, c, p, a, g = (x[pick] for x in flat)
+                value = F.mse_loss(policy.critic(o).squeeze(-1), g)
+                loss = value
+                if not warm:
+                    heads = policy.heads(o, m)
+                    new = policy.log_prob(heads, c)
+                    a = (a - a.mean()) / (a.std() + 1e-6)
+                    ratio = (new - p).exp()
+                    gain = torch.min(ratio * a, ratio.clamp(0.8, 1.2) * a).mean()
+                    spread = sum(-(F.softmax(x, -1) * F.log_softmax(x, -1)).sum(-1).mean()
+                                 for x in heads[1:])
+                    with torch.no_grad():
+                        old = first.heads(o, m)
+                    loss = (value - gain - args.entropy * spread
+                            + args.anchor * policy.distance(heads, old))
+                    kls.append(((ratio - 1) - (new - p)).mean().item())
+                opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
+                opt.step()
+                errors.append(value.item())
+            if kls and np.mean(kls[-8:]) > 0.03:
+                break
+        recent.append(signals)
+        if it % 10 == 9 or it == args.iterations - 1:
+            save(args, policy)
+            minutes = args.steps * args.count * sides / 600 * len(recent)
+            signals, recent = sum(recent), []
+            print(f"{it + 1:4} {time.time() - began:5.0f} s  per minute: " + " ".join(
+                f"{k} {v / minutes:.3f}" for k, v in zip(SIGNALS, signals))
+                + f"  kl {np.mean(kls) if kls else 0:.4f} value error {np.mean(errors):.4f}",
+                flush=True)
+
+
+def evaluate(args, policy, device):
+    """Whole short matches from the kickoff, against the built-in tactics."""
+    result = {}
+    for name in ("built-in", "policy"):
+        env = make(args, start="kickoff", seed=args.seed + 900_000)
+        obs, mask = env.reset()
+        score, signals = None, 0
+        while score is None:
+            if name == "policy":
+                with torch.no_grad():
+                    heads = policy.heads(tensor(obs, device), tensor(mask, device))
+                    out = policy.sample(heads, calm=True).cpu().numpy()
+            else:
+                out = np.tile(BUILT_IN, (args.count, 1, TEAM, 1))
+            obs, mask, _, done, info = env.step(out)
+            ended = getattr(env, "ended", np.zeros(args.count, bool))
+            signals = signals + info["signals"][~ended, 0].sum(0)
+            env.final = np.where((done & ~ended)[:, None], info["score"],
+                                 getattr(env, "final", np.zeros((args.count, 2))))
+            env.ended = ended | done
+            if env.ended.all():
+                score = env.final
+        diff = score[:, 0] - score[:, 1]
+        per = 5400 / args.seconds
+        error = diff.std() / math.sqrt(args.count) * per
+        result[name] = diff.mean() * per
+        print(f"{name:9} v {args.red}: per 90 min goals {score[:, 0].mean() * per:.2f}"
+              f" conceded {score[:, 1].mean() * per:.2f}"
+              f" difference {diff.mean() * per:+.2f} +- {error:.2f}"
+              f"  shots {signals[4] / args.count * per:.1f}"
+              f" passes completed {signals[3] / args.count * per:.0f}", flush=True)
+    return result
+
+
+def replay(args, policy, device):
+    def act(obs, mask):
+        with torch.no_grad():
+            o = tensor(np.frombuffer(obs, np.float32).reshape(-1, OBS), device)
+            m = tensor(np.frombuffer(mask, np.float32).reshape(-1, MASK), device)
+            return policy.sample(policy.heads(o, m), calm=True).cpu().numpy().tobytes()
+    text = football_sim.record(act, seconds=min(args.seconds, 300), start="kickoff",
+                               blue="balanced", red=args.red, seed=args.seed)
+    with open(args.out, "w") as f:
+        f.write(text)
+    print("wrote", args.out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("job", choices=["imitate", "improve", "evaluate", "replay"])
+    ap.add_argument("--policy")
+    ap.add_argument("--out")
+    ap.add_argument("--count", type=int, default=256, help="matches side by side")
+    ap.add_argument("--iterations", type=int, default=150)
+    ap.add_argument("--steps", type=int, default=64)
+    ap.add_argument("--updates", type=int, default=60)
+    ap.add_argument("--memory", type=int, default=30, help="iterations kept for imitation")
+    ap.add_argument("--batch", type=int, default=16384)
+    ap.add_argument("--epochs", type=int, default=3)
+    ap.add_argument("--warm", type=int, default=10)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--entropy", type=float, default=0.002)
+    ap.add_argument("--anchor", type=float, default=0.01,
+                    help="cost of moving away from the first policy")
+    ap.add_argument("--seconds", type=int, default=60)
+    ap.add_argument("--start", default="open", choices=["kickoff", "open", "attack"])
+    ap.add_argument("--red", default="balanced")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    args = ap.parse_args()
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    policy = Policy().to(args.device)
+    if args.policy:
+        policy.load_state_dict(torch.load(args.policy, map_location=args.device,
+                                          weights_only=True))
+    globals()[args.job](args, policy, args.device)
+    if args.job in ("imitate", "improve") and args.out:
+        print("saved", args.out)
+
+
+if __name__ == "__main__":
+    main()

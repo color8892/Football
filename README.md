@@ -2,6 +2,10 @@
 
 Rust + Rapier 3D 在 120 Hz 下模拟传中和争顶，Godot 4.8 播放轨迹，Python 通过 PyO3 批量评估。A1–A6 每段 3 秒，A7–A10 每段 5 秒，A11 每段 8 秒。默认 CLI 保留单人传中，加 `--duel` 启用双人运动与受力。详见 [A2 无头验收](docs/A2-无头验收.md) 和 [A1 单人验收](docs/A1-无头验收.md)。
 
+## A24 AI 訓練環境
+
+一個模型操作全隊 11 名球員，可模仿規則 AI，再用強化學習改進。執行 `make train`。詳見 [A24 AI 訓練環境](docs/A24-AI訓練環境.md)。
+
 ## A23 跑步步態
 
 步幅隨速度變大，著地的腳不再滑動。詳見 [A23 跑步步態](docs/A23-跑步步態.md)。
@@ -204,7 +208,7 @@ print(football_sim.drills([{"jump_ms": 650}, {"press": 20}, {"run": 3, "offset":
 PY
 ```
 
-动作字典使用 CLI 的数字参数名，连字符改为下划线。逐项返回 `((header_tick, goal_tick, closest_m), outgoing, first_bounce_position)`。保留 A0 的 `crosses([(jump_ms, lift, spin)])` 接口。当前是单次动作评估，未接入连续控制、Colab 训练或 ONNX 推理。上述命令都不会启动云端实例。
+动作字典使用 CLI 的数字参数名，连字符改为下划线。逐项返回 `((header_tick, goal_tick, closest_m), outgoing, first_bounce_position)`。保留 A0 的 `crosses([(jump_ms, lift, spin)])` 接口。这些接口是单次动作评估。连续控制和训练见 A24，尚未接入 Colab 或 ONNX 推理。上述命令都不会启动云端实例。
 
 
 `duels` 每项返回 `(first_header, (header_tick, goal_tick, closest_m), peaks, takeoff_balances, contact_ticks, aerial_ticks)`。峰值和起跳平衡数组都按攻、防排列。Python 的双人参数与 CLI 一致，字典键使用下划线。单人模式的 `--offset` 是起跳时的目标偏移，双人模式为进攻方的起点和目标点偏移，真实起跳位置还会受到惯性与对手挤压影响。

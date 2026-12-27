@@ -20,7 +20,7 @@ impl Match {
             && self.jump[i].is_none()
             // A shot or clearance from an opponent simply hits the body.
             && fast < if mate { 24. } else { 13. }
-            && (self.pending == Some(i) || self.roles[i] == "race")
+            && (self.pending == Some(i) || matches!(self.roles[i], "race" | "free"))
             // The ball has to arrive in front of the player.
             && flat(p - r.pos).dot(r.face) > 0.
     }

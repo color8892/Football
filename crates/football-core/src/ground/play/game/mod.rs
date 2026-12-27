@@ -4,10 +4,12 @@ mod body;
 mod combos;
 mod counter;
 mod defence;
+pub mod env;
 mod fitness;
 mod gait;
 mod goalkeeper;
 mod noise;
+mod pilot;
 mod rules;
 mod setpiece;
 mod skills;
@@ -19,6 +21,7 @@ use combos::Wall;
 use defence::Defence;
 use fitness::Fitness;
 use noise::Noise;
+pub use pilot::{Act, Command};
 use skills::Feint;
 pub use skills::Skill;
 use stage::Halt;
@@ -252,6 +255,10 @@ struct Match {
     held: bool,
     strike: Option<(usize, Plan, u32)>,
     noise: Noise,
+    // Orders from outside. Nobody has any in a normal match.
+    pilot: Vec<Option<Command>>,
+    // What the built-in tactics want, whether or not anybody listens.
+    advice: Vec<Command>,
 
     tick: u32,
     owner: Option<usize>,
@@ -338,6 +345,8 @@ impl Match {
             held: false,
             strike: None,
             noise: Noise::new(c.seed),
+            pilot: vec![None; 2 * n],
+            advice: vec![Command::default(); 2 * n],
         }
     }
     fn log(
@@ -844,6 +853,8 @@ impl Match {
                     };
                     (role, spot)
                 };
+                self.advice[i] = self.advise(i, role, target, p, v);
+                let (role, target) = self.obey(i, role, p, v).unwrap_or((role, target));
                 self.roles[i] = role;
                 let target = self.fooled(i).unwrap_or(target);
                 self.targets[i] = if matches!(
@@ -857,6 +868,9 @@ impl Match {
                         | "race"
                         | "trap"
                         | "press"
+                        | "free"
+                        | "guide"
+                        | "surge"
                 ) {
                     f.overrun(target)
                 } else {
@@ -907,7 +921,8 @@ impl Match {
                 "shield" => 2.2,
                 "feint" => 1.6,
                 "beat" => 5.4,
-                "drive" => 4.9,
+                "drive" | "surge" => 4.9,
+                "guide" | "free" => self.ordered_pace(i),
                 "cut" => 4.5,
                 // Take the ball in stride after a push.
                 "trap" if self.chase == Some(i) => 5.,
@@ -954,7 +969,8 @@ impl Match {
             }
             let dt = 0.29;
             if self.jump[i].is_none()
-                && (self.roles[i] == "race" || self.routine.is_some() && !i.is_multiple_of(f.n))
+                && (matches!(self.roles[i], "race" | "free")
+                    || self.routine.is_some() && !i.is_multiple_of(f.n))
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
                 && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4
             {
@@ -1325,34 +1341,23 @@ impl Match {
             self.at_byline = true;
             self.data.mechanics.bylines[team] += 1;
         }
+        if self.strike.is_some_and(|(_, _, t)| self.tick - t > 45) {
+            self.strike = None;
+        }
+        // A keeper who waits too long still has to play it.
+        if self.pilot[i].is_some() && !(self.held && age >= 300) {
+            self.serve_order(ball, i);
+            if self.owner == Some(i) && self.held {
+                self.carry_in_hands(ball, i);
+            }
+            return;
+        }
         let nearest = self.closest(i);
         if self.wall.is_some_and(|w| self.tick - w.tick > 3 * HZ) {
             self.wall = None;
         }
         let give = self.wall_pass(i, flat(p)).filter(|_| !self.held);
-        let wait = if self.held {
-            300
-        } else if give.is_some() {
-            // The return only works while the runner is getting away.
-            24
-        } else if byline {
-            // The pitch ends here: pull it back as soon as somebody is free.
-            36
-        } else if self.roles[i] == "shield" {
-            // Safe behind the body: time to find somebody.
-            150
-        } else if nearest < 1.7 {
-            66
-        } else if p.dot(f.dir(team)) > f.z - 18. {
-            95
-        } else if self.styles[team] == Style::Counter {
-            248
-        } else {
-            324
-        };
-        if self.strike.is_some_and(|(_, _, t)| self.tick - t > 45) {
-            self.strike = None;
-        }
+        let wait = self.patience(i, flat(p), give.is_some());
         // Closed down: play early, but only to a teammate who is really open.
         let early = !self.held && nearest < 2.2;
         if self.strike.is_none()
@@ -1376,7 +1381,7 @@ impl Match {
             && let Some(trick) = self.try_feint(i, flat(p))
         {
             self.feint = Some(trick);
-            self.tricks[i] = self.tick + 40 * HZ;
+            self.tricks[i] = self.tick + 180 * HZ;
             self.data.mechanics.feints[team] += 1;
             return;
         }
@@ -1423,37 +1428,77 @@ impl Match {
             }
         }
         if self.held {
-            let pose = self.pose(i);
-            let dest = (pose.points[5] + pose.points[6]) * 0.5 + f.dir(team) * 0.13;
-            ball.set_linvel((dest - p).clamp_length_max(DT * 3.) / DT, true);
+            self.carry_in_hands(ball, i);
         }
     }
+    fn carry_in_hands(&self, ball: &mut RigidBody, i: usize) {
+        let pose = self.pose(i);
+        let dir = self.field.dir(i / self.field.n);
+        let dest = (pose.points[5] + pose.points[6]) * 0.5 + dir * 0.13;
+        ball.set_linvel(
+            (dest - ball.translation()).clamp_length_max(DT * 3.) / DT,
+            true,
+        );
+    }
 }
-pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
-    if !matches!(c.size, 7 | 11) || !(4..=5400).contains(&c.seconds) {
-        return Err("match size 7 or 11; seconds 4..5400");
+/// A match that can be advanced one tick at a time.
+struct Sim {
+    c: Options,
+    m: Match,
+    world: PhysicsWorld,
+    id: RigidBodyHandle,
+    old: Vec<Rig>,
+    next: Option<Restart>,
+    tick: u32,
+}
+impl Sim {
+    fn new(c: Options) -> Result<Self, &'static str> {
+        if !matches!(c.size, 7 | 11) || !(4..=5400).contains(&c.seconds) {
+            return Err("match size 7 or 11; seconds 4..5400");
+        }
+        if c.shapes
+            .iter()
+            .any(|shape| !matches!((c.size, *shape), (_, 0) | (7, 231 | 321) | (11, 433 | 442)))
+        {
+            return Err("7 players: 231 or 321; 11 players: 433 or 442");
+        }
+        let m = Match::new(c);
+        let (world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let old = (0..2 * c.size).map(|i| m.pose(i)).collect();
+        let next = Some(Restart::new("kickoff", c.red_starts as usize, V::ZERO));
+        Ok(Self {
+            c,
+            m,
+            world,
+            id,
+            old,
+            next,
+            tick: 0,
+        })
     }
-    if c.shapes
-        .iter()
-        .any(|shape| !matches!((c.size, *shape), (_, 0) | (7, 231 | 321) | (11, 433 | 442)))
-    {
-        return Err("7 players: 231 or 321; 11 players: 433 or 442");
+    fn done(&self) -> bool {
+        self.tick > self.c.seconds * HZ
     }
-    if record && c.seconds > 300 {
-        return Err("replay limit 300 seconds; omit --replay for longer matches");
+    fn ball(&self) -> &RigidBody {
+        &self.world.bodies[self.id]
     }
-    let mut m = Match::new(c);
-    let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
-    let mut frames = Vec::new();
-    let mut old: Vec<_> = (0..2 * c.size).map(|i| m.pose(i)).collect();
-    let mut next = Some(Restart::new("kickoff", c.red_starts as usize, V::ZERO));
-    for tick in 0..=c.seconds * HZ {
+    fn advance(&mut self) {
+        let Sim {
+            c,
+            m,
+            world,
+            id,
+            old,
+            next,
+            ..
+        } = self;
+        let (c, id, tick) = (*c, *id, self.tick);
         m.tick = tick;
 
         if tick == c.seconds * HZ / 2 {
             m.field.half = 1;
             m.halt = None;
-            next = Some(Restart::new(
+            *next = Some(Restart::new(
                 "halftime",
                 usize::from(!c.red_starts),
                 V::ZERO,
@@ -1463,14 +1508,14 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
         if let Some(s) = next.take() {
             m.finish_hold();
             m.restart(s, ball);
-            m.capture(&mut old);
+            m.capture(old);
         }
         if let Some(h) = m.halt {
-            m.settle(&mut world, id);
-            m.capture(&mut old);
+            m.settle(world, id);
+            m.capture(old);
             if tick >= h.until {
                 m.halt = None;
-                next = Some(h.call);
+                *next = Some(h.call);
             }
         } else if let Some(s) = m.dead {
             if tick - m.since >= m.wait(s.kind) {
@@ -1487,11 +1532,11 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
                 m.stir(m.wait(s.kind) - (tick - m.since));
             }
             if m.routine.is_some() {
-                m.capture(&mut old);
+                m.capture(old);
             }
         } else {
-            next = m.live(&mut world, id, &mut old);
-            if let Some(s) = next
+            *next = m.live(world, id, old);
+            if let Some(s) = *next
                 && s.kind == "goal"
             {
                 m.data.score[1 - s.team] += 1;
@@ -1509,37 +1554,51 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
                     world.bodies[id].translation(),
                 );
             }
-            if let Some(s) = next
+            if let Some(s) = *next
                 && Match::aftermath(s.kind) > 0
             {
                 m.stop(s, &mut world.bodies[id]);
-                next = None;
+                *next = None;
             }
         }
-        if record && tick % 4 == 0 {
-            frames.push(Sample {
-                tick,
-                ball: world.bodies[id].translation().to_array(),
-                owner: m.owner,
-                energy: m.data.fitness.iter().map(|a| a.energy).collect(),
-                strides: m.players.iter().map(Runner::strides).collect(),
-                players: (0..2 * c.size).map(|i| m.pose(i).snapshot()).collect(),
-            });
+        self.tick += 1;
+    }
+    fn sample(&self) -> Sample {
+        let m = &self.m;
+        Sample {
+            tick: m.tick,
+            ball: self.ball().translation().to_array(),
+            owner: m.owner,
+            energy: m.data.fitness.iter().map(|a| a.energy).collect(),
+            strides: m.players.iter().map(Runner::strides).collect(),
+            players: (0..2 * self.c.size).map(|i| m.pose(i).snapshot()).collect(),
         }
     }
-    m.log(
-        "fulltime",
-        m.last / c.size,
-        None,
-        None,
-        world.bodies[id].translation(),
-    );
-    Ok(Game {
-        options: c,
-        pitch: m.field,
-        outcome: m.data,
-        frames,
-    })
+    fn finish(mut self, frames: Vec<Sample>) -> Game {
+        let p = self.ball().translation();
+        let team = self.m.last / self.c.size;
+        self.m.log("fulltime", team, None, None, p);
+        Game {
+            options: self.c,
+            pitch: self.m.field,
+            outcome: self.m.data,
+            frames,
+        }
+    }
+}
+pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
+    if record && c.seconds > 300 {
+        return Err("replay limit 300 seconds; omit --replay for longer matches");
+    }
+    let mut sim = Sim::new(c)?;
+    let mut frames = Vec::new();
+    while !sim.done() {
+        sim.advance();
+        if record && sim.m.tick.is_multiple_of(4) {
+            frames.push(sim.sample());
+        }
+    }
+    Ok(sim.finish(frames))
 }
 
 #[cfg(test)]

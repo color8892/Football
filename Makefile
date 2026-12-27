@@ -21,6 +21,7 @@ python-check: build
 	cargo build --locked --release -p football-python
 	ln -sf libfootball_sim.so target/release/football_sim.so
 	PYTHONPATH=target/release python3 training/check.py
+	PYTHONPATH=target/release python3 training/check_env.py
 
 accept-a1: check python-check
 	python3 tools/accept_a1.py
@@ -168,3 +169,13 @@ accept-a15.5: accept-match
 .PHONY: balance
 balance: build
 	python3 tools/balance.py
+
+# One policy for all eleven players: copy the built-in tactics, then improve by
+# playing. Needs PyTorch; a GPU makes it practical.
+.PHONY: train
+train: build
+	cargo build --locked --release -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+	PYTHONPATH=target/release python3 training/train.py imitate --iterations 220 --updates 120 --out target/policy.pt
+	PYTHONPATH=target/release python3 training/train.py improve --policy target/policy.pt --count 384 --iterations 140 --out target/better.pt
+	PYTHONPATH=target/release python3 training/train.py evaluate --policy target/better.pt --seconds 300
