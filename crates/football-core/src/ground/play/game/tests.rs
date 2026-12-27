@@ -1421,7 +1421,8 @@ fn stoppages_keep_their_length_and_the_goal_counts_at_once() {
                 }
                 "kickoff" if a.tick > 0 => assert_eq!(gap, 540),
                 "free_kick" => {
-                    assert_eq!(gap, 140);
+                    // Longer when a wall or a delivery is set up.
+                    assert!(gap == 140 || gap == 420, "{gap}");
                     seen[1] += 1;
                 }
                 _ => {}
@@ -1567,4 +1568,346 @@ fn keeper_faces_the_field_and_stands_upright_away_from_the_ball() {
     assert!(m.players[0].face.dot(m.field.dir(0)) > 0.999);
     let rig = m.pose(0);
     assert!(rig.points[0].y > 1.55, "{}", rig.points[0].y);
+}
+
+/// Play one set piece from the whistle to whatever ends it.
+fn set_piece(call: Restart, tick: u32, seed: u32) -> (Match, Option<Restart>, Vec<V>) {
+    let mut m = Match::new(Options {
+        size: 11,
+        blue: Style::Balanced,
+        red: Style::Balanced,
+        seed,
+        ..Options::default()
+    });
+    let (mut w, id) = setup_pitch(Cross::default(), Some(m.field.z));
+    m.tick = tick;
+    for i in 0..22 {
+        m.players[i].pos = m.field.anchor(i);
+    }
+    m.restart(call, &mut w.bodies[id]);
+    let mut old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+    let wait = m.wait(call.kind);
+    let start = m.tick;
+    while m.tick - start < wait {
+        m.stir(wait - (m.tick - start));
+        m.tick += 1;
+        for (i, r) in m.players.iter().enumerate() {
+            let far = r.pos.distance(call.spot);
+            if i / 11 != call.team && i % 11 != 0 {
+                assert!(far > 9.1, "{} {i} {far}", call.kind);
+            }
+        }
+    }
+    m.capture(&mut old);
+    let plan = m.routine.as_ref().unwrap().plan;
+    m.control = Some(call.team);
+    m.kick(&mut w.bodies[id], m.last, plan);
+    let mut path = Vec::new();
+    for _ in 0..3 * HZ {
+        m.tick += 1;
+        let next = m.live(&mut w, id, &mut old);
+        path.push(w.bodies[id].translation());
+        if next.is_some() || m.held {
+            return (m, next, path);
+        }
+    }
+    (m, None, path)
+}
+
+#[test]
+fn penalties_and_direct_free_kicks_score_at_a_sensible_rate() {
+    let f = open_play().field;
+    let d = f.dir(0);
+    let mut goals = [0; 2];
+    let mut direct = 0;
+    for t in 0..240u32 {
+        let goal = |next: Option<Restart>| {
+            u32::from(next.is_some_and(|n| n.kind == "goal" && n.team == 1))
+        };
+        let call = Restart::new("penalty", 0, d * (f.z - 11.));
+        let (m, next, _) = set_piece(call, 1000 + t * 37, t + 1);
+        assert!(m.data.shots[0] >= 1);
+        goals[0] += goal(next);
+        let x = (t % 9) as f32 * 4. - 16.;
+        let call = Restart::new("free_kick", 0, d * (f.z - 18. - (t % 7) as f32) + V::X * x);
+        let (m, next, _) = set_piece(call, 1000 + t * 37, t + 1);
+        if m.data.mechanics.direct_free_kicks[0] == 1 {
+            direct += 1;
+            goals[1] += goal(next);
+        }
+    }
+    let rate = [goals[0] as f32 / 240., goals[1] as f32 / direct as f32];
+    assert!(direct > 180, "{direct}");
+    assert!((0.62..0.85).contains(&rate[0]), "{rate:?}");
+    assert!((0.05..0.21).contains(&rate[1]), "{rate:?}");
+}
+
+#[test]
+fn corners_fill_the_box_and_are_met_in_the_air() {
+    let f = open_play().field;
+    let mut kinds = std::collections::BTreeSet::new();
+    let (mut high, mut met, mut ours) = (0, 0, 0);
+    for t in 0..80u32 {
+        let team = (t % 2) as usize;
+        let d = f.dir(team);
+        let s = sign((t / 2 % 2) as usize);
+        let call = Restart::new("corner", team, d * f.z + V::X * f.x * s);
+        let mut m = open_play();
+        m.tick = 1000 + t * 37;
+        let r = m.arrange(call).unwrap();
+        kinds.insert(r.kind);
+        let deep = |p: V| f.z - p.dot(d) < 10. && p.x.abs() < 9.;
+        let runs = |e: usize| {
+            r.jobs
+                .iter()
+                .filter(|j| {
+                    j.player / 11 == e && matches!(j.role, "near" | "far" | "spot" | "mark")
+                })
+                .count()
+        };
+        assert!(runs(team) >= 5 && runs(1 - team) >= 5);
+        // Nobody is given two jobs, and somebody stays behind on both sides.
+        let mut ids: Vec<_> = r.jobs.iter().map(|j| j.player).collect();
+        ids.push(r.taker);
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), r.jobs.len() + 1);
+        assert!(
+            r.jobs
+                .iter()
+                .any(|j| j.player / 11 == team && j.goal.dot(d) < 0.)
+        );
+        let (m, _, path) = set_piece(call, 1000 + t * 37, t + 1);
+        if r.kind == "short" {
+            assert_eq!(m.data.mechanics.short_corners[team], 1);
+            continue;
+        }
+        assert_eq!(m.data.mechanics.deliveries[team], 1);
+        if r.kind == "edge" {
+            continue;
+        }
+        high += 1;
+        assert!(path.iter().any(|p| deep(*p)));
+        if let Some(c) = m.data.contacts.first()
+            && c.ball[1] > 0.9
+        {
+            met += 1;
+            ours += u32::from(c.player / 11 == team);
+        }
+    }
+    assert_eq!(kinds.len(), 5, "{kinds:?}");
+    assert!(met * 10 >= high * 8, "{met} of {high}");
+    // Both sides win their share.
+    assert!(ours * 5 > met && ours * 5 < met * 4, "{ours} of {met}");
+}
+
+#[test]
+fn a_wall_stands_ten_yards_off_and_the_shot_clears_it() {
+    let f = open_play().field;
+    let d = f.dir(0);
+    let mut cases = vec![(16.6, 0., 5), (19., 5., 5), (24., -6., 4), (27., 3., 3)];
+    for k in 0..24 {
+        let (range, x) = (16.6 + (k / 6) as f32, (k % 6) as f32 * 3. - 7.5);
+        let gap = V::new(x, 0., range).length();
+        cases.push((range, x, if gap < 21. { 5 } else { 4 }));
+    }
+    for (range, x, count) in cases {
+        let spot = d * (f.z - range) + V::X * x;
+        let call = Restart::new("free_kick", 0, spot);
+        let mut m = open_play();
+        // Some kicks from far out are crossed instead.
+        let r = (0..40)
+            .find_map(|t| {
+                m.tick = 1000 + t;
+                m.arrange(call).filter(|r| r.kind == "direct")
+            })
+            .unwrap();
+        let (mut w, id) = setup_pitch(Cross::default(), Some(f.z));
+        m.restart(call, &mut w.bodies[id]);
+        let wall: Vec<_> = (0..22).filter(|&i| r.job(i, "wall")).collect();
+        assert_eq!(wall.len(), count);
+        for &i in &wall {
+            let p = m.players[i].pos;
+            assert!((9.15..10.2).contains(&p.distance(flat(call.spot))));
+            assert!(wall.iter().any(|&j| {
+                let gap = m.players[j].pos.distance(p);
+                j != i && gap < 0.62
+            }));
+        }
+        // The flight in the real world: over or past every head, into goal.
+        let (v, spin) = r.serve.unwrap();
+        // The spin makes it dip.
+        let push = flight::acceleration(v, spin) - flight::acceleration(v, V::ZERO);
+        assert!(push.y < -2., "{push}");
+        let b = &mut w.bodies[id];
+        b.set_linvel(v, true);
+        b.set_angvel(spin, true);
+        let mut last = call.spot;
+        for _ in 0..2 * HZ {
+            flight::prepare(&mut w.bodies[id]);
+            w.step();
+            let p = w.bodies[id].translation();
+            for &i in &wall {
+                // Standing, and at the top of a jump.
+                for head in [1.6, 2.07] {
+                    let gap = p.distance(m.players[i].pos + UP * head);
+                    assert!(gap > R + 0.115, "{range} {x} {gap}");
+                }
+            }
+            last = p;
+            if p.dot(d) > f.z {
+                break;
+            }
+        }
+        assert!(last.x.abs() < 3.5 && (0.3..2.3).contains(&last.y), "{last}");
+    }
+}
+
+#[test]
+fn a_late_hit_is_whistled_unless_the_side_keeps_the_ball() {
+    // What happens to the ball, and what the referee makes of it.
+    for (then, whistled) in [("ours", false), ("theirs", true), ("nobody", true)] {
+        let mut m = open_play();
+        let d = m.field.dir(0);
+        m.owner = None;
+        m.last = 9;
+        m.tick = 1000;
+        m.since = 980;
+        for (i, r) in m.players.iter_mut().enumerate() {
+            r.pos = -d * 30. + V::X * (i as f32 * 2. - 20.);
+        }
+        m.players[9] = Runner::new(V::ZERO, d, 0);
+        m.players[14] = Runner::new(-d * 0.53, d, 0);
+        m.players[14].vel = d * 5.;
+        let p = d * 9. + UP * R;
+        assert!(m.movement(p, V::ZERO).is_none());
+        assert_eq!(m.late.unwrap().victim, 9);
+        m.tick += 1;
+        match then {
+            "ours" => m.owner = Some(7),
+            "theirs" => m.owner = Some(15),
+            _ => {}
+        }
+        let call = (0..70).find_map(|_| {
+            m.tick += 1;
+            m.whistle()
+        });
+        assert_eq!(call.is_some(), whistled, "{then}");
+        assert_eq!(m.data.mechanics.advantages, [u32::from(!whistled), 0]);
+        if let Some(c) = call {
+            assert_eq!((c.kind, c.team, m.victim), ("free_kick", 0, Some(9)));
+        }
+    }
+    // A goal stands; anything else that stops play goes back to the foul.
+    for (kind, team, back) in [
+        ("goal", 1, false),
+        ("goal", 0, true),
+        ("goal_kick", 1, true),
+    ] {
+        let mut m = open_play();
+        m.late = Some(Late {
+            call: Restart::new("free_kick", 0, V::ZERO),
+            victim: 9,
+            tick: 0,
+        });
+        let next = m.recall(Some(Restart::new(kind, team, V::ZERO))).unwrap();
+        assert_eq!(next.kind == "free_kick", back);
+    }
+}
+
+#[test]
+fn the_forehead_turns_a_ball_only_so_far() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    let goal = d * m.field.z;
+    m.players[11].pos = goal;
+    let p = goal - d * 7. + V::X * 2. + UP * 2.;
+    let v = -V::X * 14. - UP * 3.;
+    let hard = (V::X - d * 0.8).normalize();
+    let n = m.head_towards(9, p, v, hard);
+    assert!(
+        (0.6..0.8).contains(&n.angle_between(hard)),
+        "{}",
+        n.angle_between(hard)
+    );
+    assert!(n.dot(d) > hard.dot(d) + 0.5);
+    // A defender heads the same ball away from goal.
+    let n = m.head_towards(13, p, v, hard);
+    assert!(n.dot(d) < -0.1 && n.y > 0.);
+    // In midfield the ball goes where it hits the head.
+    assert_eq!(m.head_towards(9, UP * 2., v, hard), hard);
+}
+
+#[test]
+fn a_routine_ends_with_the_next_touch_and_seven_a_side_has_none() {
+    let (m, _, _) = setup_game();
+    let d = m.field.dir(0);
+    let spot = d * m.field.z + V::X * m.field.x;
+    assert!(m.arrange(Restart::new("corner", 0, spot)).is_none());
+    let mut m = open_play();
+    let f = m.field;
+    let (mut w, id) = setup_pitch(Cross::default(), Some(f.z));
+    // The first corner aimed at the near post.
+    let call = Restart::new("corner", 0, d * f.z + V::X * f.x);
+    while m.arrange(call).unwrap().kind != "near" {
+        m.tick += 1;
+    }
+    m.restart(call, &mut w.bodies[id]);
+    let r = m.routine.clone().unwrap();
+    let from: Vec<_> = m.players.iter().map(|p| p.pos).collect();
+    let moved = |m: &Match, role: &str| {
+        let mut far: Vec<_> = (0..11)
+            .filter(|&i| r.job(i, role))
+            .map(|i| m.players[i].pos.distance(from[i]))
+            .collect();
+        far.sort_by(f32::total_cmp);
+        far[0]
+    };
+    // Jostling at first, then a run timed to the kick.
+    for left in (1..=400).rev() {
+        m.stir(left);
+        m.tick += 1;
+        if left == 95 {
+            assert!(moved(&m, "near") < 1.6);
+        }
+    }
+    assert!(moved(&m, "near") > 1.5, "{}", moved(&m, "near"));
+    m.kick(&mut w.bodies[id], m.last, r.plan);
+    m.wind_up();
+    assert!(m.routine.is_some() && m.offside == 0);
+    m.last = 13;
+    m.wind_up();
+    assert!(m.routine.is_none());
+    // A quick free kick in the own half needs no routine.
+    assert!(m.arrange(Restart::new("free_kick", 0, -d * 20.)).is_none());
+}
+
+#[test]
+fn a_whipped_free_kick_is_harder_to_place_than_a_pass() {
+    let f = open_play().field;
+    let d = f.dir(0);
+    let call = Restart::new("free_kick", 0, d * (f.z - 20.) + V::X * 2.);
+    let (mut turn, mut rise) = (Vec::new(), Vec::new());
+    for seed in 0..80 {
+        let mut m = Match::new(Options {
+            size: 11,
+            seed,
+            ..Options::default()
+        });
+        m.tick = 1000;
+        let (mut w, id) = setup_pitch(Cross::default(), Some(f.z));
+        m.restart(call, &mut w.bodies[id]);
+        let r = m.routine.clone().unwrap();
+        assert_eq!(r.kind, "direct");
+        m.kick(&mut w.bodies[id], m.last, r.plan);
+        let v = w.bodies[id].linvel();
+        let wish = r.serve.unwrap().0;
+        turn.push(flat(v).angle_between(flat(wish)));
+        rise.push(v.y - wish.y);
+    }
+    // Without noise the kick is exact.
+    assert!(turn[0] < 0.01 && rise[0].abs() < 0.05);
+    let spread = |x: &[f32]| (x.iter().map(|a| a * a).sum::<f32>() / x.len() as f32).sqrt();
+    assert!((0.04..0.07).contains(&spread(&turn)), "{}", spread(&turn));
+    assert!((0.7..1.6).contains(&spread(&rise)), "{}", spread(&rise));
 }

@@ -218,8 +218,11 @@ impl Match {
                 return Some(Restart::new("offside", 1 - team, p));
             }
             let r = self.players[i];
-            let n = (p - center).normalize_or(f.dir(team));
             let v = ball.linvel();
+            let mut n = (p - center).normalize_or(f.dir(team));
+            if j == 0 && p.y > 1.45 {
+                n = self.head_towards(i, p, v, n);
+            }
             let arm = -R * n;
             let rel = v + ball.angvel().cross(arm) - speed;
             if let Some((id, plan, t)) = self.strike
@@ -271,6 +274,19 @@ impl Match {
                 header::contact_impulse(rel, n, if j >= 5 { 0.32 } else { 0.24 }, 8.)
             };
             let mut out = v + impulse / MASS;
+            if let Some(r) = &self.routine
+                && r.kicked.is_some()
+                && r.height > 1.
+                && team == r.team
+                && i != r.taker
+            {
+                self.data.mechanics.deliveries_won[team] += 1;
+            }
+            if j == 0 && self.jump[i].is_some() {
+                let t = (f.z - p.dot(f.dir(team))) / out.dot(f.dir(team)).max(0.1);
+                let x = p.x + out.x * t;
+                self.data.mechanics.headed_shots[team] += u32::from(t < 1.6 && x.abs() < 5.);
+            }
             let old_owner = self.owner;
             let controlling = old_owner == Some(i) || self.trial.is_some_and(|(id, _)| id == i);
             let deliberate = matches!(self.roles[i], "race" | "press" | "keeper")

@@ -29,6 +29,14 @@ impl Noise {
     fn bell(&mut self) -> f32 {
         2. * (0..3).map(|_| self.uniform() - 0.5).sum::<f32>()
     }
+    /// Extra error in the height of a rehearsed shot at goal, m/s.
+    pub fn lift(&mut self) -> f32 {
+        if self.seed == 0 {
+            0.
+        } else {
+            self.bell() * 1.05
+        }
+    }
     /// Direction and speed after a small, unbiased execution error.
     pub fn kick(&mut self, dir: V, speed: f32) -> (V, f32) {
         if self.seed == 0 {

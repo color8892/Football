@@ -18,7 +18,7 @@ impl Style {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Plan {
     pub kind: &'static str,
     pub target: V,

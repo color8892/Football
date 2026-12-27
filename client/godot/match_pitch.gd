@@ -92,7 +92,7 @@ func _ready():
 	banner=label_at(465,19,19,"",MINT)
 	status=label_at(885,19,18,"",AMBER)
 	readout=label_at(35,676,15,"")
-	label_at(595,676,15,"C  Full pitch   N / B  Moves   Space  Pause   ← / →  Frame   R  Replay   S  Speed")
+	label_at(595,676,15,"C  Full pitch   N / B  Moves   P  Set piece   Space  Pause   ← / →  Frame   R  Replay   S  Speed")
 	progress=panel(0,654,1,3,MINT)
 	update_pose()
 	if args.has("--check"):
@@ -199,6 +199,7 @@ func _unhandled_key_input(e):
 		KEY_C: total=not total
 		KEY_N: next_move(1)
 		KEY_B: next_move(-1)
+		KEY_P: next_set_piece()
 		KEY_SPACE,KEY_LEFT,KEY_RIGHT,KEY_ESCAPE,KEY_R,KEY_S: super._unhandled_key_input(e)
 
 # Average ball position around the cursor, half a second each way. It depends
@@ -218,6 +219,42 @@ func follow() -> Vector3:
 	return sum/weight
 
 # Touchline camera, low and close like a broadcast. C shows the whole pitch.
+# Corners, prepared free kicks and penalties: call and kick, in frames.
+func set_pieces()->Array:
+	var out:=[]
+	var list:Array=data.outcome.events
+	for k in list.size()-1:
+		var e:Dictionary=list[k]
+		if e.kind in ["corner","free_kick","penalty"] and list[k+1].tick-e.tick>=400:
+			out.append([ceili(e.tick/4.),list[k+1].tick/4.,e])
+	return out
+
+# Two seconds before the next one is taken. After the last, start over.
+func next_set_piece():
+	var all:=set_pieces()
+	if all.is_empty():
+		return
+	showing={}
+	paused=false
+	var next:Array=all[0]
+	for s in all:
+		if s[1]-60.>cursor+1.:
+			next=s
+			break
+	cursor=maxf(next[0],next[1]-60.)
+	update_pose()
+
+# Before a set piece show the ball and the box together, then follow the ball.
+func staging()->Array:
+	for s in set_pieces():
+		var kick:float=s[1]
+		if cursor>=s[0] and cursor<kick+64.:
+			var e:Dictionary=s[2]
+			var spot:=Vector3(e.ball[0],0.,e.ball[2])
+			var box:=Vector3(0.,0.,signf(spot.z)*(data.pitch.z-10.))
+			return [1.-smoothstep(kick+28.,kick+64.,cursor),spot.lerp(box,0.85 if e.kind=="corner" else 0.6)]
+	return [0.,Vector3.ZERO]
+
 func place_camera():
 	if total:
 		camera.projection=Camera3D.PROJECTION_ORTHOGONAL
@@ -242,7 +279,9 @@ func place_camera():
 	target.x=clampf(target.x,-data.pitch.x+4,data.pitch.x-4)
 	target.y=1.
 	target.z=clampf(target.z,-data.pitch.z+8,data.pitch.z-8)
-	camera.position=target+Vector3(25,12,0)
+	var stage:=staging()
+	target=target.lerp(stage[1]+Vector3.UP,stage[0])
+	camera.position=target+Vector3(25,12,0)*lerpf(1.,1.42,stage[0])
 	camera.look_at(target)
 
 func update_pose():

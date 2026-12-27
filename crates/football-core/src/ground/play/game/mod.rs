@@ -8,6 +8,7 @@ mod fitness;
 mod goalkeeper;
 mod noise;
 mod rules;
+mod setpiece;
 mod skills;
 mod sprint;
 mod stage;
@@ -20,9 +21,11 @@ use noise::Noise;
 use skills::Feint;
 pub use skills::Skill;
 use stage::Halt;
+use stage::Late;
 use touch::{Contact, Keeper};
 mod tactics;
 use rules::Restart;
+use setpiece::Routine;
 use tactics::Plan;
 pub use tactics::Style;
 
@@ -165,6 +168,20 @@ pub struct Mechanics {
     pub feints_won: [u32; 2],
     /// Dropping balls near goal hit first time.
     pub volleys: [u32; 2],
+    /// Headers aimed at goal from inside the box.
+    pub headed_shots: [u32; 2],
+    /// Corners and free kicks swung into the box.
+    pub deliveries: [u32; 2],
+    /// Of those, first played by the attacking side.
+    pub deliveries_won: [u32; 2],
+    pub short_corners: [u32; 2],
+    /// Free kicks shot straight at goal.
+    pub direct_free_kicks: [u32; 2],
+    /// Goals within ten seconds of a corner, free kick or penalty.
+    pub set_piece_goals: [u32; 2],
+    pub penalties_scored: [u32; 2],
+    /// Fouls not whistled because the fouled side kept the ball.
+    pub advantages: [u32; 2],
     /// Early forward balls right after a counter team wins possession.
     pub launches: [u32; 2],
     /// Shots within ten seconds of winning the ball in the own half.
@@ -211,6 +228,13 @@ struct Match {
     guard: V,
     feint: Option<Feint>,
     halt: Option<Halt>,
+    routine: Option<Routine>,
+    // Team and tick of the last set piece near goal, while it is still on.
+    served: Option<(usize, u32)>,
+    late: Option<Late>,
+    // Ball as seen this tick, and its spin.
+    sight: (V, V),
+    spin: V,
     victim: Option<usize>,
     volley: Option<(usize, u32)>,
     // Earliest tick of each player's next feint.
@@ -280,6 +304,11 @@ impl Match {
             guard: V::ZERO,
             feint: None,
             halt: None,
+            routine: None,
+            served: None,
+            late: None,
+            sight: (V::ZERO, V::ZERO),
+            spin: V::ZERO,
             victim: None,
             volley: None,
             tricks: vec![0; 2 * c.size],
@@ -330,7 +359,10 @@ impl Match {
         let spot = flat(s.spot);
         let dir = f.dir(s.team);
         let kickoff = matches!(s.kind, "kickoff" | "goal" | "halftime");
-        let taker = if s.kind == "goal_kick" {
+        self.routine = self.arrange(s);
+        let taker = if let Some(r) = &self.routine {
+            r.taker
+        } else if s.kind == "goal_kick" {
             s.team * f.n
         } else {
             f.ids(s.team)
@@ -345,7 +377,18 @@ impl Match {
         let mut occupied = Vec::<V>::with_capacity(2 * f.n);
         // Place the taker first. Projecting several defenders onto the same
         // exclusion circle can otherwise put them at exactly the same point.
-        for i in std::iter::once(taker).chain((0..2 * f.n).filter(|i| *i != taker)) {
+        // Then everybody with a fixed job in the set piece.
+        let jobs: Vec<_> = self
+            .routine
+            .iter()
+            .flat_map(|r| r.jobs.iter().map(|j| (j.player, j.start)))
+            .collect();
+        let job = |i: usize| jobs.iter().find(|j| j.0 == i).map(|j| j.1);
+        let order: Vec<_> = std::iter::once(taker)
+            .chain(jobs.iter().map(|j| j.0))
+            .chain((0..2 * f.n).filter(|&i| i != taker && job(i).is_none()))
+            .collect();
+        for i in order {
             let t = i / f.n;
             let mut pos = if kickoff || i % f.n == 0 {
                 f.anchor(i)
@@ -362,7 +405,9 @@ impl Match {
                     pos -= f.dir(t) * (pos.dot(f.dir(t)) + 0.5);
                 }
             }
-            if s.kind == "penalty" {
+            if let Some(start) = job(i) {
+                pos = start;
+            } else if s.kind == "penalty" {
                 if i == (1 - s.team) * f.n {
                     pos = dir * (f.z - 0.16);
                 } else if pos.dot(dir) > f.z - 18. {
@@ -441,6 +486,8 @@ impl Match {
         self.cushion = None;
         self.feint = None;
         self.halt = None;
+        self.late = None;
+        self.served = None;
         self.victim = None;
         self.volley = None;
         self.sprint.fill(false);
@@ -460,6 +507,12 @@ impl Match {
     }
     fn plan(&mut self, p: V, v: V) {
         let f = self.field;
+        let drop = self
+            .routine
+            .as_ref()
+            .filter(|r| r.kicked.is_some() && r.height > 0.)
+            .and_then(|r| setpiece::drop_point(p, v, self.spin, r.height));
+        let contenders = self.contenders(drop);
         for team in 0..2 {
             let dir = f.dir(team);
             let style = self.styles[team];
@@ -658,6 +711,8 @@ impl Match {
                             r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6
                         })
                     }
+                } else if let Some(duty) = self.duty(i, drop, &contenders) {
+                    duty
                 } else if keeper {
                     let goal = -dir * (f.z - 1.25);
                     let t = if v.z.abs() > 0.01 {
@@ -838,6 +893,7 @@ impl Match {
     }
     fn movement(&mut self, p: V, v: V) -> Option<Restart> {
         let f = self.field;
+        self.wind_up();
         if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
             self.plan(p, v);
             self.choose_sprints(p);
@@ -895,7 +951,7 @@ impl Match {
             }
             let dt = 0.29;
             if self.jump[i].is_none()
-                && self.roles[i] == "race"
+                && (self.roles[i] == "race" || self.routine.is_some() && !i.is_multiple_of(f.n))
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
                 && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4
             {
@@ -934,6 +990,22 @@ impl Match {
                 }
                 if i / f.n != j / f.n && self.tick > self.since + 14 {
                     for (id, carrier, other) in [(i, *a, *b), (j, *b, *a)] {
+                        // Hit while bringing the ball down, or just after
+                        // playing it.
+                        let taking = self.trial.is_some_and(|t| t.0 == id);
+                        let gone =
+                            self.owner.is_none() && self.last == id && self.tick < self.since + 48;
+                        if (taking || gone)
+                            && self.late.is_none()
+                            && rules::reckless(other, carrier)
+                            && other.pos.distance(flat(p)) > 0.56
+                        {
+                            self.late = Some(Late {
+                                call: f.foul(id / f.n, carrier.pos),
+                                victim: id,
+                                tick: self.tick,
+                            });
+                        }
                         if self.owner == Some(id)
                             && rules::reckless(other, carrier)
                             && other.pos.distance(flat(p)) > 0.56
@@ -953,7 +1025,7 @@ impl Match {
         self.reach(p, v);
         self.try_volley(p, v);
         self.swing(p, v);
-        foul
+        foul.or_else(|| self.whistle())
     }
     fn pose(&self, i: usize) -> Rig {
         let r = self.players[i];
@@ -988,6 +1060,8 @@ impl Match {
     ) -> Option<Restart> {
         let ball = &mut world.bodies[id];
         let p = ball.translation();
+        self.sight = (p, ball.linvel());
+        self.spin = ball.angvel();
         let foul = self.movement(p, ball.linvel());
         if foul.is_some() {
             return foul;
@@ -1011,13 +1085,14 @@ impl Match {
         });
         self.separate_limbs(ball.translation());
         self.capture(old);
-        next
+        self.recall(next)
     }
     fn kick(&mut self, ball: &mut RigidBody, i: usize, plan: Plan) {
         let p = ball.translation();
         let f = self.field;
         let team = i / f.n;
         let restart = self.dead.take().map(|s| s.kind);
+        let serve = self.serve(restart, team);
         self.finish_hold();
         self.held = false;
         self.trial = None;
@@ -1063,7 +1138,18 @@ impl Match {
             _ => ((distance * 0.55 + 6.).clamp(7., 18.), 0.65, 0.),
         };
         let speed = speed * (0.78 + 0.22 * self.data.fitness[i].capacity());
-        let (dir, speed) = self.noise.kick(dir, speed);
+        let (dir, speed, lift) = serve.map_or((dir, speed, lift), |(v, _)| {
+            (flat(v).normalize_or(dir), flat(v).length(), v.y)
+        });
+        let (mut dir, mut speed) = self.noise.kick(dir, speed);
+        let mut lift = lift;
+        if self.routine.as_ref().is_some_and(|r| r.kind == "direct") && serve.is_some() {
+            // Whipped over a wall into a corner: harder than a simple pass.
+            for _ in 0..3 {
+                (dir, speed) = self.noise.kick(dir, speed);
+            }
+            lift += self.noise.lift();
+        }
         if plan.kind == "throw_in" {
             ball.set_translation(flat(p) + UP * 1.94, true);
         }
@@ -1082,7 +1168,10 @@ impl Match {
         let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
             - lateral.clamp_length_max(2.2) * MASS * 0.68;
         ball.apply_impulse(impulse, true);
-        ball.set_angvel(side(dir) * spin + ball.angvel() * 0.08, true);
+        ball.set_angvel(
+            serve.map_or(side(dir) * spin + ball.angvel() * 0.08, |s| s.1),
+            true,
+        );
         self.offside = if matches!(restart, Some("throw" | "goal_kick" | "corner")) {
             0
         } else {
@@ -1381,20 +1470,21 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
                 next = Some(h.call);
             }
         } else if let Some(s) = m.dead {
-            if tick - m.since
-                >= match s.kind {
-                    "kickoff" | "halftime" => 60,
-                    "goal" => 840 - Match::aftermath("goal"),
-                    "throw" => 420,
-                    "corner" | "goal_kick" => 680,
-                    kind => 540 - Match::aftermath(kind),
-                }
-            {
-                let plan =
-                    m.field
-                        .decide(m.last, s.spot, &m.players, m.styles[s.team], Some(s.kind));
+            if tick - m.since >= m.wait(s.kind) {
+                let plan = m.routine.as_ref().map_or_else(
+                    || {
+                        m.field
+                            .decide(m.last, s.spot, &m.players, m.styles[s.team], Some(s.kind))
+                    },
+                    |r| r.plan,
+                );
                 m.control = Some(s.team);
                 m.kick(ball, m.last, plan);
+            } else {
+                m.stir(m.wait(s.kind) - (tick - m.since));
+            }
+            if m.routine.is_some() {
+                m.capture(&mut old);
             }
         } else {
             next = m.live(&mut world, id, &mut old);
@@ -1402,6 +1492,12 @@ pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
                 && s.kind == "goal"
             {
                 m.data.score[1 - s.team] += 1;
+                let quick = m
+                    .served
+                    .is_some_and(|(team, t)| team != s.team && tick - t < 10 * HZ);
+                m.data.mechanics.set_piece_goals[1 - s.team] += u32::from(quick);
+                let spot = m.routine.as_ref().is_some_and(|r| r.kind == "penalty");
+                m.data.mechanics.penalties_scored[1 - s.team] += u32::from(spot);
                 m.log(
                     "goal",
                     1 - s.team,

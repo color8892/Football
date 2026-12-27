@@ -7,7 +7,46 @@ pub(super) struct Halt {
     pub victim: Option<usize>,
     pub until: u32,
 }
+/// A foul seen, but not yet whistled.
+#[derive(Clone, Copy)]
+pub(super) struct Late {
+    pub call: Restart,
+    pub victim: usize,
+    pub tick: u32,
+}
 impl Match {
+    /// Play on while the fouled side may still profit.
+    pub(super) fn whistle(&mut self) -> Option<Restart> {
+        let late = self.late?;
+        let holder = self.owner.or(self.trial.map(|t| t.0));
+        let team = late.call.team;
+        if holder.is_some_and(|i| i / self.field.n == team && i != late.victim)
+            || self.owner == Some(late.victim)
+        {
+            self.data.mechanics.advantages[team] += 1;
+            self.late = None;
+            return None;
+        }
+        if holder.is_none_or(|i| i == late.victim) && self.tick - late.tick < 60 {
+            return None;
+        }
+        self.late = None;
+        self.victim = Some(late.victim);
+        Some(late.call)
+    }
+    /// The ball went dead before the advantage came: a goal stands, anything
+    /// else goes back to the foul.
+    pub(super) fn recall(&mut self, next: Option<Restart>) -> Option<Restart> {
+        let call = next?;
+        let Some(late) = self.late.take() else {
+            return next;
+        };
+        if call.kind == "goal" && call.team != late.call.team {
+            return next;
+        }
+        self.victim = Some(late.victim);
+        Some(late.call)
+    }
     /// How long a call lets the scene play out. The wait at the restart is
     /// shorter by the same amount, so stoppages take as long as before.
     pub(super) fn aftermath(kind: &str) -> u32 {
@@ -71,7 +110,7 @@ impl Match {
         }
     }
     /// Bodies cannot pass through each other.
-    fn bump(&mut self) {
+    pub(super) fn bump(&mut self) {
         for i in 0..self.players.len() {
             for j in i + 1..self.players.len() {
                 let (l, r) = self.players.split_at_mut(j);

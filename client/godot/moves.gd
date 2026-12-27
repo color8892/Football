@@ -179,6 +179,7 @@ func events(outcome:Dictionary):
 		touches["%d/%d"%[c.tick,c.player]]=c
 	# Falls, saves and shots first. Later groups only fill the time left.
 	fouls()
+	penalties(list,outcome.contacts)
 	goals(list)
 	saves(outcome.contacts)
 	restarts(list)
@@ -233,6 +234,26 @@ func heading(clip:String,time:float)->float:
 	var body:PackedVector3Array=shots[mini(int(time/library[clip].duration*(shots.size()-1)),shots.size()-1)]
 	var along:=body[2]-body[0]
 	return atan2(along.x,along.z)
+
+# The keeper picks a side and goes, also when the ball goes elsewhere.
+func penalties(list:Array,contacts:Array):
+	for k in list.size()-1:
+		if list[k].kind!="penalty" or list[k+1].kind!="shot":
+			continue
+		var i:=(1-int(list[k].team))*count
+		var tick:float=list[k+1].tick
+		var saved:=contacts.any(func(c): return int(c.player)==i and c.tick>=tick and c.tick<tick+100)
+		var f:=int(tick/4)
+		if saved or f+14>=frames.size():
+			continue
+		var a:=vec(frames[f].players[i].points[2])
+		var b:=vec(frames[f+12].players[i].points[2])
+		var way:=signf(b.x-a.x)
+		if absf(b.x-a.x)<0.35:
+			continue
+		var left:bool=(b-a).dot(Vector3.UP.cross(vec(frames[f].players[i].face)))>0
+		add(i,"goalkeeper diving save" if left else "goalkeeper diving save (2)",tick+58,
+			{"dive":true,"touch":b+Vector3(way*2.4,0.,0.)})
 
 func goals(list:Array):
 	for e in list:
@@ -398,7 +419,7 @@ func control(contacts:Array,high:bool):
 func waiting(list:Array):
 	for k in list.size()-1:
 		var e:Dictionary=list[k]
-		if not e.kind in ["throw","corner","goal_kick"]:
+		if not e.kind in ["throw","corner","goal_kick","free_kick"] or list[k+1].tick-e.tick<400:
 			continue
 		for team in 2:
 			if e.kind=="goal_kick" and team==int(e.team):

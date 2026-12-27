@@ -27,7 +27,8 @@ CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "wind
            "cuts", "cut_shots", "one_twos", "one_twos_completed",
            "knocks", "knocks_won", "sprints",
            "launches", "break_shots", "body_traps", "body_traps_kept", "shielding",
-           "feints", "feints_won", "volleys")
+           "feints", "feints_won", "volleys", "headed_shots", "deliveries", "deliveries_won", "short_corners",
+           "direct_free_kicks", "set_piece_goals", "penalties_scored", "advantages")
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--seeds", type=int, default=8, help="seeds per ordered pairing and kickoff")
