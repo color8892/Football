@@ -4,6 +4,12 @@ var squad:Array=[]
 var cuts:Dictionary={}
 const Stadium=preload("res://stadium.gd")
 const Hud=preload("res://hud.gd")
+const Controls=preload("res://controls.gd")
+const Library=preload("res://library.gd")
+const UI=preload("res://ui.gd")
+var controls:CanvasLayer
+var source:=""
+var marks:Array=[]
 var stadium:Node3D
 var hud:CanvasLayer
 var total:=false
@@ -22,8 +28,25 @@ var walkers:Array=[]
 
 func _ready():
 	var args:=OS.get_cmdline_user_args()
-	var path:String=args[0] if args.size() else "res://match-7.json"
-	var raw=JSON.parse_string(FileAccess.get_file_as_string(path))
+	var picked:=Library.chosen!=""
+	var path:String=Library.chosen if picked else args[0] if args.size() else "res://match-7.json"
+	source=ProjectSettings.globalize_path(path)
+	var raw
+	var cover:CanvasLayer
+	if picked:
+		# From the front page: show something while the file is read.
+		cover=curtain()
+		var got:=[null]
+		var task:=WorkerThreadPool.add_task(func(): got[0]=JSON.parse_string(FileAccess.get_file_as_string(path)))
+		while not WorkerThreadPool.is_task_completed(task):
+			await get_tree().process_frame
+		WorkerThreadPool.wait_for_task_completion(task)
+		raw=got[0]
+		if not raw is Dictionary or not raw.has("frames"):
+			go_home()
+			return
+	else:
+		raw=JSON.parse_string(FileAccess.get_file_as_string(path))
 	if not raw is Dictionary or not raw.has("pitch") or raw.frames.size()!=raw.options.seconds*30+1:
 		push_error("Invalid match replay")
 		get_tree().quit(1)
@@ -104,6 +127,17 @@ func _ready():
 	hud=Hud.new(data.pitch)
 	add_child(hud)
 	update_pose()
+	if not args.has("--check"):
+		get_viewport().msaa_3d=Viewport.MSAA_4X
+		if picked:
+			await take_picture()
+			var seen:=Library.seen(source)
+			if seen>0.03 and seen<0.97:
+				cursor=seen*last()
+		controls=Controls.new(self)
+		add_child(controls)
+		if cover!=null:
+			cover.queue_free()
 	if args.has("--check"):
 		paused=true
 		var touches:={}
@@ -179,6 +213,102 @@ func _ready():
 		print("CLIPS ",JSON.stringify(names))
 		print("MATCH OK ",squad.size()," players, ",data.frames.size()," frames")
 		get_tree().quit()
+
+func curtain()->CanvasLayer:
+	var out:=CanvasLayer.new()
+	out.layer=9
+	var back:=ColorRect.new()
+	back.color=UI.BACK
+	back.size=Vector2(1280,720)
+	back.theme=UI.theme()
+	out.add_child(back)
+	for line in [[Library.title(source),26,UI.PAPER,320],["正在載入…",16,UI.SOFT,368]]:
+		var l:=UI.words(line[0],line[1],line[2])
+		l.size=Vector2(1280,40)
+		l.position.y=line[3]
+		l.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		back.add_child(l)
+	add_child(out)
+	return out
+
+# For the front page: the first goal, or some moment of play without one.
+func take_picture():
+	var file:=Library.picture(source)
+	if FileAccess.file_exists(file) or DisplayServer.get_name()=="headless":
+		return
+	DirAccess.make_dir_recursive_absolute("user://thumbs")
+	var goals:=moments().filter(func(m): return m.big)
+	var kept:=cursor
+	cursor=clampf(goals[0].mark-8. if goals.size() else last()*0.3,0.,last())
+	update_pose()
+	var view:=SubViewport.new()
+	view.size=Vector2i(584,328)
+	view.msaa_3d=Viewport.MSAA_4X
+	view.world_3d=get_world_3d()
+	var eye:=Camera3D.new()
+	view.add_child(eye)
+	add_child(view)
+	eye.global_transform=camera.global_transform
+	eye.fov=camera.fov*0.72
+	eye.make_current()
+	view.render_target_update_mode=SubViewport.UPDATE_ALWAYS
+	for k in 3:
+		await RenderingServer.frame_post_draw
+	view.get_texture().get_image().save_jpg(file,0.88)
+	view.queue_free()
+	cursor=kept
+	update_pose()
+
+func last()->float:
+	return data.frames.size()-1.
+
+func seek(frame:float):
+	showing={}
+	cursor=clampf(frame,0.,last())
+
+func go_home():
+	if not data.is_empty():
+		Library.watched(source,cursor/last())
+	get_tree().change_scene_to_file("res://home.tscn")
+
+# What is worth jumping to: where to start, where it happens, and its name.
+func moments()->Array:
+	if marks.is_empty():
+		var kicks:={}
+		for s in set_pieces():
+			kicks[s[2]]=maxf(s[0],s[1]-60.)
+		for e in data.outcome.events:
+			var name:=""
+			var start:float=e.tick/4.-60.
+			match e.kind:
+				"goal":
+					start=e.tick/4.-150.
+					name=headline(e)
+				"corner","free_kick","penalty":
+					if not kicks.has(e):
+						continue
+					start=kicks[e]
+					name="%s %s"%[headline(e),UI.SIDE[int(e.team)]]
+				"yellow","red","sub","injury","halftime","shootout": name=headline(e)
+				_: continue
+			var at:=clampf(start,0.,last())
+			var mark:=maxf(at,e.tick/4.) if e.kind!="corner" else at+60.
+			marks.append({"at":at,"mark":minf(mark,last()),"text":name,"team":int(e.team),"big":e.kind=="goal"})
+		marks.sort_custom(func(a,b): return a.mark<b.mark)
+	return marks
+
+func _process(delta):
+	if hud==null or data.is_empty():
+		return
+	if not paused:
+		cursor+=delta*data.hz*speed
+		if cursor>=last():
+			cursor=last()
+			paused=true
+	update_pose()
+	if controls!=null:
+		controls.step(delta)
+		hud.lift(controls.shown)
 
 func arc(at:Vector3,radius:float,from:float,to:float,color:Color):
 	var parts:=maxi(6,int((to-from)*radius/0.7))
@@ -297,14 +427,47 @@ func light():
 func _unhandled_key_input(e):
 	if not e.pressed:
 		return
+	if controls==null:
+		return
+	controls.wake()
 	match e.keycode:
+		KEY_SPACE,KEY_K: controls.toggle()
+		KEY_LEFT,KEY_RIGHT:
+			var way:=1 if e.keycode==KEY_RIGHT else -1
+			if e.ctrl_pressed:
+				controls.skip(way)
+			else:
+				controls.jump(way*5)
+		KEY_J: controls.jump(-10)
+		KEY_L: controls.jump(10)
+		KEY_COMMA,KEY_PERIOD,KEY_LESS,KEY_GREATER:
+			var way:=1 if e.keycode in [KEY_PERIOD,KEY_GREATER] else -1
+			if e.shift_pressed:
+				controls.pace(way)
+			else:
+				paused=true
+				seek(round(cursor)+way)
+		KEY_0,KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6,KEY_7,KEY_8,KEY_9: seek(last()*(e.keycode-KEY_0)/10.)
+		KEY_HOME: seek(0.)
+		KEY_END: seek(last())
+		KEY_R:
+			seek(0.)
+			paused=false
+		KEY_F: UI.turn_fullscreen()
+		KEY_M: hud.map_on=not hud.map_on
 		KEY_C: total=not total
-		KEY_H: hud.turn_keys()
+		KEY_H,KEY_SLASH,KEY_QUESTION: controls.open(controls.help)
+		KEY_ESCAPE:
+			if controls.shut():
+				pass
+			elif DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_FULLSCREEN:
+				UI.turn_fullscreen()
+			else:
+				go_home()
 		KEY_N: next_move(1)
 		KEY_B: next_move(-1)
 		KEY_P: next_set_piece()
 		KEY_U: next_change()
-		KEY_SPACE,KEY_LEFT,KEY_RIGHT,KEY_ESCAPE,KEY_R,KEY_S: super._unhandled_key_input(e)
 
 # Average ball position around the cursor, half a second each way. It depends
 # only on the cursor, so pausing, stepping and rewinding show the same view.
@@ -444,7 +607,7 @@ func update_pose():
 		if e.tick>cursor*4:
 			break
 		if e.kind=="goal":
-			(spots if decider else scores)[int(e.team)]+=1
+			(spots if decider else scores)[int(e.team)]+=int(e.get("points",1))
 		decider=decider or e.kind=="shootout"
 		var told:=headline(e)
 		if told!="":
@@ -454,7 +617,7 @@ func update_pose():
 	hud.clock.text="%02d:%02d"%[int(cursor/1800.),int(cursor/30.)%60]
 	hud.score.text="%d - %d"%[scores[0],scores[1]]
 	if decider:
-		hud.clock.text="PENS"
+		hud.clock.text="點球"
 		hud.score.text="%d - %d"%[spots[0],spots[1]]
 	if not showing.is_empty():
 		hud.tell("%d/%d  %s"%[page+1,gallery.size(),showing.move.clip],1.)
@@ -467,7 +630,7 @@ func update_pose():
 	hud.map.men=dots
 	hud.map.ball=Vector2(ball.position.x,ball.position.z)
 	hud.map.holder=-1 if a.owner==null else int(a.owner)
-	hud.map.visible=not total
+	hud.map.visible=hud.map_on and not total and not (controls!=null and controls.peek.visible)
 	hud.map.queue_redraw()
 	var held:bool=a.owner!=null
 	hud.stamina.visible=held
@@ -475,21 +638,20 @@ func update_pose():
 	hud.holder.text=""
 	if held:
 		var n:=int(data.pitch.n)
-		hud.holder.text="%s  %d"%["RED" if a.owner>=n else "BLUE",int(a.owner)%n+1]
+		hud.holder.text="%s %d 號"%[UI.SIDE[int(a.owner>=n)],int(a.owner)%n+1]
 		hud.stamina.size.x=120.*a.energy[int(a.owner)]
-	hud.note.text=("PAUSED" if paused else "" if speed==1. else "%.2fx"%speed)
+	hud.note.text="" if speed==1. else UI.times(speed)
 	if men[0]!=men[1]:
-		hud.note.text="%d v %d   "%men+hud.note.text
+		hud.note.text="%d 打 %d   "%men+hud.note.text
 	hud.bar.size.x=1280*cursor/(data.frames.size()-1)
 
 # What the scoreboard announces. Ordinary passes and touches stay unsaid.
 func headline(e:Dictionary)->String:
-	var side:String="RED" if e.team else "BLUE"
+	var side:String=UI.SIDE[int(e.team)]
 	match e.kind:
-		"goal": return "GOAL   "+side
+		"goal": return ("頭球進球 +2 " if int(e.get("points",1))==2 else "進球 ")+side
 		"yellow","red","sub":
-			return "%s   %s %d"%[{"yellow":"YELLOW CARD","red":"RED CARD","sub":"SUBSTITUTE"}[e.kind],side,int(e.player)%int(data.pitch.n)+1]
-		"countdown": return "COUNTDOWN   %d"%maxi(0,5-int((cursor*4-e.tick)/120.))
-		"kickoff","halftime","fulltime","corner","penalty","offside","free_kick","shootout","injury":
-			return e.kind.to_upper().replace("_"," ")
-	return ""
+			return "%s %s %d 號"%[{"yellow":"黃牌","red":"紅牌","sub":"換人"}[e.kind],side,int(e.player)%int(data.pitch.n)+1]
+		"countdown": return "倒數 %d"%maxi(0,5-int((cursor*4-e.tick)/120.))
+	return {"kickoff":"開球","halftime":"下半場","fulltime":"比賽結束","corner":"角球","penalty":"點球","offside":"越位",
+		"free_kick":"任意球","shootout":"點球大戰","injury":"受傷"}.get(e.kind,"")

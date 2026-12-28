@@ -200,3 +200,9 @@ penalties: build
 	ln -sf libfootball_sim.so target/release/football_sim.so
 	PYTHONPATH=target/release python3 training/penalties.py train
 	PYTHONPATH=target/release python3 training/penalties.py shootout --blue ai --red ai --out target/shootout.json
+
+# The front page: watch the matches on this computer or play a new one.
+.PHONY: play
+play: build motion
+	cargo build --locked --release -p football-motion
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://home.tscn

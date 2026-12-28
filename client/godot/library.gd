@@ -1,0 +1,111 @@
+extends RefCounted
+
+# The matches on this computer: what they are called, how they went, and which
+# have been watched. Replays are large, so only their beginning is read, once.
+
+const UI=preload("res://ui.gd")
+const BOOK="user://library.json"
+static var chosen:=""
+static var book:Dictionary={}
+
+static func root()->String:
+	return ProjectSettings.globalize_path("res://").path_join("../..").simplify_path()
+
+static func load_book():
+	if book.is_empty():
+		var raw=JSON.parse_string(FileAccess.get_file_as_string(BOOK)) if FileAccess.file_exists(BOOK) else null
+		book=raw if raw is Dictionary else {}
+
+static func save_book():
+	var f:=FileAccess.open(BOOK,FileAccess.WRITE)
+	if f!=null:
+		f.store_string(JSON.stringify(book))
+
+# Everything before the frames, which come last in the file.
+static func beginning(path:String):
+	var f:=FileAccess.open(path,FileAccess.READ)
+	if f==null:
+		return null
+	var raw:=PackedByteArray()
+	while not f.eof_reached() and raw.size()<40_000_000:
+		var before:=maxi(0,raw.size()-20)
+		raw.append_array(f.get_buffer(1_000_000))
+		if raw.size()<40 or raw[0]!=0x7b:
+			return null
+		var at:=raw.slice(before).get_string_from_ascii().find(',"frames":')
+		if at>=0:
+			var head=JSON.parse_string(raw.slice(0,before+at).get_string_from_utf8()+"}")
+			return head if head is Dictionary and head.has_all(["options","pitch","outcome"]) else null
+	return null
+
+static func describe(path:String):
+	var head=beginning(path)
+	if head==null:
+		return null
+	var o:Dictionary=head.outcome
+	var events:Array=o.events
+	var corners:bool=events.size()>1 and events[1].kind=="corner" and events[1].tick<=1
+	var file:=path.get_file().get_basename()
+	var ai:bool=head.has("title") or file.split("-").has("ai")
+	var goals:=events.filter(func(e): return e.kind=="goal")
+	var title:String=head.get("title","")
+	if title=="":
+		title="%s vs %s"%["AI" if ai else UI.STYLES[head.options.blue],UI.STYLES[head.options.red]]
+	if corners:
+		title="角球練習：%s"%title
+	return {"title":title,"score":o.score,"seconds":head.options.seconds,"n":head.pitch.n,"ai":ai,"corners":corners,
+		"headed":goals.filter(func(e): return int(e.get("points",1))==2).size(),"goals":goals.size(),
+		"shots":o.shots}
+
+# Newest first.
+static func list()->Array:
+	load_book()
+	var out:=[]
+	var base:=root()
+	var fresh:=false
+	for dir in [base.path_join("target"),base.path_join("target/played"),ProjectSettings.globalize_path("res://")]:
+		if not DirAccess.dir_exists_absolute(dir):
+			continue
+		for file in DirAccess.get_files_at(dir):
+			if not file.ends_with(".json") or dir.ends_with("godot") and not file.begins_with("match-"):
+				continue
+			var path:String=dir.path_join(file).simplify_path()
+			var time:=FileAccess.get_modified_time(path)
+			var had:Dictionary=book.get(path,{})
+			if had.get("time",0)!=time:
+				var item=describe(path)
+				had={"time":time,"match":item}
+				book[path]=had
+				fresh=true
+			if had.match!=null:
+				out.append(had.match.merged({"path":path,"time":time,"seen":had.get("seen",0.)}))
+	out.sort_custom(func(a,b): return a.time>b.time)
+	if fresh:
+		save_book()
+	return out
+
+static func title(path:String)->String:
+	load_book()
+	var had:Dictionary=book.get(path,{})
+	return had.match.title if had.get("match")!=null else path.get_file().get_basename()
+
+# How far somebody watched, from 0 to 1.
+static func watched(path:String,part:float):
+	load_book()
+	if book.has(path):
+		book[path].seen=part
+		save_book()
+
+static func seen(path:String)->float:
+	load_book()
+	return book.get(path,{}).get("seen",0.)
+
+static func picture(path:String)->String:
+	return "user://thumbs/%s-%d.jpg"%[path.md5_text(),FileAccess.get_modified_time(path)]
+
+static func ago(time:int)->String:
+	var s:=maxi(0,int(Time.get_unix_time_from_system())-time)
+	for step in [[86400*30,"個月"],[86400,"天"],[3600,"小時"],[60,"分鐘"]]:
+		if s>=step[0]:
+			return "%d %s前"%[s/step[0],step[1]]
+	return "剛剛"

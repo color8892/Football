@@ -7,10 +7,12 @@
 需要 Rust、Godot 4.8 和 Python 3。動作和人物素材不在版本庫裡，請先把 `Locomotion Pack.zip`、`Soccer Game Pack.zip` 放在根目錄。人物模型 `Ch38_nonPBR.fbx` 可省略，沒有時會顯示簡化人物。
 
 ```sh
-make view-11
+make play
 ```
 
-這會建置程式、產生一場比賽並打開畫面。自訂比賽：
+這會建置程式並打開首頁。首頁列出電腦上的比賽，按「＋ 新比賽」選好雙方戰術就能踢一場。有訓練好的 `target/trial2.pt` 時，藍隊可以選 AI。
+
+也可以用指令產生比賽：
 
 ```sh
 target/release/football-cli --match 11 --seconds 300 --seed 7 --blue press --red wide --replay target/match.json
@@ -19,17 +21,20 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 
 戰術有 `balanced`、`press`、`counter`、`wide`，陣型用 `--blue-shape 433` 或 `442`。相同的 `--seed` 會得到相同的比賽，預設 0 不加隨機誤差。回放最長 300 秒；要看更長比賽的片段，加上 `--from 秒數`。
 
-播放時的按鍵：
+播放器的操作和一般影片網站相同：點畫面暫停、拖曳時間軸、按兩下全螢幕。時間軸上的圓點是進球。
 
 | 按鍵 | 作用 |
 | --- | --- |
-| 空格、← / → | 暫停、逐格 |
-| R、S | 重播、切換速度 |
-| C | 全場視角 |
-| P | 下一個定位球 |
-| U | 下一次離場或上場 |
-| N / B | 逐一看動作 |
-| H | 顯示或隱藏按鍵說明 |
+| 空白鍵、K | 播放或暫停 |
+| ← / →，J / L | 倒退或快轉 5 秒，10 秒 |
+| , / . | 逐格 |
+| Ctrl + ← / → | 上一個或下一個精彩片段 |
+| 0 – 9 | 跳到 0% – 90% |
+| < / > | 放慢或加快 |
+| F、C、M | 全螢幕、全場視角、小地圖 |
+| P、U、N / B | 下一個定位球、下一次換人、逐一看動作 |
+| ? | 顯示全部快捷鍵 |
+| Esc | 回首頁 |
 
 ## 常用指令
 

@@ -1,13 +1,13 @@
 extends CanvasLayer
 
 # Small broadcast graphics: scoreboard, the latest event, a map and the player
-# on the ball. H shows the keys.
+# on the ball. It makes room while the controls show.
 
 const INK=Color("#0d1621e6")
 const PAPER=Color("#f3f6f8")
 const TEAM=[Color("#2f6fe4"),Color("#ec4a1c")]
 const LIME=Color("#c6f24e")
-const KEYS="SPACE  pause     ← →  frame     S  speed     R  replay     C  whole pitch     N B  moves     P  set piece     U  change     H  hide keys"
+const UI=preload("res://ui.gd")
 
 class Map extends Control:
 	var pitch:Vector2
@@ -47,8 +47,8 @@ var map:Map
 var holder:Label
 var stamina:ColorRect
 var stamina_back:ColorRect
-var keys:Control
-var hint:Label
+var map_on:=true
+var low:Control
 var note:Label
 var bar:ColorRect
 
@@ -73,14 +73,18 @@ func words(parent:Node,x:float,y:float,w:float,h:float,size:int,color:Color,cent
 
 func _init(pitch:Dictionary):
 	board=Control.new()
+	board.theme=UI.theme()
 	add_child(board)
+	low=Control.new()
+	low.theme=UI.theme()
+	add_child(low)
 	patch(board,28,24,66,32,INK)
 	clock=words(board,28,24,66,32,17,PAPER)
 	patch(board,94,24,160,32,PAPER)
 	patch(board,94,24,5,32,TEAM[0])
 	patch(board,249,24,5,32,TEAM[1])
-	words(board,99,24,46,32,16,Color("#14202c")).text="BLU"
-	words(board,203,24,46,32,16,Color("#14202c")).text="RED"
+	words(board,99,24,46,32,16,Color("#14202c")).text="藍隊"
+	words(board,203,24,46,32,16,Color("#14202c")).text="紅隊"
 	patch(board,145,24,58,32,Color("#14202c"))
 	score=words(board,145,24,58,32,17,PAPER)
 	flash_back=patch(board,28,58,226,25,LIME)
@@ -89,27 +93,20 @@ func _init(pitch:Dictionary):
 	map.pitch=Vector2(pitch.x,pitch.z)
 	map.position=Vector2(546,580)
 	map.size=Vector2(188,126)
-	add_child(map)
-	holder=words(self,28,662,240,24,15,PAPER,false)
+	low.add_child(map)
+	holder=words(low,28,662,240,24,15,PAPER,false)
 	holder.add_theme_color_override("font_shadow_color",Color(0,0,0,0.7))
-	stamina_back=patch(self,28,690,120,5,Color(0,0,0,0.5))
-	stamina=patch(self,28,690,120,5,LIME)
-	note=words(self,1000,662,252,24,13,PAPER,false)
+	stamina_back=patch(low,28,690,120,5,Color(0,0,0,0.5))
+	stamina=patch(low,28,690,120,5,LIME)
+	note=words(low,1000,676,252,24,15,PAPER,false)
 	note.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
-	hint=words(self,1000,682,252,20,12,Color(1,1,1,0.65),false)
-	hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
-	hint.text="H  keys"
-	for l in [note,hint]:
-		l.add_theme_color_override("font_shadow_color",Color(0,0,0,0.7))
-	keys=Control.new()
-	add_child(keys)
-	patch(keys,130,520,1020,32,INK)
-	words(keys,130,520,1020,32,14,PAPER).text=KEYS
-	keys.visible=false
+	note.add_theme_color_override("font_shadow_color",Color(0,0,0,0.7))
 	bar=patch(self,0,717,1,3,LIME)
 
-func turn_keys():
-	keys.visible=not keys.visible
+func lift(shown:float):
+	board.position.y=36.*shown
+	low.position.y=-72.*shown
+	bar.modulate.a=1.-shown
 
 func tell(text:String,strength:float,color:=LIME):
 	flash.text=text
