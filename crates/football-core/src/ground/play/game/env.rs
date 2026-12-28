@@ -28,7 +28,7 @@ pub const SIGNALS: [&str; 12] = [
     "defeat",
     // Goals scored with the head. Their two points are in "goals" already.
     "headed",
-    // Corners and free kicks swung in or played short.
+    // Corners and free kicks swung in or played short, or runs at the keeper.
     "deliveries",
 ];
 
@@ -47,11 +47,18 @@ pub enum Start {
     /// Crosses that come down near a blue player in front of goal. Level 1 has
     /// nobody else there, 2 a keeper, 3 also a marker, 4 three against three.
     Header(u8),
+    /// A blue player with the ball and only the keeper to beat, close to the
+    /// goal at level 1 and further out at level 2.
+    Solo(u8),
+    /// The same with a red player on the ball and the blue keeper.
+    Guard(u8),
 }
 /// How long a practised header may take, and how close the ball comes to the
 /// player at each level.
 const HEADER: u32 = 7 * HZ / 2;
 const REACH: [f32; 4] = [1., 1.5, 2., 2.5];
+/// How long a player may take to beat the keeper alone.
+const SOLO: u32 = 12 * HZ;
 /// How long a practised corner is played on after the kick.
 const DRILL: u32 = 8 * HZ;
 impl Start {
@@ -66,7 +73,13 @@ impl Start {
             "header-2" => Ok(Self::Header(2)),
             "header-3" => Ok(Self::Header(3)),
             "header-4" => Ok(Self::Header(4)),
-            _ => Err("expected kickoff, open, attack, defend, corner or header-1 to header-4"),
+            "solo-1" => Ok(Self::Solo(1)),
+            "solo-2" => Ok(Self::Solo(2)),
+            "guard-1" => Ok(Self::Guard(1)),
+            "guard-2" => Ok(Self::Guard(2)),
+            _ => Err(
+                "expected kickoff, open, attack, defend, corner, header-1 to header-4, solo-1, solo-2, guard-1 or guard-2",
+            ),
         }
     }
 }
@@ -88,8 +101,12 @@ pub struct Env {
     sim: Sim,
     start: Start,
     frames: Option<Vec<Sample>>,
-    /// Corners or headers practised so far.
+    /// Corners, headers or runs at the keeper practised so far.
     tries: u32,
+    /// The pitch with everybody on it.
+    whole: Pitch,
+    /// Runs at the keeper that count.
+    runs: u32,
     /// Tick at which the last one began.
     since: u32,
     /// Where a free ball in the air comes down to head height, and when.
@@ -105,17 +122,24 @@ impl Env {
         if record && c.seconds > 300 {
             return Err("replay limit 300 seconds");
         }
+        let sim = Sim::new(c)?;
         let mut env = Self {
-            sim: Sim::new(c)?,
+            whole: sim.m.field,
+            sim,
             start,
             frames: record.then(Vec::new),
             tries: 0,
+            runs: 0,
             since: 0,
             landing: None,
         };
         env.tick();
         match start {
-            Start::Kickoff | Start::Corner | Start::Header(_) => {}
+            Start::Kickoff
+            | Start::Corner
+            | Start::Header(_)
+            | Start::Solo(_)
+            | Start::Guard(_) => {}
             _ => env.scatter(),
         }
         env.play_on();
@@ -211,6 +235,20 @@ impl Env {
     }
     fn tick(&mut self) {
         self.sim.advance();
+        if let Some(team) = self.runner() {
+            let m = &mut self.sim.m;
+            // Fouling somebody who is through must not pay anywhere.
+            if let Some(h) = &mut m.halt
+                && h.call.kind == "free_kick"
+                && h.call.team == team
+            {
+                let f = m.field;
+                h.call = Restart::new("penalty", team, f.dir(team) * (f.z - 11.));
+            }
+            if m.halt.is_some() || m.dead.is_some() {
+                self.since = m.tick;
+            }
+        }
         if self.sim.m.tick.is_multiple_of(4)
             && let Some(frames) = &mut self.frames
         {
@@ -221,14 +259,39 @@ impl Env {
     fn play_on(&mut self) {
         while !self.done() {
             if self.try_over() {
+                self.void_try();
                 match self.start {
                     Start::Header(level) => self.next_header(level),
+                    Start::Solo(level) => self.next_solo(level, 0),
+                    Start::Guard(level) => self.next_solo(level, 1),
                     _ => self.next_corner(),
                 }
             } else if self.live() {
                 break;
             }
             self.tick();
+        }
+    }
+    /// A try cut short by the halftime whistle does not count.
+    fn void_try(&mut self) {
+        let whistle = |s: Option<Restart>| s.is_some_and(|s| s.kind == "halftime");
+        if whistle(self.sim.next) || whistle(self.sim.m.dead) {
+            match self.start {
+                Start::Header(_) => {
+                    let n = &mut self.sim.m.data.mechanics.deliveries[0];
+                    *n = n.saturating_sub(1);
+                }
+                Start::Solo(_) | Start::Guard(_) => self.runs = self.runs.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    /// The team that runs at the keeper.
+    fn runner(&self) -> Option<usize> {
+        match self.start {
+            Start::Solo(_) => Some(0),
+            Start::Guard(_) => Some(1),
+            _ => None,
         }
     }
     /// In practice: the ball went out, somebody whistled, or it has gone on
@@ -253,8 +316,94 @@ impl Env {
                             || m.strike.is_some()
                             || m.trial.is_some())
             }
+            Start::Solo(_) | Start::Guard(_) => {
+                let team = usize::from(matches!(self.start, Start::Guard(_)));
+                // A foul is only settled by the penalty.
+                let spot = |s: Restart| s.kind == "penalty" && s.team == team;
+                let halt = m.halt.as_ref().map(|h| h.call);
+                if m.late.is_some_and(|l| l.call.team == team)
+                    || [self.sim.next, m.dead, halt]
+                        .into_iter()
+                        .flatten()
+                        .any(spot)
+                {
+                    return false;
+                }
+                self.sim.next.is_some()
+                    || m.dead.is_some()
+                    || m.halt.is_some() && self.frames.is_none()
+                    || self.live()
+                        && (m.tick - self.since >= SOLO
+                            || m.owner.is_some_and(|i| i / TEAM != team))
+            }
             _ => false,
         }
+    }
+    /// Somebody has the ball in front of goal, and only the keeper is near.
+    fn next_solo(&mut self, level: u8, team: usize) {
+        let whole = self.whole;
+        let Sim {
+            m,
+            world,
+            id,
+            old,
+            c,
+            next,
+            ..
+        } = &mut self.sim;
+        let mut dice = Noise::new(c.seed ^ 0x5010_0000 ^ self.tries.wrapping_mul(0x9E37_79B9));
+        let mut roll = |a: f32, b: f32| a + (b - a) * dice.uniform();
+        let f = Pitch {
+            half: m.field.half,
+            ..whole
+        };
+        let d = f.dir(team);
+        *next = None;
+        let ball = &mut world.bodies[*id];
+        let (from, to, wide) = if level == 1 {
+            (6., 20., 8.)
+        } else {
+            (20., 30., 12.)
+        };
+        let spot = d * (f.z - roll(from, to)) + V::X * roll(-wide, wide);
+        // Cards, injuries and changes belong to the last try.
+        m.field = f;
+        m.notes = referee::Notes {
+            fouls: vec![0; 2 * f.n],
+            lost: m.notes.lost,
+            ..Default::default()
+        };
+        m.laws = laws::Laws {
+            extra: m.laws.extra,
+            ..Default::default()
+        };
+        m.late = None;
+        m.restart(Restart::new("solo", team, spot), ball);
+        m.dead = None;
+        m.routine = None;
+        for i in 0..2 * f.n {
+            // Everybody else is too far away to matter.
+            let far =
+                V::X * ((i % f.n) as f32 * 5. - 25.) - d * if i / f.n == team { 46. } else { 50. };
+            m.players[i] = Runner::new(far, f.dir(i / f.n), 0);
+        }
+        let striker = team * f.n + 1 + (roll(0., 9.999) as usize);
+        let keeper = (1 - team) * f.n;
+        m.players[striker] = Runner::new(spot - d * 0.3, d, 0);
+        let line = d * (f.z - roll(0.5, 3.)) + V::X * roll(-1., 1.);
+        m.players[keeper] = Runner::new(line, -d, 0);
+        ball.set_translation(spot + UP * R, true);
+        ball.set_linvel(V::ZERO, true);
+        ball.set_angvel(V::ZERO, true);
+        m.last = striker;
+        m.owner = Some(striker);
+        m.control = Some(team);
+        m.since = m.tick;
+        m.bump();
+        m.capture(old);
+        self.tries += 1;
+        self.runs += 1;
+        self.since = m.tick;
     }
     /// A cross from the wing is in the air, about to come down on somebody.
     fn next_header(&mut self, level: u8) {
@@ -333,8 +482,11 @@ impl Env {
             shots: m.data.shots,
             saves: m.data.saves,
             headed: m.data.mechanics.headed_goals,
-            deliveries: [0, 1]
-                .map(|t| m.data.mechanics.deliveries[t] + m.data.mechanics.short_corners[t]),
+            deliveries: if matches!(self.start, Start::Solo(_) | Start::Guard(_)) {
+                [self.runs, 0]
+            } else {
+                [0, 1].map(|t| m.data.mechanics.deliveries[t] + m.data.mechanics.short_corners[t])
+            },
             winner: m.data.winner,
             control: m.control,
             depth: self.sim.ball().translation().dot(m.field.dir(0)) / m.field.z,
@@ -906,6 +1058,78 @@ mod tests {
     }
 
     #[test]
+    fn solo_practice_leaves_one_player_alone_with_the_keeper() {
+        for (level, team) in [(1, 0), (2, 0), (1, 1), (2, 1)] {
+            let mut e = Env::new(
+                options(120, 5),
+                if team == 0 {
+                    Start::Solo(level)
+                } else {
+                    Start::Guard(level)
+                },
+                false,
+            )
+            .unwrap();
+            let (mut tries, mut signalled) = (0, 1.);
+            while !e.done() {
+                let m = &e.sim.m;
+                if e.tries != tries {
+                    tries = e.tries;
+                    let owner = m.owner.unwrap();
+                    let keeper = (1 - team) * TEAM;
+                    assert!((1..TEAM).contains(&(owner - team * TEAM)));
+                    let ball = flat(e.sim.ball().translation());
+                    let gap = |i: usize| m.players[i].pos.distance(ball);
+                    let others = (0..2 * TEAM).filter(|&i| i != owner && i != keeper);
+                    assert!(gap(owner) < 1. && gap(keeper) < 35.);
+                    assert!(others.map(gap).all(|x| x > 64.));
+                }
+                assert!(m.tick - e.since <= SOLO + PERIOD);
+                signalled += e.step(&NOBODY)[0][11];
+            }
+            assert!(tries >= 8, "{tries}");
+            assert!(
+                e.sim.m.data.shots[team] * 2 > tries,
+                "{:?}",
+                e.sim.m.data.shots
+            );
+            // The one at halftime is taken again.
+            assert_eq!((e.runs, signalled), (tries - 1, e.runs as f32));
+            assert_eq!(e.sim.m.data.shots[1 - team], 0);
+        }
+    }
+
+    #[test]
+    fn a_foul_on_a_lone_runner_gives_a_penalty_and_no_card_lasts() {
+        for team in 0..2 {
+            let start = [Start::Solo(2), Start::Guard(2)][team];
+            let mut e = Env::new(options(60, 3), start, false).unwrap();
+            let (runner, keeper) = (e.sim.m.owner.unwrap(), (1 - team) * TEAM);
+            // Outside the box: a sending-off, which alone would cost nothing.
+            let m = &mut e.sim.m;
+            m.notes.due.push((keeper, referee::Card::Red));
+            m.victim = Some(runner);
+            let call = Restart::new("free_kick", team, m.players[runner].pos);
+            m.stop(call, &mut e.sim.world.bodies[e.sim.id]);
+            e.tick();
+            let tries = e.tries;
+            e.step(&NOBODY);
+            // The ball has just left the spot, and it is still the same try.
+            assert_eq!(e.tries, tries);
+            let m = &e.sim.m;
+            assert!(m.routine.as_ref().is_some_and(|r| r.kind == "penalty"));
+            assert_eq!(
+                (m.data.mechanics.reds[1 - team], m.field.lost(1 - team)),
+                (1, 1)
+            );
+            while e.tries == tries {
+                e.step(&NOBODY);
+            }
+            assert_eq!([0, 1].map(|t| e.sim.m.field.lost(t)), [0, 0]);
+        }
+    }
+
+    #[test]
     fn header_practice_brings_the_ball_to_somebody_in_front_of_goal() {
         for level in 1..=4 {
             let mut e = Env::new(options(60, 5), Start::Header(level), false).unwrap();
@@ -930,6 +1154,8 @@ mod tests {
             }
             assert!(tries >= 15, "{tries}");
             assert_eq!(e.sim.m.data.shots, [0, 0], "feet may not shoot");
+            // The one at halftime is taken again.
+            assert_eq!(e.sim.m.data.mechanics.deliveries[0], e.tries - 1);
             assert!(met * 4 >= tries as usize, "level {level}: {met} of {tries}");
         }
     }

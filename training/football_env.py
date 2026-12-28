@@ -36,6 +36,8 @@ class FootballEnv:
     Styles and starts may be several, as in red="press,wide"; matches take them
     in turn. With start="corner" there are only corners, by both teams in turn,
     and with "header-1" to "header-4" only crosses for blue to head in.
+    With "solo-1" (close) and "solo-2" (20 to 30 m out) a blue player has the ball
+    and only the keeper to beat; with "guard-1" and "guard-2" the blue keeper faces a red one.
     `victory` and `defeat` come with the last step. With `decide` a draw goes to
     penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.

@@ -110,7 +110,7 @@ func _ready():
 	shade=mesh(sphere(0.18),Vector3.ZERO,INK)
 	shade.scale.y=0.04
 	for e in data.outcome.events:
-		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in","indirect","drop","drill"]:
+		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in","indirect","drop","drill","solo"]:
 			cuts[ceili(e.tick/4.)]=true
 	plan=Moves.new(data,match_bank,cuts)
 	bench=Bench.new(data,cuts)

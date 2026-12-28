@@ -213,6 +213,19 @@ def improve(args, policy, device):
     begin = np.array([{**REWARDS, **args.rewards}[k] for k in SIGNALS], np.float32)
     goal = np.array([args.win * WINNING[k] for k in SIGNALS], np.float32)
     recent = []
+    # Every run at the keeper stands alone. If the next one counted too, a quick
+    # shot from anywhere would pay, because it gives more tries. Starts take turns
+    # every four matches.
+    starts = args.start.split(",")
+    alone = np.array([starts[k // 4 % len(starts)].startswith(("solo", "guard")) for k in range(args.count)])
+    # Decisions left in which nobody may kick, in most of these runs. Whoever
+    # shoots at once never finds out what carrying the ball is good for.
+    dice = np.random.default_rng(args.seed)
+
+    def wait():
+        return (alone * (dice.random(args.count) < 0.8) * dice.uniform(0, 10 * args.hold, args.count)).astype(int)
+    held = wait()
+    kicks = slice(1, len(ACTS))
     learners = [k for k in range(TEAM) if k not in args.built_in]
     opt = torch.optim.Adam([{"params": [*policy.actor.parameters(), policy.spread], "lr": args.lr},
                             {"params": policy.critic.parameters(), "lr": 1e-3}])
@@ -246,6 +259,7 @@ def improve(args, policy, device):
         with torch.no_grad():
             for t in range(args.steps):
                 O[t], M[t] = tensor(obs, device), tensor(mask, device)
+                M[t][tensor(held > 0, device).bool(), ..., kicks] = 0
                 heads = policy.heads(O[t], M[t])
                 C[t] = policy.sample(heads)
                 P[t] = policy.log_prob(heads, C[t])
@@ -261,7 +275,9 @@ def improve(args, policy, device):
                 both, both_mask, reward, done, info = env.step(out)
                 played += time.time() - tick
                 obs, mask, reward = both[:, :1], both_mask[:, :1], reward[:, :1]
-                R[t], D[t] = tensor(reward, device), tensor(done, device).float()
+                over = done | alone & (info["signals"][:, 0, SIGNALS.index("deliveries")] > 0)
+                held = np.where(over, wait(), held - 1)
+                R[t], D[t] = tensor(reward, device), tensor(over, device).float()
                 signals = signals + info["signals"][shown:, 0].sum(0)
             V[-1] = policy.critic(tensor(obs, device)).squeeze(-1)
             A = torch.empty_like(P)
@@ -333,12 +349,15 @@ def selfplay(args, policy, device):
             policy.actor[-1].weight *= 0.01
             policy.actor[-1].bias.zero_()
             policy.spread.fill_(-0.5)
+    # Kicking every other moment never gets a player anywhere.
+    with torch.no_grad():
+        policy.actor[-1].bias[sum(HEADS[:2]) + 1:sum(HEADS[:3])] -= args.patient
     improve(args, policy, device)
 
 
 def practice(args):
     """One kind of situation again and again instead of whole matches."""
-    return args.start == "corner" or args.start.startswith("header")
+    return args.start == "corner" or args.start.startswith(("header", "solo", "guard"))
 
 
 def evaluate(args, policy, device):
@@ -368,8 +387,9 @@ def evaluate(args, policy, device):
             points = (np.sign(diff) + 1) / 2
             result[red, name] = points.mean()
             if practice(args):
-                # Blue takes the first one before the first decision.
-                taken = signals[SIGNALS.index("deliveries")] + args.count
+                # A new one means the last is over. The final whistle cuts one
+                # short in every match, and the first is not reported: even.
+                taken = signals[SIGNALS.index("deliveries")]
                 headed = signals[SIGNALS.index("headed")]
                 rate = signals[0] / taken
                 print(f"{name:9} v {red:8} {taken:.0f} tries. In 100: scored"
@@ -447,12 +467,17 @@ def main():
     ap.add_argument("--explore", type=float,
                     help="least deviation of a run while learning, full speed being 1:"
                          " 0.01, with selfplay 0.2")
+    ap.add_argument("--patient", type=float, default=0.0,
+                    help="make kicks that much rarer at the start, as a logit")
+    ap.add_argument("--hold", type=float, default=0.0,
+                    help="solo: in most runs no kick for up to so many seconds, in training only")
     ap.add_argument("--reflex", action="store_true", help="the AI may not decide when to jump")
     ap.add_argument("--whom", default="built-in,policy", help="sides to evaluate")
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--start", default="open",
-                    help="kickoff, open, attack, defend, corner, header-1 to header-4, or several"
-                    " with commas")
+                    help="kickoff, open, attack, defend, corner, header-1 to header-4, solo-1,"
+                    " solo-2, guard-1, guard-2, or"
+                    " several with commas")
     ap.add_argument("--red", default="balanced")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
