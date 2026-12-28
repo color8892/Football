@@ -13,7 +13,7 @@ pub const OBS: usize = 159;
 pub const ACTION: usize = 5;
 pub const MASK: usize = Act::ALL.len() + TEAM;
 /// Things that happened to a team since the last decision.
-pub const SIGNALS: [&str; 8] = [
+pub const SIGNALS: [&str; 10] = [
     "goals",
     "conceded",
     "progress",
@@ -22,6 +22,9 @@ pub const SIGNALS: [&str; 8] = [
     "won",
     "lost",
     "saves",
+    // The match itself, once at the end.
+    "victory",
+    "defeat",
 ];
 
 /// How an episode begins.
@@ -53,6 +56,7 @@ struct Totals {
     completed: [u32; 2],
     shots: [u32; 2],
     saves: [u32; 2],
+    winner: Option<usize>,
     control: Option<usize>,
     /// How far the ball is up the pitch for blue, -1 to 1.
     depth: f32,
@@ -171,6 +175,7 @@ impl Env {
             completed: m.data.completed,
             shots: m.data.shots,
             saves: m.data.saves,
+            winner: m.data.winner,
             control: m.control,
             depth: self.sim.ball().translation().dot(m.field.dir(0)) / m.field.z,
         }
@@ -187,7 +192,12 @@ impl Env {
             self.tick();
         }
         self.play_on();
-        let now = self.totals();
+        let mut now = self.totals();
+        if self.done() {
+            // Nobody gives orders at a shootout.
+            self.sim.m.pilot.fill(None);
+            now.winner = self.sim.settle(self.frames.as_mut());
+        }
         [0, 1].map(|t| {
             let more = |a: [u32; 2], b: [u32; 2], t: usize| (a[t] - b[t]) as f32;
             // Counted across restarts too: a ball hit over the goal line comes
@@ -207,6 +217,8 @@ impl Env {
                 f32::from(gained && now.control == Some(t)),
                 f32::from(gained && before.control == Some(t)),
                 more(now.saves, before.saves, t),
+                f32::from(before.winner.is_none() && now.winner == Some(t)),
+                f32::from(before.winner.is_none() && now.winner == Some(1 - t)),
             ]
         })
     }
@@ -282,7 +294,7 @@ impl Env {
         }
         // Everybody else, the own team first.
         let offside = f.offside(team, p, &m.players);
-        for j in f.ids(team).filter(|&j| j != i) {
+        for j in f.all(team).filter(|&j| j != i) {
             let q = m.players[j];
             put((q.pos.x - r.pos.x) * s / 30.);
             put((q.pos.z - r.pos.z) * s / 30.);
@@ -291,7 +303,7 @@ impl Env {
             put(yes(offside & (1 << j) != 0));
             put(yes(m.owner == Some(j)));
         }
-        for j in f.ids(1 - team) {
+        for j in f.all(1 - team) {
             let q = m.players[j];
             put((q.pos.x - r.pos.x) * s / 30.);
             put((q.pos.z - r.pos.z) * s / 30.);
@@ -301,7 +313,7 @@ impl Env {
         }
         let [us, them] = [m.data.score[team], m.data.score[1 - team]];
         put((us as f32 - them as f32) / 3.);
-        put(1. - self.sim.tick as f32 / (self.sim.c.seconds * HZ) as f32);
+        put((1. - self.sim.tick as f32 / (self.sim.c.seconds * HZ) as f32).max(0.));
         debug_assert_eq!(n, OBS);
     }
     /// Orders that can do something now: the acts, then the receivers.
@@ -408,6 +420,30 @@ mod tests {
             false
         });
         assert!(scored);
+    }
+
+    #[test]
+    fn victory_and_defeat_come_once_at_the_end() {
+        for (decide, seed) in [(true, 2), (false, 2)] {
+            let c = Options {
+                decide,
+                ..options(20, seed)
+            };
+            let mut e = Env::new(c, Start::Open, false).unwrap();
+            let mut last = [[0.; SIGNALS.len()]; 2];
+            while !e.done() {
+                last = e.step(&NOBODY);
+                if !e.done() {
+                    assert!(last.iter().all(|s| s[8] == 0. && s[9] == 0.));
+                }
+            }
+            let end = e.finish().outcome;
+            for t in 0..2 {
+                assert_eq!(last[t][8] == 1., end.winner == Some(t));
+                assert_eq!(last[t][8], last[1 - t][9]);
+            }
+            assert!(!decide || end.winner.is_some());
+        }
     }
 
     #[test]

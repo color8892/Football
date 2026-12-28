@@ -116,7 +116,7 @@ impl Match {
     /// some distance to cover and breath to do it with.
     pub(super) fn choose_sprints(&mut self, p: V) {
         let f = self.field;
-        for i in 0..2 * f.n {
+        for i in (0..2 * f.n).filter(|&i| !f.gone(i)) {
             let r = self.players[i];
             let dir = f.dir(i / f.n);
             let far = self.targets[i].distance(r.pos);

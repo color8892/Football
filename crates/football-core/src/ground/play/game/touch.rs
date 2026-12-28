@@ -97,7 +97,8 @@ impl Match {
             if i.is_multiple_of(f.n) {
                 let k = &mut self.keepers[team];
                 let base = Rig::runner_pose(*r, "keeper", "set", 0.015);
-                let active = self.tick >= k.recover
+                let active = self.fed != Some(team)
+                    && self.tick >= k.recover
                     && self.tick >= self.since + 16
                     && self.owner.is_none()
                     && flat(p).distance(r.pos) < 10.;
@@ -194,6 +195,7 @@ impl Match {
             let rig = self.pose(i);
             let team = i / f.n;
             let gloves = i.is_multiple_of(f.n)
+                && self.fed != Some(team)
                 && -start.dot(f.dir(team)) > f.z - f.area()
                 && start.x.abs() < f.box_width();
             for j in 0..if gloves { 7 } else { 5 } {
@@ -221,6 +223,9 @@ impl Match {
             let team = i / f.n;
             if self.offside & (1 << i) != 0 {
                 return Some(Restart::new("offside", 1 - team, p));
+            }
+            if self.fed.is_some_and(|t| t * f.n != i) {
+                self.fed = None;
             }
             let r = self.players[i];
             let v = ball.linvel();

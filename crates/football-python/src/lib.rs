@@ -492,6 +492,7 @@ fn matches(
                     shapes: [bs, rs],
                     red_starts,
                     seed,
+                    decide: false,
                 };
                 let result = simulate(options, false)
                     .map_err(PyValueError::new_err)?
@@ -561,7 +562,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -573,6 +574,7 @@ impl Pitches {
         seed: u32,
         stride: u32,
         threads: usize,
+        decide: bool,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
             return Err(PyValueError::new_err(
@@ -588,6 +590,7 @@ impl Pitches {
         let base = Options {
             size: env::TEAM,
             seconds,
+            decide,
             ..Options::default()
         };
         // One style, or several with commas between, dealt out in turn.

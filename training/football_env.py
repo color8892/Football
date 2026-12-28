@@ -14,7 +14,10 @@ TEAM, OBS, MASK, ACTION = football_sim.SHAPE
 ACTS = ["keep", "pass", "through", "long", "cross", "shot", "knock"]
 # What a team gets for the things that happened since the last decision.
 REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
-           "shots": 0.0, "won": 0.02, "lost": -0.02, "saves": 0.0}
+           "shots": 0.0, "won": 0.02, "lost": -0.02, "saves": 0.0,
+           "victory": 0.0, "defeat": 0.0}
+# Only the result counts, however it comes about.
+WINNING = {**dict.fromkeys(REWARDS, 0.0), "victory": 1.0, "defeat": -1.0}
 BUILT_IN = np.array([0, 0, 0, -1, 0], np.float32)
 
 
@@ -27,16 +30,20 @@ class FootballEnv:
     11 receivers. Reward is shared by the team: [match, side].
     Styles and starts may be several, as in red="press,wide"; matches take them
     in turn.
+    `victory` and `defeat` come with the last step. With `decide` a draw goes to
+    penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.
     """
 
     def __init__(self, count=32, *, seconds=60, start="open", blue="balanced",
-                 red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None):
+                 red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
+                 decide=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
         self.sim = football_sim.Pitches(count, seconds=seconds, start=start, blue=blue, red=red,
-                                        both=both, seed=seed, stride=stride, threads=threads)
+                                        both=both, seed=seed, stride=stride, threads=threads,
+                                        decide=decide)
 
     def _step(self, orders):
         obs, mask, expert, signals, done, score = (

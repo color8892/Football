@@ -28,7 +28,15 @@ for swapped in (False, True):
     r = json.loads(path.read_text())
     validate(r,11,5400)
     history = r["events"]
-    assert history[0]["team"] == int(swapped) and history[-1]["tick"] == 648000
+    full = 648000 + 120*sum(r["added"])
+    shootout = [e for e in history if e["kind"] == "shootout"]
+    assert all(60 <= x <= 600 for x in r["added"]) and history[0]["team"] == int(swapped)
+    assert history[-1]["tick"] == full if not shootout else history[-1]["tick"] > full
+    # Somebody always wins, and only a draw needs penalties.
+    level = r["score"][0] == r["score"][1]
+    assert bool(shootout) == level and r["winner"] in (0, 1)
+    decider = r["shootout"] if level else r["score"]
+    assert decider[r["winner"]] > decider[1-r["winner"]]
     assert history[-1]["kind"] == "fulltime"
     counts = Counter(e["kind"] for e in history)
     release = median((b["tick"]-a["tick"])/120 for a,b in zip(history,history[1:])
@@ -38,7 +46,7 @@ for swapped in (False, True):
     assert 0 < r["turnovers"] < baseline["turnovers"]
     assert 0 < passes < baseline["passes"] and sum(r["possession"]) > baseline["controlled_ticks"]
     assert release > baseline["release_seconds"]
-    assert sum(r["score"]) == counts["goal"] and counts["shot"] > 0
+    assert sum(r["score"]) + sum(r["shootout"]) == counts["goal"] and counts["shot"] > 0
     assert counts["catch"] and counts["parry"] and counts["header"] and counts["second_ball"]
     assert min(f["energy"] for f in r["fitness"]) < .95
     assert any(f["sprint_m"] > 0 and f["jumps"] > 0 for f in r["fitness"])

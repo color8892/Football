@@ -251,7 +251,7 @@ def shootout(args):
     game = football_sim.shootout(*sides, rounds=args.rounds, seed=args.seed)
     with open(args.out, "w") as f:
         f.write(game)
-    print(f"{args.blue} {args.red}", json.loads(game)["outcome"]["score"], args.out)
+    print(f"{args.blue} {args.red}", json.loads(game)["outcome"]["shootout"], args.out)
 
 
 def main():

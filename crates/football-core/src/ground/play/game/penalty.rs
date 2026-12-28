@@ -132,7 +132,7 @@ impl Book {
 }
 impl Match {
     pub(super) fn penalty(&self, s: Restart) -> Routine {
-        let taker = self.specialist(s.team);
+        let taker = self.kicker.unwrap_or_else(|| self.specialist(s.team));
         // Another seed, other choices at the same moment.
         let t = self.tick.wrapping_add(self.noise.seed.wrapping_mul(7919));
         let learned = |team: usize| self.books[team].as_ref();
@@ -259,7 +259,8 @@ pub fn duel(shot: Option<Shot>, dive: Option<Dive>, seed: u32) -> Ending {
         Ending::Wide
     }
 }
-/// Penalties in turn at the same goal, with a replay.
+/// Penalties in turn at the same goal, with a replay: `rounds` each, whatever
+/// the score.
 pub fn shootout(books: [Option<Book>; 2], rounds: u32, seed: u32) -> Result<Game, &'static str> {
     if !(1..=15).contains(&rounds) {
         return Err("a shootout has 1 to 15 rounds");
@@ -274,32 +275,92 @@ pub fn shootout(books: [Option<Book>; 2], rounds: u32, seed: u32) -> Result<Game
     })?;
     sim.m.books = books;
     let mut frames = Vec::new();
-    for k in 0..2 * rounds {
-        let team = (k % 2) as usize;
-        sim.m.field.half = team as u8;
-        let spot = sim.m.field.dir(team) * (sim.m.field.z - 11.);
-        sim.m.halt = None;
-        sim.next = Some(Restart::new("penalty", team, spot));
-        // Placing the ball, the kick, and a moment to see what came of it.
-        let last = sim.tick + 420 + 5 * HZ / 2;
-        while sim.tick < last {
-            sim.advance();
-            // The ball is dead: everybody waits for the next penalty.
-            if let Some(over) = sim.next.take() {
-                let ball = &mut sim.world.bodies[sim.id];
-                sim.m.stop(over, ball);
-                if let Some(h) = &mut sim.m.halt {
-                    h.until = last + 1;
+    sim.shootout(rounds, false, Some(&mut frames));
+    Ok(sim.finish(frames))
+}
+/// Whether the side that is behind can no longer catch up. `taken` counts the
+/// penalties so far, by turns.
+pub(super) fn decided(score: [u32; 2], taken: u32, rounds: u32) -> bool {
+    if taken >= 2 * rounds {
+        return taken.is_multiple_of(2) && score[0] != score[1];
+    }
+    let left = [rounds - taken.div_ceil(2), rounds - taken / 2];
+    score[0] > score[1] + left[1] || score[1] > score[0] + left[0]
+}
+impl Sim {
+    /// Penalties by turns until one side has won, or a fixed number of them.
+    /// They count for the result only, not for shots, saves or goals.
+    pub(super) fn shootout(
+        &mut self,
+        rounds: u32,
+        settle: bool,
+        mut frames: Option<&mut Vec<Sample>>,
+    ) {
+        let m = &mut self.m;
+        m.decider = true;
+        let kept = (
+            m.data.shots,
+            m.data.saves,
+            m.data.mechanics.penalties_scored,
+        );
+        m.finish_hold();
+        m.owner = None;
+        m.late = None;
+        m.dead = None;
+        m.log("shootout", 0, None, None, V::ZERO);
+        // The best strikers first, everybody once before anybody again.
+        let order = [0, 1].map(|team| {
+            let mut all: Vec<_> = m.field.ids(team).skip(1).collect();
+            all.sort_by(|&a, &b| m.skills[b].guile.total_cmp(&m.skills[a].guile));
+            all
+        });
+        let mut k = 0;
+        while if settle {
+            !decided(self.m.data.shootout, k, rounds) && k < 100
+        } else {
+            k < 2 * rounds
+        } {
+            let team = (k % 2) as usize;
+            let turn = (k / 2) as usize;
+            self.m.kicker = settle.then(|| order[team][turn % order[team].len()]);
+            self.m.field.half = team as u8;
+            let spot = self.m.field.dir(team) * (self.m.field.z - 11.);
+            self.m.halt = None;
+            self.next = Some(Restart::new("penalty", team, spot));
+            // Placing the ball, the kick, and a moment to see what came of it.
+            let last = self.tick + 420 + 5 * HZ / 2;
+            while self.tick < last {
+                self.advance();
+                // The ball is dead: everybody waits for the next penalty.
+                if let Some(over) = self.next.take() {
+                    self.m.stop(over, &mut self.world.bodies[self.id]);
+                }
+                if let Some(h) = &mut self.m.halt {
+                    h.until = u32::MAX;
+                }
+                if self.m.tick.is_multiple_of(4)
+                    && let Some(frames) = &mut frames
+                {
+                    frames.push(self.sample());
                 }
             }
-            if sim.m.tick.is_multiple_of(4) {
-                frames.push(sim.sample());
+            k += 1;
+        }
+        self.m.kicker = None;
+        let data = &mut self.m.data;
+        (data.shots, data.saves, data.mechanics.penalties_scored) = kept;
+        self.next = None;
+        if let Some(frames) = frames {
+            // Replays end with a frame on the last second.
+            while !self.tick.is_multiple_of(HZ) {
+                self.advance();
+                if self.m.tick.is_multiple_of(4) {
+                    frames.push(self.sample());
+                }
             }
+            self.c.seconds = self.tick / HZ;
+            self.advance();
+            frames.push(self.sample());
         }
     }
-    // Replays end with a frame on the last second.
-    sim.c.seconds = sim.tick / HZ;
-    sim.advance();
-    frames.push(sim.sample());
-    Ok(sim.finish(frames))
 }

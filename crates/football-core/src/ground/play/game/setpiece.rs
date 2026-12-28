@@ -86,7 +86,7 @@ impl Match {
     pub(super) fn specialist(&self, team: usize) -> usize {
         self.field
             .ids(team)
-            .skip(5)
+            .filter(|&i| self.field.posts[i] > 4)
             .max_by(|&a, &b| self.skills[a].guile.total_cmp(&self.skills[b].guile))
             .unwrap()
     }
@@ -94,12 +94,23 @@ impl Match {
         if self.field.n != 11 {
             return None;
         }
-        match s.kind {
-            "corner" => Some(self.corner(s)),
-            "penalty" => Some(self.penalty(s)),
-            "free_kick" => self.free_kick(s),
-            _ => None,
+        let f = self.field;
+        let mut routine = match s.kind {
+            "corner" => self.corner(s),
+            "penalty" => self.penalty(s),
+            "free_kick" => self.free_kick(s)?,
+            _ => return None,
+        };
+        // Nobody does the job of a player who was sent off.
+        routine.jobs.retain(|j| !f.gone(j.player));
+        for job in &mut routine.jobs {
+            job.mark = job.mark.filter(|&i| !f.gone(i));
         }
+        if routine.plan.receiver.is_some_and(|i| f.gone(i)) {
+            let other = routine.jobs.iter().find(|j| j.player / f.n == s.team);
+            routine.plan.receiver = other.map(|j| j.player);
+        }
+        Some(routine)
     }
     fn corner(&self, s: Restart) -> Routine {
         let f = self.field;
@@ -110,18 +121,22 @@ impl Match {
         // Players on the ball side come first.
         let taker = f
             .ids(team)
-            .skip(5)
+            .filter(|&i| f.posts[i] > 4)
             .min_by(|&a, &b| {
                 let gap = |i: usize| (f.anchor(i).x - s.spot.x).abs();
                 gap(a).total_cmp(&gap(b))
             })
             .unwrap();
-        let mut others: Vec<_> = f.ids(team).skip(5).filter(|&i| i != taker).collect();
+        let mut others: Vec<_> = (5..11)
+            .map(|k| f.at(team, k))
+            .filter(|&i| i != taker)
+            .collect();
         others.sort_by(|&a, &b| {
-            let depth = |i: usize| f.anchor(i).dot(d);
+            // Those sent off come last, so their jobs fall away.
+            let depth = |i: usize| f.anchor(i).dot(d) - if f.gone(i) { 200. } else { 0. };
             depth(b).total_cmp(&depth(a))
         });
-        let back = |k: usize| team * f.n + k;
+        let back = |k: usize| f.at(team, k);
         // Centre backs come up for it. A counter team keeps one at home.
         let mut attack = vec![back(2)];
         let mut home = vec![back(1), back(4)];
@@ -186,19 +201,19 @@ impl Match {
         }
         // Defenders: one on the near post, one in front of it, the rest pick
         // up a runner. A counter team leaves two up the field.
-        let us = (1 - team) * f.n;
-        let full = if (f.anchor(us + 1).x - s.spot.x).abs() < f.x {
+        let us = |k: usize| f.at(1 - team, k);
+        let full = if (f.anchor(us(1)).x - s.spot.x).abs() < f.x {
             [1, 4]
         } else {
             [4, 1]
         };
-        jobs.push(hold(us + full[0], "guard", spot(0.8, 3.)));
-        jobs.push(hold(us + 6, "guard", spot(4.8, 2.6)));
-        jobs.push(hold(us + 9, "support", d * 6. - V::X * at * 4.));
+        jobs.push(hold(us(full[0]), "guard", spot(0.8, 3.)));
+        jobs.push(hold(us(6), "guard", spot(4.8, 2.6)));
+        jobs.push(hold(us(9), "support", d * 6. - V::X * at * 4.));
         let mut free = vec![2, 3, full[1], 5, 7, 8, 10];
         if self.styles[1 - team] == Style::Counter {
             free.pop();
-            jobs.push(hold(us + 10, "support", d * 10. + V::X * at * 9.));
+            jobs.push(hold(us(10), "support", d * 10. + V::X * at * 9.));
         }
         let runners: Vec<_> = jobs[..attack.len()].to_vec();
         for (r, k) in runners.iter().zip(&free) {
@@ -213,7 +228,7 @@ impl Match {
             let start = r.start + run * 0.45 + beside * 0.8;
             jobs.push(Job {
                 mark: Some(r.player),
-                ..hold(us + k, "mark", start)
+                ..hold(us(*k), "mark", start)
             });
         }
         for (k, p) in
@@ -221,7 +236,7 @@ impl Match {
                 .iter()
                 .zip([spot(16.5, -1.), spot(8., f.x - 16.5), spot(9., -3.)])
         {
-            jobs.push(hold(us + k, "guard", p));
+            jobs.push(hold(us(*k), "guard", p));
         }
         let (receiver, target) = match k {
             5 => (edge, arc),
@@ -300,7 +315,7 @@ impl Match {
     fn direct(&self, s: Restart, range: f32) -> Routine {
         let f = self.field;
         let d = f.dir(s.team);
-        let us = (1 - s.team) * f.n;
+        let us = |k: usize| f.at(1 - s.team, k);
         let taker = self.specialist(s.team);
         let near = if s.spot.x.abs() < 0.5 {
             1.
@@ -324,8 +339,8 @@ impl Match {
         let mut jobs: Vec<_> = [6, 5, 7, 9, 8]
             .iter()
             .zip(&wall)
-            .map(|(k, &p)| Job {
-                player: us + k,
+            .map(|(&k, &p)| Job {
+                player: us(k),
                 role: "wall",
                 start: p,
                 goal: p,
@@ -334,7 +349,7 @@ impl Match {
             .collect();
         let cover = d * (f.z - 0.7) - V::X * near * 0.9;
         jobs.push(Job {
-            player: us,
+            player: us(0),
             role: "keeper",
             start: cover,
             goal: cover,
@@ -364,17 +379,21 @@ impl Match {
         let f = self.field;
         let team = s.team;
         let d = f.dir(team);
-        let us = (1 - team) * f.n;
+        let us = |k: usize| f.at(1 - team, k);
         let at = if s.spot.x < 0. { -1. } else { 1. };
         let left = f.z - s.spot.dot(d);
         let taker = self.specialist(team);
         // Both teams line up level, never deeper than the ball allows.
         let line = (left - 3.).clamp(9., 17.);
         let spot = |depth: f32, x: f32| d * (f.z - depth) + V::X * at * x;
-        let mut attack = vec![team * f.n + 2, team * f.n + 3];
-        let mut others: Vec<_> = f.ids(team).skip(5).filter(|&i| i != taker).collect();
+        let mut attack = vec![f.at(team, 2), f.at(team, 3)];
+        let mut others: Vec<_> = (5..11)
+            .map(|k| f.at(team, k))
+            .filter(|&i| i != taker)
+            .collect();
         others.sort_by(|&a, &b| {
-            let depth = |i: usize| f.anchor(i).dot(d);
+            // Those sent off come last, so their jobs fall away.
+            let depth = |i: usize| f.anchor(i).dot(d) - if f.gone(i) { 200. } else { 0. };
             depth(b).total_cmp(&depth(a))
         });
         attack.extend(&others[..3]);
@@ -400,7 +419,7 @@ impl Match {
         for k in 0..5 {
             let a = jobs[k];
             jobs.push(Job {
-                player: us + markers[k],
+                player: us(markers[k]),
                 role: "mark",
                 start: spot(line, [3.5, -3., 0.2, 6.5, -6.5][k] + 0.3),
                 goal: a.goal,

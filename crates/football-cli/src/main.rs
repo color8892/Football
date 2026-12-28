@@ -129,6 +129,9 @@ struct Args {
     /// Repeatable kick variation for batches. 0 (default) is noise-free
     #[arg(long, requires = "size")]
     seed: Option<u32>,
+    /// Settle a draw with penalties. Matches of 45 minutes or more always do
+    #[arg(long, requires = "size")]
+    decide: bool,
     /// Learned penalties for both teams, from training/penalties.py
     #[arg(long, requires = "size")]
     penalties: Option<PathBuf>,
@@ -202,6 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     args.red_shape.unwrap_or_default(),
                 ],
                 seed: args.seed.unwrap_or_default(),
+                decide: args.decide,
             },
             args.replay.is_some(),
             [book.clone(), book],

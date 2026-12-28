@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GAIT = ROOT / "target/gait.bin"
 STYLES = ("counter", "press", "balanced", "wide")
 # Rare scenes such as an overhead kick need particular matches.
-SEEDS = (4, 5, 9, 13, 30, 51, 72, 141)
+SEEDS = (3, 4, 5, 55, 85, 95)
 
 
 def play(seed):

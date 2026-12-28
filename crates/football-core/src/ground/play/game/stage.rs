@@ -58,6 +58,7 @@ impl Match {
     }
     pub(super) fn stop(&mut self, call: Restart, ball: &mut RigidBody) {
         self.finish_hold();
+        self.show_cards(ball.translation());
         self.held = false;
         self.halt = Some(Halt {
             call,
@@ -68,6 +69,9 @@ impl Match {
         self.owner = None;
         ball.set_gravity_scale(1., true);
         for i in 0..self.players.len() {
+            if self.field.gone(i) {
+                continue;
+            }
             let keeper = i.is_multiple_of(self.field.n);
             self.roles[i] = if self.halt.is_some_and(|h| h.victim == Some(i)) {
                 "down"

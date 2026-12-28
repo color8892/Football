@@ -2421,11 +2421,12 @@ fn learned_penalties_are_checked_and_mixed_as_told() {
 fn a_shootout_takes_turns_at_one_goal() {
     let game = penalty::shootout([None, None], 5, 4).unwrap();
     let o = &game.outcome;
-    assert!(o.score.iter().all(|&s| s <= 5) && o.score.iter().sum::<u32>() >= 4);
+    assert_eq!(o.score, [0, 0]);
+    assert!(o.shootout.iter().all(|&s| s <= 5) && o.shootout.iter().sum::<u32>() >= 4);
     let kicks: Vec<_> = o.events.iter().filter(|e| e.kind == "shot").collect();
     assert!(kicks.len() >= 10);
     let goals = o.events.iter().filter(|e| e.kind == "goal").count() as u32;
-    assert_eq!(goals, o.score.iter().sum::<u32>());
+    assert_eq!(goals, o.shootout.iter().sum::<u32>());
     assert!(game.frames.iter().all(|f| f.players.len() == 22));
     // The viewer counts on it.
     assert_eq!(game.frames.len() as u32, game.options.seconds * 30 + 1);
@@ -2501,4 +2502,379 @@ fn a_penalty_taker_runs_up_and_the_keeper_answers_the_run() {
         ..shot(1., 0)
     };
     assert!(!beyond.valid());
+}
+
+fn full_match(seed: u32) -> Sim {
+    Sim::new(Options {
+        size: 11,
+        seconds: 5400,
+        seed,
+        ..Options::default()
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_team_closes_up_when_somebody_is_sent_off() {
+    for shape in [433, 442] {
+        let mut m = Match::new(Options {
+            size: 11,
+            shapes: [shape; 2],
+            ..Options::default()
+        });
+        for (k, i) in [3, 9, 6, 2].into_iter().enumerate() {
+            m.field.dismiss(i);
+            let f = m.field;
+            assert_eq!(f.lost(0), k as u32 + 1);
+            if k == 0 {
+                // A midfielder drops back for the centre back, not a winger.
+                assert!((5..8).contains(&f.at(0, 3)), "{shape}");
+            }
+            assert_eq!((f.ids(0).count(), f.ids(1).count()), (10 - k, 11));
+            assert!(f.ids(0).all(|j| j != i));
+            // Still four at the back and somebody up front, nobody twice.
+            let d = f.dir(0);
+            let depth = |j: usize| f.anchor(j).dot(d) / f.z;
+            let men: Vec<_> = f.ids(0).skip(1).collect();
+            let back = men.iter().filter(|&&j| depth(j) < -0.5).count();
+            assert_eq!(back, 4, "{shape} {k}");
+            assert!(men.iter().any(|&j| depth(j) > -0.1), "{shape} {k}");
+            for (n, &a) in men.iter().enumerate() {
+                assert!(
+                    men[..n]
+                        .iter()
+                        .all(|&b| f.anchor(a).distance(f.anchor(b)) > 5.)
+                );
+            }
+            let mut posts: Vec<_> = f.posts[..11].to_vec();
+            posts.sort_unstable();
+            assert!(posts.iter().enumerate().all(|(a, &b)| a == b as usize));
+        }
+    }
+}
+
+#[test]
+fn set_pieces_work_with_seven_players() {
+    let (_, id) = setup_pitch(Cross::default(), Some(52.5));
+    for team in 0..2 {
+        let mut m = Match::new(Options {
+            size: 11,
+            ..Options::default()
+        });
+        for i in [1, 3, 6, 9, 12, 16, 18, 21] {
+            m.field.dismiss(i);
+        }
+        let d = m.field.dir(team);
+        for t in 0..40 {
+            for (kind, spot) in [
+                ("corner", V::X * 34. + d * 52.5),
+                ("free_kick", d * 32.),
+                ("free_kick", d * 18. + V::X * 20.),
+                ("penalty", d * 41.5),
+                ("throw", V::X * 34.),
+                ("goal_kick", d * -47.),
+            ] {
+                let (mut w, _) = setup_pitch(Cross::default(), Some(52.5));
+                m.tick = 5000 + t * 97;
+                m.restart(Restart::new(kind, team, spot), &mut w.bodies[id]);
+                assert!(!m.field.gone(m.last));
+                if let Some(r) = &m.routine {
+                    assert!(r.jobs.iter().all(|j| !m.field.gone(j.player)));
+                    assert!(r.plan.receiver.is_none_or(|i| !m.field.gone(i)));
+                }
+                for i in (0..22).filter(|&i| m.field.gone(i)) {
+                    assert!(m.players[i].pos.x.abs() > 40. && m.roles[i] == "out");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cards_follow_the_offence() {
+    use referee::Card;
+    let scene = |cover: bool, depth: f32| {
+        let mut m = open_play();
+        let d = m.field.dir(0);
+        for r in &mut m.players {
+            r.pos = V::X * 30. - d * 20.;
+        }
+        let at = d * depth;
+        m.players[9] = Runner::new(at, d, 0);
+        m.players[9].vel = d * 6.;
+        m.players[13] = Runner::new(at - d * 0.4, d, 0);
+        m.players[11].pos = d * 52.;
+        if cover {
+            for j in [12, 14, 15] {
+                m.players[j].pos = at + d * 8. + V::X * (j as f32 - 14.) * 3.;
+            }
+        }
+        m.last = 9;
+        m.sight = (at + d * 0.4, d * 6.);
+        m
+    };
+    let count = |m: &mut Match, hit| {
+        let mut n = [0; 3];
+        for t in 0..1000 {
+            m.tick = 3000 + t * 7;
+            match m.judge(13, 9, hit) {
+                None => n[0] += 1,
+                Some(Card::Yellow) => n[1] += 1,
+                Some(Card::Red) => n[2] += 1,
+            }
+        }
+        n
+    };
+    // The last man, but not when it is a penalty anyway.
+    assert_eq!(count(&mut scene(false, 25.), 4.)[2], 1000);
+    assert_eq!(count(&mut scene(false, 40.), 4.)[2], 0);
+    // With others behind the ball it is a yellow at worst, unless violent.
+    let n = count(&mut scene(true, 25.), 4.);
+    assert!(n[2] == 0 && (5..120).contains(&n[1]), "{n:?}");
+    assert_eq!(count(&mut scene(true, 25.), 9.8)[2], 1000);
+    let hard = count(&mut scene(true, 25.), 8.);
+    assert!(hard[1] > n[1] + 100, "{hard:?} {n:?}");
+    // Again and again costs a card, but a booked player gets the benefit.
+    let mut m = scene(true, 25.);
+    m.notes.fouls[13] = 6;
+    let often = count(&mut m, 4.);
+    assert!(often[1] > n[1] + 300, "{often:?}");
+    m.notes.booked = 1 << 13;
+    let again = count(&mut m, 4.);
+    assert!(again[1] < often[1] / 2 + 60, "{again:?}");
+}
+
+#[test]
+fn two_yellows_are_a_red_and_the_player_leaves_at_the_restart() {
+    use referee::Card;
+    let mut sim = full_match(3);
+    for _ in 0..400 {
+        sim.advance();
+    }
+    let spot = V::Z * 3.;
+    for (k, cards) in [(1, vec![Card::Yellow]), (2, vec![Card::Yellow])] {
+        sim.m.notes.due = cards.into_iter().map(|c| (14, c)).collect();
+        sim.next = Some(Restart::new("throw", 0, V::X * 34. + spot));
+        assert!(!sim.m.field.gone(14));
+        sim.advance();
+        assert_eq!(sim.m.data.mechanics.yellows, [0, k]);
+        assert_eq!(sim.m.data.mechanics.reds, [0, k - 1]);
+        assert_eq!(sim.m.field.gone(14), k == 2);
+    }
+    // A keeper sent off: another one comes on and an outfield player leaves.
+    sim.m.notes.due = vec![(0, Card::Red)];
+    sim.next = Some(Restart::new("throw", 1, V::X * 34. + spot));
+    sim.advance();
+    let f = sim.m.field;
+    assert!(!f.gone(0) && f.lost(0) == 1 && sim.m.data.mechanics.subs[0] == 1);
+    // Never fewer than seven.
+    sim.m.notes.due = (15..22).map(|i| (i, Card::Red)).collect();
+    sim.next = Some(Restart::new("throw", 1, V::X * 34. + spot));
+    sim.advance();
+    assert_eq!(sim.m.field.ids(1).count(), 7);
+    // The match goes on, and nobody who left touches the ball again.
+    let (gone, from) = (sim.m.field.out, sim.m.data.contacts.len());
+    for _ in 0..90 * HZ {
+        sim.advance();
+    }
+    let after = &sim.m.data.contacts[from..];
+    assert!(after.len() > 50 && after.iter().all(|c| gone & (1 << c.player) == 0));
+}
+
+#[test]
+fn a_booked_player_keeps_a_distance() {
+    let mut m = open_play();
+    m.owner = Some(9);
+    m.players[9].pos = V::ZERO;
+    m.players[9].vel = V::ZERO;
+    m.players[13].pos = V::X * 2.;
+    assert_eq!(m.careful(13, 7.), 7.);
+    m.notes.booked = 1 << 13 | 1 << 5;
+    assert!(m.careful(13, 7.) < 3.);
+    assert_eq!(m.careful(5, 7.), 7.);
+    m.players[13].pos = V::X * 5.;
+    assert_eq!(m.careful(13, 7.), 7.);
+}
+
+#[test]
+fn a_full_match_has_changes_added_time_and_a_winner() {
+    let games = std::thread::scope(|s| {
+        let runs: Vec<_> = (1..=8)
+            .map(|seed| {
+                s.spawn(move || {
+                    let mut sim = full_match(seed);
+                    while !sim.done() {
+                        sim.advance();
+                        assert!(sim.m.notes.subs.iter().all(|&n| n <= 5));
+                        assert!(sim.m.notes.windows.iter().all(|&n| n <= 3));
+                    }
+                    let end = sim.tick - 1;
+                    sim.settle(None);
+                    (end, sim.finish(Vec::new()).outcome)
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|r| r.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for (end, o) in games {
+        let [a, b] = o.added;
+        assert!((60..=600).contains(&a) && (60..=600).contains(&b));
+        assert_eq!(end, (5400 + a + b) * HZ);
+        let half = o.events.iter().find(|e| e.kind == "halftime").unwrap();
+        assert_eq!(half.tick, (2700 + a) * HZ);
+        let subs: Vec<_> = o.events.iter().filter(|e| e.kind == "sub").collect();
+        assert!(!subs.is_empty() && subs.iter().all(|e| e.tick >= 5400 * HZ * 3 / 5));
+        let side = |s: [u32; 2]| usize::from(s[1] > s[0]);
+        if o.score[0] == o.score[1] {
+            assert_ne!(o.shootout[0], o.shootout[1]);
+            assert_eq!(o.winner, Some(side(o.shootout)));
+        } else {
+            assert_eq!((o.shootout, o.winner), ([0, 0], Some(side(o.score))));
+        }
+    }
+    // Short matches keep to the clock.
+    let o = simulate(
+        Options {
+            size: 11,
+            ..Options::default()
+        },
+        false,
+    )
+    .unwrap()
+    .outcome;
+    assert_eq!((o.added, o.events.last().unwrap().tick), ([0, 0], 60 * HZ));
+}
+
+#[test]
+fn a_shootout_ends_when_it_is_decided() {
+    use penalty::decided;
+    // Three behind with three to come, then with two.
+    assert!(!decided([3, 0], 5, 5));
+    assert!(decided([3, 0], 6, 5));
+    // The first side has one left, the second two.
+    assert!(decided([0, 2], 7, 5) && !decided([2, 0], 7, 5));
+    // The second side still has its fifth.
+    assert!(!decided([4, 3], 9, 5));
+    assert!(decided([4, 2], 8, 5) && decided([5, 3], 9, 5));
+    assert!(!decided([4, 4], 10, 5));
+    // Sudden death: both have to have taken one.
+    assert!(!decided([5, 4], 11, 5) && decided([5, 4], 12, 5) && !decided([5, 5], 12, 5));
+    // A drawn short match, with a replay the viewer accepts.
+    let c = Options {
+        size: 11,
+        seconds: 4,
+        decide: true,
+        ..Options::default()
+    };
+    let game = simulate(c, true).unwrap();
+    let o = &game.outcome;
+    assert_eq!(o.score, [0, 0]);
+    assert_ne!(o.shootout[0], o.shootout[1]);
+    assert_eq!(game.frames.len() as u32, game.options.seconds * 30 + 1);
+    // Either side can win it.
+    let won = |seed| {
+        let o = simulate(Options { seed, ..c }, false).unwrap().outcome;
+        assert_eq!(o.winner, Some(usize::from(o.shootout[1] > o.shootout[0])));
+        o.winner.unwrap()
+    };
+    let red: usize = (1..=12).map(won).sum();
+    assert!((1..12).contains(&red), "{red}");
+    // Different players take them, and they do not count as shots in the match.
+    let mut takers: Vec<_> = o
+        .events
+        .iter()
+        .filter(|e| e.kind == "penalty")
+        .map(|e| e.player)
+        .collect();
+    assert!(takers.len() >= 6);
+    takers.truncate(20);
+    let n = takers.len();
+    takers.sort_unstable();
+    takers.dedup();
+    assert_eq!(takers.len(), n);
+    assert_eq!(o.shots, [0, 0]);
+    assert!(
+        simulate(Options { decide: false, ..c }, false)
+            .unwrap()
+            .outcome
+            .winner
+            .is_none()
+    );
+}
+
+#[test]
+fn a_ball_played_back_is_taken_with_the_feet() {
+    let play = |by: usize| {
+        let mut m = open_play();
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let d = m.field.dir(0);
+        for (i, r) in m.players.iter_mut().enumerate() {
+            r.pos = V::X * (i as f32 * 1.2 - 13.) + d * 25.;
+        }
+        m.players[0] = Runner::new(d * -51., d, 0);
+        let from = d * -33. + V::X * 4.;
+        m.players[by].pos = from - d * 0.3 * if by < 11 { -1. } else { 1. };
+        let ball = &mut world.bodies[id];
+        ball.set_translation(from + UP * R, true);
+        ball.set_linvel(V::ZERO, true);
+        ball.set_angvel(V::ZERO, true);
+        m.last = by;
+        m.tick = 1000;
+        let plan = Plan {
+            kind: "pass",
+            target: d * -50.5,
+            receiver: (by < 11).then_some(0),
+        };
+        m.kick(ball, by, plan);
+        assert_eq!(m.fed, (by < 11).then_some(0));
+        let mut old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+        for _ in 0..3 * HZ {
+            m.tick += 1;
+            if m.live(&mut world, id, &mut old).is_some() || m.owner.is_some() {
+                break;
+            }
+        }
+        let hands = m
+            .data
+            .contacts
+            .iter()
+            .any(|c| c.player == 0 && c.part.contains("glove"));
+        (m.owner, hands, m.data.mechanics.back_passes[0])
+    };
+    assert_eq!(play(3), (Some(0), false, 1));
+    // An opponent's ball may be handled.
+    let (_, hands, back) = play(14);
+    assert!(hands && back == 0);
+}
+
+#[test]
+fn a_closed_down_defender_can_use_the_keeper() {
+    let mut m = open_play();
+    let d = m.field.dir(0);
+    for (i, r) in m.players.iter_mut().enumerate() {
+        r.pos = d * 30. + V::X * (i as f32 * 1.2 - 13.);
+    }
+    let p = d * -30. + V::X * 10.;
+    m.players[0].pos = d * -51.;
+    m.players[2].pos = p;
+    m.players[20].pos = p + d * 1.5;
+    let plan = Plan {
+        kind: "carry",
+        target: p,
+        receiver: None,
+    };
+    let back = m.back_pass(2, p, plan).unwrap();
+    assert_eq!(back.receiver, Some(0));
+    // Past the post if everybody misses it.
+    let way = (back.target - p).normalize();
+    let x = (p + way * ((-52.5 - p.dot(d)) / way.dot(d))).x;
+    assert!(x > 4., "{x}");
+    // Not with an opponent close to the keeper, or without pressure.
+    m.players[21].pos = d * -46.;
+    assert!(m.back_pass(2, p, plan).is_none());
+    m.players[21].pos = d * 30.;
+    m.players[20].pos = p + d * 9.;
+    assert!(m.back_pass(2, p, plan).is_none());
 }

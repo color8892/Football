@@ -24,6 +24,38 @@ impl Match {
             && far < 4.6 * t + 0.4)
             .then_some(hands)
     }
+    /// Closed down near the own goal with nothing better on: the keeper is
+    /// always behind the ball.
+    pub(super) fn back_pass(&self, i: usize, p: V, plan: Plan) -> Option<Plan> {
+        let f = self.field;
+        let team = i / f.n;
+        let d = f.dir(team);
+        let poor = plan.kind != "pass" || f.lane(p, plan.target, team, &self.players) < 0.6;
+        if self.held || i.is_multiple_of(f.n) || !poor || p.dot(d) > -0.1 * f.z {
+            return None;
+        }
+        let keeper = self.players[team * f.n].pos;
+        // Wide of the far post if the keeper misses it.
+        let way = (keeper - p).normalize_or(-d);
+        let far = (f.z + p.dot(d)) / (-way.dot(d)).max(0.2);
+        let x = (p + way * far).x;
+        let aim = p + way * far + V::X * (if p.x > 0. { 4.6 } else { -4.6 } - x);
+        let target = p + (aim - p).normalize_or(way) * keeper.distance(p);
+        let near = |at: V| {
+            f.ids(1 - team)
+                .map(|j| self.players[j].pos.distance(at))
+                .fold(30., f32::min)
+        };
+        (near(p) < 3.
+            && (7.0..30.).contains(&target.distance(p))
+            && near(target) > 9.
+            && f.lane(p, target, team, &self.players) > 1.)
+            .then_some(Plan {
+                kind: "pass",
+                target,
+                receiver: Some(team * f.n),
+            })
+    }
     /// Roll it out, throw it, or kick it long: depends on who is free and on
     /// how the team wants to play.
     pub(super) fn distribute(&self, i: usize, p: V) -> Option<Plan> {

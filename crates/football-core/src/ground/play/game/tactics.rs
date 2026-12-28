@@ -27,8 +27,10 @@ pub(super) struct Plan {
 impl Pitch {
     pub fn anchor(self, i: usize) -> V {
         let team = i / self.n;
-        let k = i % self.n;
-        let (x, d) = if self.shapes[team] == 321 {
+        let k = self.posts[i] as usize;
+        let (x, d) = if let Some(at) = self.short(team, k, self.lost(team)) {
+            at
+        } else if self.shapes[team] == 321 {
             [
                 (0., -0.94),
                 (-0.6, -0.54),

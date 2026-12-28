@@ -307,10 +307,16 @@ func update_pose():
 	var u:=0. if cuts.has(j) else cursor-i
 	var a=data.frames[i]
 	var b=data.frames[j]
+	var men:=[0,0]
 	for k in squad.size():
 		squad[k].pose_match(a.players[k],b.players[k],u,i+u,plan,k)
+		# Those sent off wait far outside and are not shown.
+		squad[k].visible=absf(a.players[k].points[2][0])<data.pitch.x+6.
+		men[k/int(data.pitch.n)]+=int(squad[k].visible)
 	for k in dressed.size():
 		dressed[k].follow(squad[k])
+		dressed[k].visible=squad[k].visible
+		blobs[k].visible=squad[k].visible
 		blobs[k].position=dressed[k].position+Vector3.UP*0.015
 	ball.position=xyz(a.ball).lerp(xyz(b.ball),u)
 	# A ball in the hands moves with the hands on screen. The rules also put it
@@ -335,15 +341,23 @@ func update_pose():
 	shade.position=Vector3(ball.position.x,0.02,ball.position.z)
 	place_camera()
 	var scores:=[0,0]
+	var spots:=[0,0]
+	var decider:=false
 	var last:="READY"
 	for e in data.outcome.events:
 		if e.tick>cursor*4:
 			break
 		if e.kind=="goal":
-			scores[int(e.team)]+=1
+			(spots if decider else scores)[int(e.team)]+=1
+		decider=decider or e.kind=="shootout"
 		last=e.kind.to_upper().replace("_"," ")
+		if e.kind in ["yellow","red","sub"]:
+			last="%s   %s %02d"%[{"yellow":"YELLOW CARD","red":"RED CARD","sub":"SUBSTITUTE"}[e.kind],"RED" if e.team else "BLUE",int(e.player)%int(data.pitch.n)+1]
 	clock_label.text="BLUE   %d    –    %d   RED       %02d:%02d"%[scores[0],scores[1],int(cursor/1800.),int(cursor/30.)%60]
-	banner.text="%d v %d    /    %03d   ·   %03d"%[data.pitch.n,data.pitch.n,data.pitch.shapes[0],data.pitch.shapes[1]]
+	if decider:
+		clock_label.text="BLUE   %d    –    %d   RED       PENALTIES   %d – %d"%(scores+spots)
+	banner.visible=not decider
+	banner.text="%d v %d    /    %03d   ·   %03d"%[men[0],men[1],data.pitch.shapes[0],data.pitch.shapes[1]]
 	status.text=last if showing.is_empty() else "%d/%d  %s"%[page+1,gallery.size(),showing.move.clip]
 	progress.size.x=1280*cursor/(data.frames.size()-1)
 	readout.text="%s    /    %s   vs   %s     /     %s"%["PAUSED" if paused else "%.2fx"%speed,data.options.blue.to_upper(),data.options.red.to_upper(),"FREE BALL" if a.owner==null else "PLAYER %02d    ENERGY %d%%"%[a.owner+1,roundi(a.energy[int(a.owner)]*100)]]

@@ -33,7 +33,8 @@ pub(super) fn chance(a: u32, b: usize, c: usize) -> f32 {
 impl Pitch {
     /// Wingers are quick and tricky, centre backs slower and hard to fool.
     /// Shirt numbers add a small personal difference.
-    pub fn skill(self, i: usize) -> Skill {
+    /// `who` tells substitutes apart.
+    pub fn skill(self, i: usize, who: u32) -> Skill {
         if i.is_multiple_of(self.n) {
             return Skill {
                 pace: 1.,
@@ -52,7 +53,7 @@ impl Pitch {
             (_, _, true) => (1.03, 0.95, 1.05),
             _ => (0.95, 0.8, 1.2),
         };
-        let own = |k| chance(17, i % self.n, k) - 0.5;
+        let own = |k| chance(17 + who, i % self.n, k) - 0.5;
         Skill {
             pace: pace + own(1) * 0.05,
             guile: guile + own(2) * 0.2,
@@ -110,7 +111,7 @@ impl Match {
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .filter(|x| x.0 > 1.5)?
             .1;
-        let edge = f.skill(i).guile - f.skill(victim).grit;
+        let edge = self.skills[i].guile - self.skills[victim].grit;
         Some(Feint {
             player: i,
             victim,
