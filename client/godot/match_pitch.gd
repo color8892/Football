@@ -2,8 +2,10 @@ extends "res://lab.gd"
 
 var squad:Array=[]
 var cuts:Dictionary={}
-var clock_label:Label
-var banner:Label
+const Stadium=preload("res://stadium.gd")
+const Hud=preload("res://hud.gd")
+var stadium:Node3D
+var hud:CanvasLayer
 var total:=false
 var match_bank:Dictionary
 var plan:RefCounted
@@ -34,21 +36,23 @@ func _ready():
 	camera.projection=Camera3D.PROJECTION_ORTHOGONAL
 	var w:=float(data.pitch.x)
 	var z:=float(data.pitch.z)
-	# Grass around the pitch, for those who walk off.
-	box(Vector3(0,-0.1,0),Vector3(2*w+22,0.12,2*z+24),Color("#144f3f"))
-	for j in 16:
-		box(Vector3(0,-0.06,(j-7.5)*(z+3)/8),Vector3(2*w+8,0.12,(z+3)/8),Color("#186952") if j%2 else Color("#1b7459"))
-	var chalk:=Color("#d0e7d9")
+	stadium=Stadium.new(data.pitch,data.outcome.events)
+	add_child(stadium)
+	var chalk:=Color("#e6eee2")
 	box(Vector3.ZERO,Vector3(2*w,0.02,0.10),chalk)
-	for j in 80:
-		var a:=TAU*j/80
-		var line:=box(Vector3(9.15*cos(a),0.01,9.15*sin(a)),Vector3(0.09,0.02,0.73),chalk)
-		line.rotation.y=-a
+	arc(Vector3.ZERO,9.15,0.,TAU,chalk)
+	disc(Vector3.ZERO,0.14,chalk)
 	for s in [-1,1]:
 		box(Vector3(s*w,0,0),Vector3(0.1,0.02,2*z),chalk)
 		box(Vector3(0,0,s*z),Vector3(2*w,0.02,0.1),chalk)
-		box(Vector3(0,0.01,s*(z-11)),Vector3(0.26,0.02,0.26),ICE)
+		disc(Vector3(0,0,s*(z-11)),0.12,chalk)
 		var area:=Vector2(13,12) if data.pitch.n==7 else Vector2(20.16,16.5)
+		if area.y>11.:
+			var half:=acos(clampf((area.y-11.)/9.15,0.,1.))
+			arc(Vector3(0,0,s*(z-11)),9.15,-s*PI/2-half,-s*PI/2+half,chalk)
+		for edge in [-1,1]:
+			var from:=atan2(-s,-edge)
+			arc(Vector3(edge*w,0,s*z),1.,from-PI/4,from+PI/4,chalk)
 		for rect in [Vector2(9.16,5.5),area]:
 			box(Vector3(0,0,s*(z-rect.y)),Vector3(2*rect.x,0.02,0.09),chalk)
 			for edge in [-1,1]:
@@ -56,9 +60,14 @@ func _ready():
 		for edge in [-1,1]:
 			box(Vector3(edge*3.71,1.22,s*z),Vector3(0.1,2.44,0.1),ICE)
 			box(Vector3(edge*3.71,2.44,s*(z+0.75)),Vector3(0.05,0.05,1.5),chalk)
+			for j in 4:
+				box(Vector3(edge*3.71,1.22,s*(z+0.3*(j+1))),Vector3(0.02,2.44,0.02),chalk)
+			for j in 8:
+				box(Vector3(edge*3.71,j*0.305,s*(z+0.75)),Vector3(0.02,0.02,1.5),chalk)
 		box(Vector3(0,2.49,s*z),Vector3(7.52,0.1,0.1),ICE)
 		for j in 23:
 			box(Vector3((j-11)*0.334,1.22,s*(z+1.5)),Vector3(0.022,2.44,0.022),chalk)
+			box(Vector3((j-11)*0.334,2.44,s*(z+0.75)),Vector3(0.02,0.02,1.5),chalk)
 		for j in 9:
 			box(Vector3(0,j*0.305,s*(z+1.5)),Vector3(7.4,0.022,0.022),chalk)
 	match_bank=FileAccess.open("res://motion.bin",FileAccess.READ).get_var()
@@ -67,8 +76,7 @@ func _ready():
 		match_bank.merge(FileAccess.open("res://captured.bin",FileAccess.READ).get_var())
 	# The character model is a local file. Without it the simple figures play.
 	var dress:PackedScene=load("res://player.scn") if FileAccess.file_exists("res://player.scn") and not args.has("--simple") else null
-	if dress!=null:
-		light()
+	light()
 	for i in int(data.pitch.n)*2:
 		var one:=figure(dress,i,i)
 		squad.append(one[0])
@@ -93,15 +101,8 @@ func _ready():
 				box(Vector3(s*(w+4.6),0.2,6.+k*2.6),Vector3(0.35,0.4,0.08),INK)
 	if not args.has("--no-poses"):
 		plan.recorded=Recorded.open(path+".pose",data,FileAccess.get_file_as_bytes(path).size())
-	panel(0,0,1280,66,INK)
-	panel(0,657,1280,63,INK)
-	panel(35,20,5,26,MINT)
-	clock_label=label_at(55,16,22,"")
-	banner=label_at(465,19,19,"",MINT)
-	status=label_at(885,19,18,"",AMBER)
-	readout=label_at(35,676,15,"")
-	label_at(595,676,15,"C Pitch   N / B Moves   P Set piece   U Change   Space Pause   ← / → Frame   R Replay   S Speed")
-	progress=panel(0,654,1,3,MINT)
+	hud=Hud.new(data.pitch)
+	add_child(hud)
 	update_pose()
 	if args.has("--check"):
 		paused=true
@@ -178,6 +179,21 @@ func _ready():
 		print("CLIPS ",JSON.stringify(names))
 		print("MATCH OK ",squad.size()," players, ",data.frames.size()," frames")
 		get_tree().quit()
+
+func arc(at:Vector3,radius:float,from:float,to:float,color:Color):
+	var parts:=maxi(6,int((to-from)*radius/0.7))
+	var width:=(to-from)*radius/parts
+	for j in parts:
+		var a:=from+(to-from)*(j+0.5)/parts
+		var line:=box(at+Vector3(radius*cos(a),0.,radius*sin(a)),Vector3(0.09,0.02,width+0.01),color)
+		line.rotation.y=-a
+
+func disc(at:Vector3,radius:float,color:Color):
+	var shape:=CylinderMesh.new()
+	shape.top_radius=radius
+	shape.bottom_radius=radius
+	shape.height=0.02
+	mesh(shape,at,color)
 
 func figure(dress:PackedScene,i:int,look:int)->Array:
 	var n:=int(data.pitch.n)
@@ -283,6 +299,7 @@ func _unhandled_key_input(e):
 		return
 	match e.keycode:
 		KEY_C: total=not total
+		KEY_H: hud.turn_keys()
 		KEY_N: next_move(1)
 		KEY_B: next_move(-1)
 		KEY_P: next_set_piece()
@@ -374,7 +391,7 @@ func place_camera():
 	target.z=clampf(target.z,-data.pitch.z+8,data.pitch.z-8)
 	var stage:=staging()
 	target=target.lerp(stage[1]+Vector3.UP,stage[0])
-	camera.position=target+Vector3(25,12,0)*lerpf(1.,1.42,stage[0])
+	camera.position=target+Vector3(26.5,9.6,0)*lerpf(1.,1.42,stage[0])
 	camera.look_at(target)
 
 func update_pose():
@@ -421,23 +438,58 @@ func update_pose():
 	var scores:=[0,0]
 	var spots:=[0,0]
 	var decider:=false
-	var last:="READY"
+	var news:=""
+	var since:=INF
 	for e in data.outcome.events:
 		if e.tick>cursor*4:
 			break
 		if e.kind=="goal":
 			(spots if decider else scores)[int(e.team)]+=1
 		decider=decider or e.kind=="shootout"
-		last=e.kind.to_upper().replace("_"," ")
-		if e.kind=="countdown":
-			last="COUNTDOWN   %d"%maxi(0,5-int((cursor*4-e.tick)/120.))
-		if e.kind in ["yellow","red","sub"]:
-			last="%s   %s %02d"%[{"yellow":"YELLOW CARD","red":"RED CARD","sub":"SUBSTITUTE"}[e.kind],"RED" if e.team else "BLUE",int(e.player)%int(data.pitch.n)+1]
-	clock_label.text="BLUE   %d    –    %d   RED       %02d:%02d"%[scores[0],scores[1],int(cursor/1800.),int(cursor/30.)%60]
+		var told:=headline(e)
+		if told!="":
+			news=told
+			since=cursor/30.-e.tick/120.
+	stadium.show_at(cursor/30.,camera)
+	hud.clock.text="%02d:%02d"%[int(cursor/1800.),int(cursor/30.)%60]
+	hud.score.text="%d - %d"%[scores[0],scores[1]]
 	if decider:
-		clock_label.text="BLUE   %d    –    %d   RED       PENALTIES   %d – %d"%(scores+spots)
-	banner.visible=not decider
-	banner.text="%d v %d    /    %03d   ·   %03d"%[men[0],men[1],data.pitch.shapes[0],data.pitch.shapes[1]]
-	status.text=last if showing.is_empty() else "%d/%d  %s"%[page+1,gallery.size(),showing.move.clip]
-	progress.size.x=1280*cursor/(data.frames.size()-1)
-	readout.text="%s    /    %s   vs   %s     /     %s"%["PAUSED" if paused else "%.2fx"%speed,data.options.blue.to_upper(),data.options.red.to_upper(),"FREE BALL" if a.owner==null else "PLAYER %02d    ENERGY %d%%"%[a.owner+1,roundi(a.energy[int(a.owner)]*100)]]
+		hud.clock.text="PENS"
+		hud.score.text="%d - %d"%[spots[0],spots[1]]
+	if not showing.is_empty():
+		hud.tell("%d/%d  %s"%[page+1,gallery.size(),showing.move.clip],1.)
+	else:
+		hud.tell(news,1.-smoothstep(3.6,4.2,since))
+	var dots:=[]
+	for k in squad.size():
+		var p:Vector3=xyz(a.players[k].points[2]).lerp(xyz(b.players[k].points[2]),u)
+		dots.append(Vector2(p.x,p.z) if squad[k].visible else null)
+	hud.map.men=dots
+	hud.map.ball=Vector2(ball.position.x,ball.position.z)
+	hud.map.holder=-1 if a.owner==null else int(a.owner)
+	hud.map.visible=not total
+	hud.map.queue_redraw()
+	var held:bool=a.owner!=null
+	hud.stamina.visible=held
+	hud.stamina_back.visible=held
+	hud.holder.text=""
+	if held:
+		var n:=int(data.pitch.n)
+		hud.holder.text="%s  %d"%["RED" if a.owner>=n else "BLUE",int(a.owner)%n+1]
+		hud.stamina.size.x=120.*a.energy[int(a.owner)]
+	hud.note.text=("PAUSED" if paused else "" if speed==1. else "%.2fx"%speed)
+	if men[0]!=men[1]:
+		hud.note.text="%d v %d   "%men+hud.note.text
+	hud.bar.size.x=1280*cursor/(data.frames.size()-1)
+
+# What the scoreboard announces. Ordinary passes and touches stay unsaid.
+func headline(e:Dictionary)->String:
+	var side:String="RED" if e.team else "BLUE"
+	match e.kind:
+		"goal": return "GOAL   "+side
+		"yellow","red","sub":
+			return "%s   %s %d"%[{"yellow":"YELLOW CARD","red":"RED CARD","sub":"SUBSTITUTE"}[e.kind],side,int(e.player)%int(data.pitch.n)+1]
+		"countdown": return "COUNTDOWN   %d"%maxi(0,5-int((cursor*4-e.tick)/120.))
+		"kickoff","halftime","fulltime","corner","penalty","offside","free_kick","shootout","injury":
+			return e.kind.to_upper().replace("_"," ")
+	return ""

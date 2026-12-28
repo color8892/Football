@@ -29,6 +29,7 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | P | 下一個定位球 |
 | U | 下一次離場或上場 |
 | N / B | 逐一看動作 |
+| H | 顯示或隱藏按鍵說明 |
 
 ## 常用指令
 
