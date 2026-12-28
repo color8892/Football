@@ -2257,3 +2257,169 @@ fn an_order_the_other_way_at_full_pace_is_a_hard_turn() {
     m.pilot[9] = order(1., 0., false);
     assert!(m.ordered_swerve(9).is_none());
 }
+
+#[test]
+fn penalty_choices_matter_as_on_the_pitch() {
+    use penalty::{Dive, Ending, Shot, duel};
+    let rate = |shot: Shot, dive: Dive| {
+        let goals = (1..=150).filter(|&s| duel(Some(shot), Some(dive), s) == Ending::Goal);
+        goals.count() as f32 / 150.
+    };
+    let shot = |x, y, time, look| Shot { x, y, time, look };
+    let dive = |x, lead| Dive {
+        x,
+        lead,
+        wait: false,
+    };
+    let low = shot(2.6, 0.3, 0.5, false);
+    // The right side saves many, the wrong one hardly any.
+    assert!(rate(low, dive(2.6, 24)) < 0.45);
+    assert!(rate(low, dive(-2.6, 24)) > 0.85);
+    // Down the middle beats a dive but not a keeper who stays.
+    let middle = shot(0., 0.3, 0.5, false);
+    assert!(rate(middle, dive(2.6, 24)) > 0.7);
+    // Not under the gloves either.
+    assert!(rate(middle, dive(0., 0)) < 0.3);
+    assert!(rate(shot(0., 1., 0.5, false), dive(0., 0)) < 0.15);
+    // Leaving early gives the side away to somebody who is watching.
+    let look = shot(2.6, 0.3, 0.55, true);
+    for side in [2.6, -2.6] {
+        assert!(rate(look, dive(side, 40)) > 0.8);
+    }
+    // Power into the top corner often goes over.
+    assert!(rate(shot(3.2, 2.1, 0.42, false), dive(-2.6, 12)) < 0.6);
+    // Low beside the post: the harder, the more often past it.
+    let past = |time| {
+        let shot = Some(shot(3.2, 0.25, time, false));
+        let wide = (1..=300).filter(|&s| duel(shot, Some(dive(-2.6, 12)), s) == Ending::Wide);
+        wide.count()
+    };
+    let (hard, soft) = (past(0.42), past(0.65));
+    assert!(hard > soft + 40, "{hard} {soft}");
+    // The same kick always ends the same way.
+    assert_eq!(duel(None, None, 9), duel(None, None, 9));
+}
+
+#[test]
+fn a_waiting_keeper_moves_only_once_the_ball_is_seen() {
+    use penalty::{Book, Dive, Shot};
+    let shot = Shot {
+        x: 2.,
+        y: 0.4,
+        time: 0.6,
+        look: false,
+    };
+    let dive = Dive {
+        x: 0.,
+        lead: 0,
+        wait: true,
+    };
+    let mut sim = Sim::new(Options {
+        size: 11,
+        seed: 3,
+        ..Options::default()
+    })
+    .unwrap();
+    sim.m.books = [0, 1].map(|_| {
+        Some(Book {
+            shots: vec![(shot, 1.)],
+            dives: vec![(dive, 1.)],
+        })
+    });
+    let d = sim.m.field.dir(0);
+    sim.next = Some(Restart::new("penalty", 0, d * (sim.m.field.z - 11.)));
+    while sim.m.routine.as_ref().is_none_or(|r| r.kicked.is_none()) {
+        sim.advance();
+    }
+    let kicked = sim.m.tick;
+    let mut moved = None;
+    for _ in 0..70 {
+        sim.advance();
+        if moved.is_none() && sim.m.players[11].pos.x.abs() > 0.05 {
+            moved = Some(sim.m.tick - kicked);
+            assert!(sim.m.players[11].pos.x * d.z > 0.);
+        }
+    }
+    assert!((24..45).contains(&moved.unwrap()), "{moved:?}");
+}
+
+#[test]
+fn learned_penalties_are_checked_and_mixed_as_told() {
+    use penalty::{Book, Dive, Shot};
+    let shot = |x| Shot {
+        x,
+        y: 0.4,
+        time: 0.5,
+        look: false,
+    };
+    let dive = Dive {
+        x: 1.,
+        lead: 24,
+        wait: false,
+    };
+    let good = Book {
+        shots: vec![(shot(2.), 3.), (shot(-1.), 1.)],
+        dives: vec![(dive, 1.)],
+    };
+    assert!(good.clone().checked().is_ok());
+    assert!(Book::default().checked().is_err());
+    for bad in [shot(f32::NAN), shot(9.)] {
+        let shots = vec![(bad, 1.)];
+        assert!(
+            Book {
+                shots,
+                ..good.clone()
+            }
+            .checked()
+            .is_err()
+        );
+    }
+    for weight in [-1., f32::NAN] {
+        let dives = vec![(dive, weight)];
+        assert!(
+            Book {
+                dives,
+                ..good.clone()
+            }
+            .checked()
+            .is_err()
+        );
+    }
+    let mut m = open_play();
+    m.books = [Some(good), None];
+    for team in 0..2 {
+        let d = m.field.dir(team);
+        let mut right = 0;
+        for t in 0..1000 {
+            m.tick = 5000 + t * 13;
+            let r = m.penalty(Restart::new("penalty", team, d * (m.field.z - 11.)));
+            let x = r.plan.target.x * d.z;
+            right += u32::from((x - 2.).abs() < 0.01);
+            assert_eq!(r.lead, if team == 1 { 24 } else { 12 });
+        }
+        // Three out of four for the side that learned it.
+        assert!(
+            if team == 0 {
+                (690..810).contains(&right)
+            } else {
+                right == 0
+            },
+            "{right}"
+        );
+    }
+}
+
+#[test]
+fn a_shootout_takes_turns_at_one_goal() {
+    let game = penalty::shootout([None, None], 5, 4).unwrap();
+    let o = &game.outcome;
+    assert!(o.score.iter().all(|&s| s <= 5) && o.score.iter().sum::<u32>() >= 4);
+    let kicks: Vec<_> = o.events.iter().filter(|e| e.kind == "shot").collect();
+    assert!(kicks.len() >= 10);
+    let goals = o.events.iter().filter(|e| e.kind == "goal").count() as u32;
+    assert_eq!(goals, o.score.iter().sum::<u32>());
+    assert!(game.frames.iter().all(|f| f.players.len() == 22));
+    // The viewer counts on it.
+    assert_eq!(game.frames.len() as u32, game.options.seconds * 30 + 1);
+    assert!(penalty::shootout([None, None], 0, 1).is_err());
+}

@@ -129,6 +129,9 @@ struct Args {
     /// Repeatable kick variation for batches. 0 (default) is noise-free
     #[arg(long, requires = "size")]
     seed: Option<u32>,
+    /// Learned penalties for both teams, from training/penalties.py
+    #[arg(long, requires = "size")]
+    penalties: Option<PathBuf>,
     /// Write a replay for Godot
     #[arg(long)]
     replay: Option<PathBuf>,
@@ -180,7 +183,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(size) = args.size {
         use football_core::ground::play::game::*;
-        let game = simulate(
+        let book = match &args.penalties {
+            Some(path) => {
+                let book: penalty::Book = serde_json::from_slice(&std::fs::read(path)?)?;
+                Some(book.checked()?)
+            }
+            None => None,
+        };
+        let game = simulate_with(
             Options {
                 size,
                 seconds: args.seconds.unwrap_or(60),
@@ -194,6 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 seed: args.seed.unwrap_or_default(),
             },
             args.replay.is_some(),
+            [book.clone(), book],
         )?;
         if let Some(path) = args.replay {
             let mut w = BufWriter::new(File::create(path)?);

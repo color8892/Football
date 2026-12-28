@@ -192,3 +192,11 @@ train: build
 	PYTHONPATH=target/release python3 training/train.py imitate --iterations 220 --updates 120 --out target/policy.pt
 	PYTHONPATH=target/release python3 training/train.py improve --policy target/policy.pt --count 384 --iterations 140 --out target/better.pt
 	PYTHONPATH=target/release python3 training/train.py evaluate --policy target/better.pt --seconds 300
+
+# Penalty takers and keepers who learn from each other. No GPU needed.
+.PHONY: penalties
+penalties: build
+	cargo build --locked --release -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+	PYTHONPATH=target/release python3 training/penalties.py train
+	PYTHONPATH=target/release python3 training/penalties.py shootout --blue ai --red ai --out target/shootout.json

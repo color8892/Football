@@ -11,6 +11,7 @@ mod fitness;
 mod gait;
 mod goalkeeper;
 mod noise;
+pub mod penalty;
 mod pilot;
 mod rules;
 mod setpiece;
@@ -249,6 +250,8 @@ struct Match {
     swerve: Option<Swerve>,
     halt: Option<Halt>,
     routine: Option<Routine>,
+    // Learned penalties of each team.
+    books: [Option<penalty::Book>; 2],
     // Team and tick of the last set piece near goal, while it is still on.
     served: Option<(usize, u32)>,
     late: Option<Late>,
@@ -333,6 +336,7 @@ impl Match {
             swerve: None,
             halt: None,
             routine: None,
+            books: [None, None],
             served: None,
             late: None,
             sight: (V::ZERO, V::ZERO),
@@ -1219,6 +1223,14 @@ impl Match {
             }
             lift += self.noise.lift();
         }
+        if let Some(shot) = self
+            .routine
+            .as_ref()
+            .and_then(|r| r.shot)
+            .filter(|_| serve.is_some())
+        {
+            (dir, lift) = self.noise.aim(dir, lift, shot.risk());
+        }
         if plan.kind == "throw_in" {
             ball.set_translation(flat(p) + UP * 1.94, true);
         }
@@ -1670,10 +1682,19 @@ impl Sim {
     }
 }
 pub fn simulate(c: Options, record: bool) -> Result<Game, &'static str> {
+    simulate_with(c, record, [None, None])
+}
+/// The same with learned penalties for one side or both.
+pub fn simulate_with(
+    c: Options,
+    record: bool,
+    books: [Option<penalty::Book>; 2],
+) -> Result<Game, &'static str> {
     if record && c.seconds > 300 {
         return Err("replay limit 300 seconds; omit --replay for longer matches");
     }
     let mut sim = Sim::new(c)?;
+    sim.m.books = books;
     let mut frames = Vec::new();
     while !sim.done() {
         sim.advance();

@@ -26,6 +26,10 @@ pub(super) struct Routine {
     /// Ticks before the kick at which the runs begin.
     pub lead: u32,
     pub kicked: Option<u32>,
+    /// What a penalty taker has in mind.
+    pub shot: Option<penalty::Shot>,
+    /// Ticks after the kick at which the keeper goes for the ball in flight.
+    pub seen: Option<u32>,
 }
 /// Fly the ball without touching anything until `stop` says so.
 fn fly(mut p: V, mut v: V, mut w: V, steps: u32, mut stop: impl FnMut(V, V) -> bool) -> V {
@@ -77,7 +81,7 @@ impl Match {
         }
     }
     /// The best striker of a dead ball.
-    fn specialist(&self, team: usize) -> usize {
+    pub(super) fn specialist(&self, team: usize) -> usize {
         self.field
             .ids(team)
             .skip(5)
@@ -252,50 +256,8 @@ impl Match {
                 ((2.1 - time) / DT) as u32
             },
             kicked: None,
-        }
-    }
-    fn penalty(&self, s: Restart) -> Routine {
-        let f = self.field;
-        let d = f.dir(s.team);
-        let taker = self.specialist(s.team);
-        let roll = chance(self.tick, taker, 13);
-        // Mostly into a corner, now and then straight down the middle.
-        let x = match roll {
-            r if r < 0.45 => -2.95,
-            r if r < 0.9 => 2.95,
-            _ => 0.2,
-        };
-        let y = 0.35 + 1.3 * chance(self.tick, taker, 14);
-        let target = d * f.z + V::X * x;
-        let time = 0.45 + 0.08 * chance(self.tick, taker, 15);
-        // The keeper has to choose a side before the ball is on its way.
-        let guess = match chance(self.tick, taker, 16) {
-            r if r < 0.44 => -1.,
-            r if r < 0.88 => 1.,
-            _ => 0.,
-        };
-        let keeper = (1 - s.team) * f.n;
-        let line = d * (f.z - 0.3);
-        Routine {
-            kind: "penalty",
-            team: s.team,
-            taker,
-            jobs: vec![Job {
-                player: keeper,
-                role: "keeper",
-                start: line,
-                goal: line - d * 0.3 + V::X * 2.6 * guess,
-                mark: None,
-            }],
-            plan: Plan {
-                kind: "shot",
-                target,
-                receiver: None,
-            },
-            serve: Some((launch(s.spot, target + UP * y, time, V::ZERO), V::ZERO)),
-            height: 0.,
-            lead: 12,
-            kicked: None,
+            shot: None,
+            seen: None,
         }
     }
     fn free_kick(&self, s: Restart) -> Option<Routine> {
@@ -389,6 +351,8 @@ impl Match {
             height: 0.,
             lead: 0,
             kicked: None,
+            shot: None,
+            seen: Some(12),
         }
     }
     /// A free kick swung into the box behind a line of defenders.
@@ -458,6 +422,8 @@ impl Match {
             height: 1.95,
             lead: 24,
             kicked: None,
+            shot: None,
+            seen: None,
         }
     }
     /// Launch of a rehearsed kick. Marks the routine as under way.
@@ -477,9 +443,14 @@ impl Match {
     }
     /// Runs and jostling while the ball still lies dead.
     pub(super) fn stir(&mut self, left: u32) {
-        let Some(routine) = self.routine.take() else {
+        let Some(mut routine) = self.routine.take() else {
             return;
         };
+        if let Some(s) = self.dead {
+            let keeper = self.players[(1 - routine.team) * self.field.n].pos;
+            let goal = self.field.dir(routine.team) * self.field.z;
+            routine.watch(left, keeper, s.spot, goal);
+        }
         let going = left <= routine.lead;
         let moving = matches!(
             routine.kind,
@@ -534,11 +505,13 @@ impl Match {
         let routine = self.routine.as_ref()?;
         routine.kicked?;
         let job = routine.jobs.iter().find(|j| j.player == i);
-        if routine.kind == "direct" && i.is_multiple_of(self.field.n) {
+        if let Some(late) = routine.seen
+            && i.is_multiple_of(self.field.n)
+        {
             // The keeper sees it late, then moves to where it crosses the line.
             let d = self.field.dir(routine.team);
             let (p, v) = self.sight;
-            let seen = self.tick >= routine.kicked? + 12 && v.dot(d) > 4.;
+            let seen = self.tick >= routine.kicked? + late && v.dot(d) > 4.;
             let j = job?;
             let mut cross = p;
             fly(p, v, self.spin, 2 * HZ, |_, b| {

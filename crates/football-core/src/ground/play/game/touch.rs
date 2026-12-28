@@ -34,7 +34,7 @@ impl Keeper {
         let offset = target - hip;
         // Upright until there is a ball to reach for.
         let lean = if active {
-            V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.68, 0.08)
+            V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.85, 0.08)
         } else {
             V::ZERO
         };

@@ -439,6 +439,8 @@ fn map_plays<T: Send>(
 fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Pitches>()?;
     m.add_function(wrap_pyfunction!(record, m)?)?;
+    m.add_function(wrap_pyfunction!(penalties, m)?)?;
+    m.add_function(wrap_pyfunction!(shootout, m)?)?;
     m.add("SIGNALS", env::SIGNALS.to_vec())?;
     m.add("SHAPE", (env::TEAM, env::OBS, env::MASK, env::ACTION))?;
     m.add_function(wrap_pyfunction!(plays, m)?)?;
@@ -785,4 +787,62 @@ fn record(
         e.step(&orders);
     }
     Ok(serde_json::to_string(&e.finish()).expect("plain data"))
+}
+
+type ShotRow = (f32, f32, f32, bool);
+type DiveRow = (f32, u32, bool);
+/// Single penalties as (shot, dive, seed). A shot is (x, y, seconds, look), a
+/// dive (x, ticks early, wait); None leaves that side to its habits. Returns
+/// one byte each: 0 wide, 1 saved, 2 goal.
+#[pyfunction]
+#[pyo3(signature=(trials,*,threads=1))]
+fn penalties<'py>(
+    py: Python<'py>,
+    trials: Vec<(Option<ShotRow>, Option<DiveRow>, u32)>,
+    threads: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    use football_core::ground::play::game::penalty::{Dive, Shot, duel};
+    let trials = trials
+        .into_iter()
+        .map(|(shot, dive, seed)| {
+            let shot = shot.map(|(x, y, time, look)| Shot { x, y, time, look });
+            let dive = dive.map(|(x, lead, wait)| Dive { x, lead, wait });
+            if shot.is_some_and(|s| !s.valid()) || dive.is_some_and(|d| !d.valid()) {
+                return Err(PyValueError::new_err("impossible shot or dive"));
+            }
+            Ok((shot, dive, seed))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut out = vec![0; trials.len()];
+    let size = trials.len().div_ceil(threads.max(1)).max(1);
+    py.detach(|| {
+        std::thread::scope(|scope| {
+            for (out, trials) in out.chunks_mut(size).zip(trials.chunks(size)) {
+                scope.spawn(move || {
+                    for (out, &(shot, dive, seed)) in out.iter_mut().zip(trials) {
+                        *out = duel(shot, dive, seed) as u8;
+                    }
+                });
+            }
+        });
+    });
+    Ok(PyBytes::new(py, &out))
+}
+/// Penalties in turn with a replay. A side without a book keeps its habits.
+#[pyfunction]
+#[pyo3(signature=(blue,red,*,rounds=5,seed=1))]
+fn shootout(blue: Option<&str>, red: Option<&str>, rounds: u32, seed: u32) -> PyResult<String> {
+    use football_core::ground::play::game::penalty::{self, Book};
+    let read = |text: Option<&str>| {
+        text.map(|t| {
+            serde_json::from_str::<Book>(t)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?
+                .checked()
+                .map_err(PyValueError::new_err)
+        })
+        .transpose()
+    };
+    let game = penalty::shootout([read(blue)?, read(red)?], rounds, seed)
+        .map_err(PyValueError::new_err)?;
+    Ok(serde_json::to_string(&game).expect("plain data"))
 }

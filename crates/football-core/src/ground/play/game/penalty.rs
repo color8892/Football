@@ -1,0 +1,268 @@
+//! Penalties as a duel of two choices: where the ball goes, and what the
+//! keeper does about it. Both can be learned; see `training/penalties.py`.
+use super::*;
+use serde::Deserialize;
+use setpiece::Job;
+use skills::chance;
+
+/// A shot, seen by the taker: `x` to the right of the middle of the goal.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shot {
+    pub x: f32,
+    pub y: f32,
+    /// Seconds from the spot to the line.
+    pub time: f32,
+    /// Watch the keeper and take the other side if they go early. Less exact.
+    pub look: bool,
+}
+/// What the keeper does, `x` as for the shot.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dive {
+    pub x: f32,
+    /// Ticks before the kick at which the keeper sets off.
+    pub lead: u32,
+    /// Go no further than `x` until the flight of the ball can be seen.
+    pub wait: bool,
+}
+/// Learned choices and how often to make them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Book {
+    pub shots: Vec<(Shot, f32)>,
+    pub dives: Vec<(Dive, f32)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Wide,
+    Saved,
+    Goal,
+}
+/// Last moment at which the taker can change sides.
+const LATE: u32 = 14;
+/// Ticks a keeper needs to see where a penalty goes.
+const SEEN: u32 = 24;
+/// How far a keeper has to be off the middle to give the side away.
+const SHOWN: f32 = 0.15;
+
+impl Shot {
+    pub fn valid(&self) -> bool {
+        self.x.abs() <= 3.6 && (0.12..=2.4).contains(&self.y) && (0.38..=0.9).contains(&self.time)
+    }
+    /// Aiming error compared with an ordinary kick: hard shots and late
+    /// decisions cost precision.
+    pub(super) fn risk(&self) -> f32 {
+        (0.55 / self.time).powi(3) - 0.4 + if self.look { 0.5 } else { 0. }
+    }
+}
+impl Dive {
+    pub fn valid(&self) -> bool {
+        self.x.abs() <= 3. && self.lead <= 60
+    }
+}
+fn draw<T: Copy>(from: &[(T, f32)], roll: f32) -> Option<T> {
+    let mut left = roll * from.iter().map(|x| x.1).sum::<f32>();
+    for (x, w) in from {
+        left -= w;
+        if left < 0. {
+            return Some(*x);
+        }
+    }
+    from.last().map(|x| x.0)
+}
+impl Book {
+    /// Refuses shots, dives and weights that cannot be.
+    pub fn checked(self) -> Result<Self, &'static str> {
+        let fine = |w: f32| w.is_finite() && w > 0.;
+        if self.shots.is_empty()
+            || self.dives.is_empty()
+            || !self.shots.iter().all(|(s, w)| s.valid() && fine(*w))
+            || !self.dives.iter().all(|(d, w)| d.valid() && fine(*w))
+        {
+            return Err("penalty book: impossible shot, dive or weight");
+        }
+        Ok(self)
+    }
+    /// The unlearned habits: a guess to either side, now and then the middle.
+    fn habit_shot(tick: u32, taker: usize) -> Shot {
+        let x = match chance(tick, taker, 13) {
+            r if r < 0.45 => -2.95,
+            r if r < 0.9 => 2.95,
+            _ => 0.2,
+        };
+        Shot {
+            x,
+            y: 0.35 + 1.3 * chance(tick, taker, 14),
+            time: 0.45 + 0.08 * chance(tick, taker, 15),
+            look: false,
+        }
+    }
+    fn habit_dive(tick: u32, taker: usize) -> Dive {
+        let guess = match chance(tick, taker, 16) {
+            r if r < 0.44 => -1.,
+            r if r < 0.88 => 1.,
+            _ => 0.,
+        };
+        Dive {
+            x: 2.6 * guess,
+            lead: 12,
+            wait: false,
+        }
+    }
+}
+impl Match {
+    pub(super) fn penalty(&self, s: Restart) -> Routine {
+        let taker = self.specialist(s.team);
+        // Another seed, other choices at the same moment.
+        let t = self.tick.wrapping_add(self.noise.seed.wrapping_mul(7919));
+        let learned = |team: usize| self.books[team].as_ref();
+        let shot = learned(s.team)
+            .and_then(|b| draw(&b.shots, chance(t, taker, 17)))
+            .unwrap_or_else(|| Book::habit_shot(t, taker));
+        let dive = learned(1 - s.team)
+            .and_then(|b| draw(&b.dives, chance(t, taker, 18)))
+            .unwrap_or_else(|| Book::habit_dive(t, taker));
+        self.spot_kick(s, taker, shot, dive)
+    }
+    fn spot_kick(&self, s: Restart, taker: usize, shot: Shot, dive: Dive) -> Routine {
+        let f = self.field;
+        let d = f.dir(s.team);
+        let line = d * (f.z - 0.3);
+        let mut routine = Routine {
+            kind: "penalty",
+            team: s.team,
+            taker,
+            jobs: vec![Job {
+                player: (1 - s.team) * f.n,
+                role: "keeper",
+                start: line,
+                goal: line - d * 0.3 + V::X * d.z * dive.x,
+                mark: None,
+            }],
+            plan: Plan {
+                kind: "shot",
+                target: d * f.z,
+                receiver: None,
+            },
+            serve: None,
+            height: 0.,
+            lead: dive.lead,
+            kicked: None,
+            shot: Some(shot),
+            seen: dive.wait.then_some(SEEN),
+        };
+        routine.aim(s.spot, d * f.z, shot);
+        routine
+    }
+}
+impl Routine {
+    fn aim(&mut self, spot: V, goal: V, shot: Shot) {
+        let target = goal + V::X * goal.z.signum() * shot.x;
+        self.plan.target = target;
+        let v = setpiece::launch(spot, target + UP * shot.y, shot.time, V::ZERO);
+        self.serve = Some((v, V::ZERO));
+    }
+    /// A taker who is watching puts it where the keeper is not going.
+    pub(super) fn watch(&mut self, left: u32, keeper: V, spot: V, goal: V) {
+        if left != LATE {
+            return;
+        }
+        let Some(shot) = self.shot.filter(|s| s.look) else {
+            return;
+        };
+        let gone = keeper.x * goal.z.signum();
+        if gone.abs() > SHOWN {
+            let shot = Shot {
+                x: -gone.signum() * shot.x.abs(),
+                ..shot
+            };
+            self.aim(spot, goal, shot);
+        }
+    }
+}
+/// One penalty by itself. `None` leaves a side to its habits.
+pub fn duel(shot: Option<Shot>, dive: Option<Dive>, seed: u32) -> Ending {
+    let mut m = Match::new(Options {
+        size: 11,
+        blue: Style::Balanced,
+        red: Style::Balanced,
+        seed: seed.max(1),
+        ..Options::default()
+    });
+    let f = m.field;
+    let (mut world, id) = setup_pitch(Cross::default(), Some(f.z));
+    let call = Restart::new("penalty", 0, f.dir(0) * (f.z - 11.));
+    m.tick = 1000 + seed % 100_000 * 37;
+    m.restart(call, &mut world.bodies[id]);
+    let taker = m.last;
+    m.routine = Some(m.spot_kick(
+        call,
+        taker,
+        shot.unwrap_or_else(|| Book::habit_shot(m.tick, taker)),
+        dive.unwrap_or_else(|| Book::habit_dive(m.tick, taker)),
+    ));
+    for left in (1..=61).rev() {
+        m.stir(left);
+        m.tick += 1;
+    }
+    let mut old: Vec<_> = (0..2 * f.n).map(|i| m.pose(i)).collect();
+    let plan = m.routine.as_ref().expect("set above").plan;
+    m.control = Some(0);
+    m.kick(&mut world.bodies[id], taker, plan);
+    for _ in 0..5 * HZ / 2 {
+        m.tick += 1;
+        match m.live(&mut world, id, &mut old) {
+            Some(r) if r.kind == "goal" && r.team == 1 => return Ending::Goal,
+            Some(_) => break,
+            None if m.held => break,
+            None => {}
+        }
+    }
+    if m.data.saves[1] > 0 {
+        Ending::Saved
+    } else {
+        Ending::Wide
+    }
+}
+/// Penalties in turn at the same goal, with a replay.
+pub fn shootout(books: [Option<Book>; 2], rounds: u32, seed: u32) -> Result<Game, &'static str> {
+    if !(1..=15).contains(&rounds) {
+        return Err("a shootout has 1 to 15 rounds");
+    }
+    let mut sim = Sim::new(Options {
+        size: 11,
+        seconds: 600,
+        blue: Style::Balanced,
+        red: Style::Balanced,
+        seed,
+        ..Options::default()
+    })?;
+    sim.m.books = books;
+    let mut frames = Vec::new();
+    for k in 0..2 * rounds {
+        let team = (k % 2) as usize;
+        sim.m.field.half = team as u8;
+        let spot = sim.m.field.dir(team) * (sim.m.field.z - 11.);
+        sim.m.halt = None;
+        sim.next = Some(Restart::new("penalty", team, spot));
+        // Placing the ball, the kick, and a moment to see what came of it.
+        let last = sim.tick + 420 + 5 * HZ / 2;
+        while sim.tick < last {
+            sim.advance();
+            // The ball is dead: everybody waits for the next penalty.
+            if let Some(over) = sim.next.take() {
+                let ball = &mut sim.world.bodies[sim.id];
+                sim.m.stop(over, ball);
+                if let Some(h) = &mut sim.m.halt {
+                    h.until = last + 1;
+                }
+            }
+            if sim.m.tick.is_multiple_of(4) {
+                frames.push(sim.sample());
+            }
+        }
+    }
+    // Replays end with a frame on the last second.
+    sim.c.seconds = sim.tick / HZ;
+    sim.advance();
+    frames.push(sim.sample());
+    Ok(sim.finish(frames))
+}
