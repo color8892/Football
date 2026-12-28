@@ -13,7 +13,7 @@ pub const OBS: usize = 159;
 pub const ACTION: usize = 5;
 pub const MASK: usize = Act::ALL.len() + TEAM;
 /// Things that happened to a team since the last decision.
-pub const SIGNALS: [&str; 10] = [
+pub const SIGNALS: [&str; 12] = [
     "goals",
     "conceded",
     "progress",
@@ -25,6 +25,10 @@ pub const SIGNALS: [&str; 10] = [
     // The match itself, once at the end.
     "victory",
     "defeat",
+    // Goals scored with the head. Their two points are in "goals" already.
+    "headed",
+    // Corners and free kicks swung in or played short.
+    "deliveries",
 ];
 
 /// How an episode begins.
@@ -37,7 +41,11 @@ pub enum Start {
     Attack,
     /// The same for red.
     Defend,
+    /// Nothing but corners, by both teams in turn.
+    Corner,
 }
+/// How long a practised corner is played on after the kick.
+const DRILL: u32 = 8 * HZ;
 impl Start {
     pub fn parse(s: &str) -> Result<Self, &'static str> {
         match s {
@@ -45,7 +53,8 @@ impl Start {
             "open" => Ok(Self::Open),
             "attack" => Ok(Self::Attack),
             "defend" => Ok(Self::Defend),
-            _ => Err("expected kickoff, open, attack or defend"),
+            "corner" => Ok(Self::Corner),
+            _ => Err("expected kickoff, open, attack, defend or corner"),
         }
     }
 }
@@ -56,6 +65,8 @@ struct Totals {
     completed: [u32; 2],
     shots: [u32; 2],
     saves: [u32; 2],
+    headed: [u32; 2],
+    deliveries: [u32; 2],
     winner: Option<usize>,
     control: Option<usize>,
     /// How far the ball is up the pitch for blue, -1 to 1.
@@ -65,6 +76,8 @@ pub struct Env {
     sim: Sim,
     start: Start,
     frames: Option<Vec<Sample>>,
+    /// Corners practised so far.
+    corners: u32,
 }
 impl Env {
     pub fn new(c: Options, start: Start, record: bool) -> Result<Self, &'static str> {
@@ -78,10 +91,12 @@ impl Env {
             sim: Sim::new(c)?,
             start,
             frames: record.then(Vec::new),
+            corners: 0,
         };
         env.tick();
-        if start != Start::Kickoff {
-            env.scatter();
+        match start {
+            Start::Kickoff | Start::Corner => {}
+            _ => env.scatter(),
         }
         env.play_on();
         Ok(env)
@@ -150,6 +165,17 @@ impl Env {
         m.bump();
         m.capture(old);
     }
+    /// Whatever would come next, it is another corner.
+    fn next_corner(&mut self) {
+        let mut dice =
+            Noise::new(self.sim.c.seed ^ 0xC0A7_E500 ^ self.corners.wrapping_mul(0x9E37_79B9));
+        let side = if dice.uniform() < 0.5 { -1. } else { 1. };
+        let team = (self.corners % 2) as usize;
+        let f = self.sim.m.field;
+        let spot = f.dir(team) * f.z + V::X * f.x * side;
+        self.sim.next = Some(Restart::new("corner", team, spot));
+        self.corners += 1;
+    }
     fn live(&self) -> bool {
         let sim = &self.sim;
         sim.next.is_none() && sim.m.halt.is_none() && sim.m.dead.is_none()
@@ -164,9 +190,21 @@ impl Env {
     }
     /// Stoppages and restarts run by themselves. Nobody has to decide then.
     fn play_on(&mut self) {
-        while !self.done() && !self.live() {
+        while !self.done() {
+            if self.start == Start::Corner && self.corner_over() {
+                self.next_corner();
+            } else if self.live() {
+                break;
+            }
             self.tick();
         }
+    }
+    /// The ball went out, somebody whistled, or it has gone on long enough.
+    fn corner_over(&self) -> bool {
+        let m = &self.sim.m;
+        self.sim.next.is_some()
+            || m.dead.is_some_and(|s| s.kind != "corner")
+            || self.live() && m.served.is_none_or(|(_, t)| m.tick - t >= DRILL)
     }
     fn totals(&self) -> Totals {
         let m = &self.sim.m;
@@ -175,6 +213,9 @@ impl Env {
             completed: m.data.completed,
             shots: m.data.shots,
             saves: m.data.saves,
+            headed: m.data.mechanics.headed_goals,
+            deliveries: [0, 1]
+                .map(|t| m.data.mechanics.deliveries[t] + m.data.mechanics.short_corners[t]),
             winner: m.data.winner,
             control: m.control,
             depth: self.sim.ball().translation().dot(m.field.dir(0)) / m.field.z,
@@ -220,6 +261,8 @@ impl Env {
                 more(now.saves, before.saves, t),
                 f32::from(before.winner.is_none() && now.winner == Some(t)),
                 f32::from(before.winner.is_none() && now.winner == Some(1 - t)),
+                more(now.headed, before.headed, t),
+                more(now.deliveries, before.deliveries, t),
             ]
         })
     }
@@ -328,8 +371,9 @@ impl Env {
                 Act::Keep => true,
                 Act::Shot => {
                     let left = m.field.z - p.dot(m.field.dir(team));
-                    on && !m.held && left < 35.
+                    on && !m.held && left < 35. || m.can_head(i, p)
                 }
+                Act::Pass => on || m.can_head(i, p),
                 // In the hands: put it down and play on with the feet.
                 Act::Knock => on && (m.held || m.knock(i, flat(p)).is_some()),
                 _ => on,
@@ -608,5 +652,118 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A cross dropping onto player 9, eight metres in front of goal.
+    fn dropping(act: Act, mate: usize) -> Env {
+        let mut e = Env::new(options(60, 1), Start::Attack, false).unwrap();
+        let id = e.sim.id;
+        let m = &mut e.sim.m;
+        let d = m.field.dir(0);
+        for (i, r) in m.players.iter_mut().enumerate() {
+            // Everybody else is out of the way.
+            *r = Runner::new(-d * 20. + V::X * (i as f32 - 10.) * 2., d, 0);
+        }
+        let spot = d * (m.field.z - 8.);
+        m.players[9] = Runner::new(spot, d, 0);
+        m.players[10] = Runner::new(spot - d * 6. - V::X * 5., d, 0);
+        m.owner = None;
+        m.trial = None;
+        m.pending = None;
+        m.last = 8;
+        let ball = &mut e.sim.world.bodies[id];
+        ball.set_translation(spot + d * 1.6 + UP * 2.7, true);
+        ball.set_linvel(-d * 4., true);
+        ball.set_angvel(V::ZERO, true);
+        let mut mask = [0.; MASK];
+        e.mask(0, 9, &mut mask);
+        assert_eq!(mask[..7], [1., 1., 0., 0., 0., 1., 0.]);
+        let mut orders = [Some(Command::default()); 2 * TEAM];
+        orders[9] = Some(Command {
+            act,
+            mate,
+            ..Command::default()
+        });
+        for _ in 0..12 {
+            e.step(&orders);
+            if e.sim.m.data.contacts.iter().any(|c| c.action == "header") {
+                break;
+            }
+        }
+        e
+    }
+
+    #[test]
+    fn a_headed_goal_counts_twice_and_the_header_goes_where_it_is_ordered() {
+        let mut e = dropping(Act::Shot, 0);
+        let d = e.sim.m.field.dir(0);
+        assert!(e.sim.ball().linvel().dot(d) > 3.);
+        assert_eq!(e.sim.m.headed, Some(0));
+        let mut sum = [0.; 3];
+        for _ in 0..30 {
+            let [blue, red] = e.step(&[Some(Command::default()); 2 * TEAM]);
+            sum[0] += blue[0];
+            sum[1] += red[1];
+            sum[2] += blue[10];
+        }
+        let data = &e.sim.m.data;
+        assert_eq!((data.score, sum), ([HEADED, 0], [2., 2., 1.]));
+        assert_eq!(data.mechanics.headed_goals, [1, 0]);
+        let goal = data.events.iter().find(|x| x.kind == "goal").unwrap();
+        assert_eq!(goal.points, Some(2));
+        // Laid off to a teammate instead.
+        let e = dropping(Act::Pass, 10);
+        assert!(e.sim.ball().linvel().dot(d) < 0.);
+    }
+
+    #[test]
+    fn a_kick_after_a_header_makes_it_an_ordinary_goal() {
+        let mut e = dropping(Act::Shot, 0);
+        let Sim { m, world, id, .. } = &mut e.sim;
+        let plan = Plan {
+            kind: "shot",
+            target: m.field.dir(0) * m.field.z,
+            receiver: None,
+        };
+        let ball = &mut world.bodies[*id];
+        m.kick(ball, 9, plan);
+        assert_eq!(m.headed, None);
+        // Whatever the aim, this one goes in.
+        let d = m.field.dir(0);
+        ball.set_translation(d * (m.field.z - 1.) + UP, true);
+        ball.set_linvel(d * 20., true);
+        for _ in 0..30 {
+            e.step(&[Some(Command::default()); 2 * TEAM]);
+        }
+        assert_eq!(e.sim.m.data.score, [1, 0]);
+        assert_eq!(e.sim.m.data.mechanics.headed_goals, [0, 0]);
+    }
+
+    #[test]
+    fn corner_practice_gives_both_teams_corners_and_nothing_else() {
+        let mut e = Env::new(options(150, 3), Start::Corner, false).unwrap();
+        let mut taken = [1., 0.];
+        while !e.done() {
+            // The orders start with the ball in the air or just played.
+            let m = &e.sim.m;
+            assert!(
+                m.served.is_some_and(|(_, t)| m.tick - t <= DRILL + PERIOD),
+                "{} {:?} {:?}",
+                m.tick,
+                m.served,
+                m.data.events
+            );
+            for (n, s) in taken.iter_mut().zip(e.step(&NOBODY)) {
+                *n += s[11];
+            }
+        }
+        assert!(
+            taken[0] >= 4. && (taken[0] - taken[1]).abs() <= 1.,
+            "{taken:?}"
+        );
+        let end = e.finish().outcome;
+        let kinds = ["kickoff", "goal_kick", "throw", "penalty", "free_kick"];
+        let others = end.events.iter().filter(|x| kinds.contains(&x.kind));
+        assert!(others.count() <= 1, "{:?}", end.events);
     }
 }

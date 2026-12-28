@@ -28,7 +28,7 @@ CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "wind
            "knocks", "knocks_won", "rushes", "rushing", "turns", "turns_won", "sprints",
            "launches", "break_shots", "body_traps", "body_traps_kept", "shielding",
            "feints", "feints_won", "volleys", "headed_shots", "deliveries", "deliveries_won", "short_corners",
-           "direct_free_kicks", "set_piece_goals", "penalties_scored", "advantages", "fouls", "yellows", "reds", "subs", "back_passes",
+           "headed_goals", "direct_free_kicks", "set_piece_goals", "penalties_scored", "advantages", "fouls", "yellows", "reds", "subs", "back_passes",
            "charges", "smothers", "sweeps", "keeper_clears", "punches", "chips", "put_downs",
            "handballs", "dangerous", "countdowns", "injuries", "drop_balls")
 

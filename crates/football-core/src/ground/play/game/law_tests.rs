@@ -434,7 +434,11 @@ fn a_league_match_may_be_drawn_and_a_tie_goes_to_extra_time() {
         let regular = (5400 + a + b) * HZ;
         let goals = |t: usize| {
             let own = |e: &&Entry| e.kind == "goal" && e.team == t && e.tick <= regular;
-            o.events.iter().filter(own).count() as u32
+            o.events
+                .iter()
+                .filter(own)
+                .filter_map(|e| e.points)
+                .sum::<u32>()
         };
         // Level over both matches after the regular time, not in this one.
         let level = goals(0) + 1 == goals(1);

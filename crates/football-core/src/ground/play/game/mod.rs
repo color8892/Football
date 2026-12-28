@@ -153,9 +153,16 @@ pub struct Entry {
     pub player: Option<usize>,
     pub target: Option<usize>,
     pub ball: [f32; 3],
+    /// What a goal was worth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points: Option<u32>,
 }
+/// Points for a headed goal. Every other goal, and a penalty in a shootout,
+/// is worth one.
+pub const HEADED: u32 = 2;
 #[derive(Serialize, Default, PartialEq, Debug)]
 pub struct ResultData {
+    /// Points, not goals: a headed goal counts twice.
     pub score: [u32; 2],
     pub possession: [u32; 2],
     pub passes: [u32; 2],
@@ -241,6 +248,7 @@ pub struct Mechanics {
     pub volleys: [u32; 2],
     /// Headers aimed at goal from inside the box.
     pub headed_shots: [u32; 2],
+    pub headed_goals: [u32; 2],
     /// Corners and free kicks swung into the box.
     pub deliveries: [u32; 2],
     /// Of those, first played by the attacking side.
@@ -391,6 +399,8 @@ struct Match {
     dead: Option<Restart>,
     locked: u32,
     loose: bool,
+    /// The team that headed the ball, until somebody plays it another way.
+    headed: Option<usize>,
     data: ResultData,
 }
 /// Turn a facing direction towards another at a limited rate.
@@ -477,6 +487,7 @@ impl Match {
             dead: None,
             locked: 0,
             loose: false,
+            headed: None,
             data: ResultData {
                 fitness: vec![Fitness::default(); 2 * n],
                 ..Default::default()
@@ -505,6 +516,7 @@ impl Match {
             player,
             target,
             ball: p.to_array(),
+            points: None,
         });
     }
     fn restart(&mut self, s: Restart, ball: &mut RigidBody) {
@@ -1373,6 +1385,7 @@ impl Match {
         self.restarted(restart, i);
         self.finish_hold();
         self.held = false;
+        self.headed = None;
         self.trial = None;
         self.cushion = None;
         self.volley = None;
@@ -1985,10 +1998,13 @@ impl Sim {
                 && s.kind == "goal"
             {
                 m.notes.lost += 30;
+                let headed = !m.decider && m.headed == Some(1 - s.team);
+                let points = if headed { HEADED } else { 1 };
+                m.data.mechanics.headed_goals[1 - s.team] += u32::from(headed);
                 if m.decider {
                     m.data.shootout[1 - s.team] += 1;
                 } else {
-                    m.data.score[1 - s.team] += 1;
+                    m.data.score[1 - s.team] += points;
                 }
                 let quick = m
                     .served
@@ -2003,6 +2019,9 @@ impl Sim {
                     None,
                     world.bodies[id].translation(),
                 );
+                if let Some(e) = m.data.events.last_mut() {
+                    e.points = Some(points);
+                }
             }
             if let Some(s) = *next
                 && Match::aftermath(s.kind) > 0

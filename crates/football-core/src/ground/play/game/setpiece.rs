@@ -653,7 +653,15 @@ impl Match {
         let team = i / f.n;
         let d = f.dir(team);
         let depth = p.dot(d);
-        let wish = if f.z - depth < 14. && p.x.abs() < 11. {
+        let act = self.pilot[i].map_or(Act::Keep, |c| c.act);
+        let mate = self.pilot[i].map(|c| team * f.n + c.mate);
+        let wish = if act == Act::Pass
+            && let Some(j) = mate.filter(|&j| j != i && j < (team + 1) * f.n)
+        {
+            // Down to the feet of a teammate.
+            let q = self.players[j];
+            q.pos + q.vel * 0.4 + UP * 0.3 - p
+        } else if act == Act::Shot || f.z - depth < 14. && p.x.abs() < 11. {
             let keeper = self.players[(1 - team) * f.n].pos;
             let x = if keeper.x > p.x * 0.2 { -2.7 } else { 2.7 };
             d * f.z + V::X * x + UP * 0.8 - p

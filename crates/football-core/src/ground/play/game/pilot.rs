@@ -105,6 +105,15 @@ impl Match {
         };
         Some((role, r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6))
     }
+    /// A free ball in the air that this player could meet with the head. Then
+    /// a shot or a pass can be ordered before having the ball.
+    pub(super) fn can_head(&self, i: usize, p: V) -> bool {
+        self.owner.is_none()
+            && !self.held
+            && !i.is_multiple_of(self.field.n)
+            && p.y > 1.2
+            && flat(p).distance(self.players[i].pos) < 8.
+    }
     pub(super) fn ordered_pace(&self, i: usize) -> f32 {
         let way = self.pilot[i].map_or(0., |c| V::new(c.across, 0., c.ahead).length());
         if self.roles[i] == "guide" {

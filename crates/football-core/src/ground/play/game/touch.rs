@@ -470,6 +470,12 @@ impl Match {
             } else {
                 "block"
             };
+            self.headed = match action {
+                "header" => Some(team),
+                // A save or a deflection by the others does not undo a header.
+                "block" | "parry" | "punch" => self.headed.filter(|&t| t != team),
+                _ => None,
+            };
             if p.y < R + 0.02 && out.y < 0. {
                 out.y = 0.;
             }

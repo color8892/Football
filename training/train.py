@@ -7,9 +7,16 @@ playing (improve: PPO with a reward shared by the whole team).
     python3 training/train.py improve --policy target/policy.pt --out target/better.pt
     python3 training/train.py evaluate --policy target/better.pt
     python3 training/train.py replay --policy target/better.pt --out target/ai-demo.json
+
+Or teach it nothing (selfplay): eleven players who start by moving at random,
+know only what the rules allow, and play against earlier selves. Goals and the
+result are all that counts.
+
+    python3 training/train.py selfplay --out target/self.pt
 """
 import argparse
 import copy
+import json
 import math
 import time
 
@@ -162,17 +169,23 @@ def save(args, policy):
         torch.save(policy.state_dict(), args.out)
 
 
+def keep(policy):
+    """An earlier self, kept in main memory."""
+    return {k: v.detach().cpu().clone() for k, v in policy.state_dict().items()}
+
+
 def improve(args, policy, device):
     # In the first matches red is an earlier self, in the rest the built-in side.
     # Several earlier selves take turns, so that no single trick is enough.
-    mirror = int(args.count * args.mirror)
+    mirror = int(args.count * (args.mirror or 0))
+    shown = mirror % args.count  # the log is about matches with the built-in side, if any
     env = make(args, both=mirror > 0)
     sides = 1
     # Reward alone soon trades passing for hopeful shots. Staying close to the
     # play it started from keeps the team a team.
     first = copy.deepcopy(policy)
     rival = copy.deepcopy(policy)
-    past = [copy.deepcopy(policy.state_dict())]
+    past = [keep(policy)]
     begin = np.array([{**REWARDS, **args.rewards}[k] for k in SIGNALS], np.float32)
     goal = np.array([args.win * WINNING[k] for k in SIGNALS], np.float32)
     recent = []
@@ -188,7 +201,7 @@ def improve(args, policy, device):
         # The critic learns the value of the present play before it is changed.
         warm = it < args.warm
         if it % args.refresh == 0:
-            past.append(copy.deepcopy(policy.state_dict()))
+            past.append(keep(policy))
         if mirror:
             rival.load_state_dict(past[-1 if np.random.random() < 0.5 else
                                        np.random.randint(len(past))])
@@ -225,7 +238,7 @@ def improve(args, policy, device):
                 played += time.time() - tick
                 obs, mask, reward = both[:, :1], both_mask[:, :1], reward[:, :1]
                 R[t], D[t] = tensor(reward, device), tensor(done, device).float()
-                signals = signals + info["signals"][mirror:, 0].sum(0)
+                signals = signals + info["signals"][shown:, 0].sum(0)
             V[-1] = policy.critic(tensor(obs, device)).squeeze(-1)
             A = torch.empty_like(P)
             last = 0
@@ -250,10 +263,11 @@ def improve(args, policy, device):
                     gain = torch.min(ratio * a, ratio.clamp(0.8, 1.2) * a).mean()
                     spread = sum(-(F.softmax(x, -1) * F.log_softmax(x, -1)).sum(-1).mean()
                                  for x in heads[1:])
-                    with torch.no_grad():
-                        old = first.heads(o, m)
-                    loss = (value - gain - args.entropy * spread
-                            + args.anchor * policy.distance(heads, old))
+                    loss = value - gain - args.entropy * spread
+                    if args.anchor:
+                        with torch.no_grad():
+                            old = first.heads(o, m)
+                        loss = loss + args.anchor * policy.distance(heads, old)
                     kls.append(((ratio - 1) - (new - p)).mean().item())
                 opt.zero_grad()
                 loss.backward()
@@ -266,7 +280,7 @@ def improve(args, policy, device):
         recent.append(signals)
         if it % 10 == 9 or it == args.iterations - 1:
             save(args, policy)
-            minutes = args.steps * (args.count - mirror) / 600 * len(recent)
+            minutes = args.steps * (args.count - shown) / 600 * len(recent)
             signals, recent = sum(recent), []
             print(f"{it + 1:4} {time.time() - began:5.0f} s  per minute: " + " ".join(
                 f"{k} {v / minutes:.3f}" for k, v in zip(SIGNALS, signals))
@@ -275,12 +289,27 @@ def improve(args, policy, device):
                 flush=True)
 
 
+def selfplay(args, policy, device):
+    """No examples, no built-in players and no reward for style."""
+    args.built_in, args.anchor, args.warm = [], 0.0, 0
+    args.mirror = 1.0 if args.mirror is None else args.mirror
+    args.rewards = {**dict.fromkeys(REWARDS, 0.0), "goals": 1.0, "conceded": -1.0,
+                    **args.rewards}
+    if not args.policy:
+        # Every choice equally likely, and runs in all directions.
+        with torch.no_grad():
+            policy.actor[-1].weight *= 0.01
+            policy.actor[-1].bias.zero_()
+            policy.spread.fill_(-0.5)
+    improve(args, policy, device)
+
+
 def evaluate(args, policy, device):
     """Whole short matches from the kickoff, against the built-in tactics."""
     result = {}
     for red in args.red.split(","):
         for name in args.whom.split(","):
-            env = make(args, start="kickoff", red=red, seed=args.seed + 900_000)
+            env = make(args, start="corner" if args.start == "corner" else "kickoff", red=red, seed=args.seed + 900_000)
             obs, mask = env.reset()
             ended = np.zeros(args.count, bool)
             score, signals = np.zeros((args.count, 2)), 0
@@ -301,6 +330,17 @@ def evaluate(args, policy, device):
             # A draw goes to penalties, which are even: half a win.
             points = (np.sign(diff) + 1) / 2
             result[red, name] = points.mean()
+            if args.start == "corner":
+                # Blue takes the first one before the first decision.
+                taken = signals[SIGNALS.index("deliveries")] + args.count
+                headed = signals[SIGNALS.index("headed")]
+                rate = signals[0] / taken
+                print(f"{name:9} v {red:8} {taken:.0f} corners each. In 100: scored"
+                      f" {100 * rate:.1f} +- {100 * math.sqrt(rate / taken):.1f},"
+                      f" conceded {100 * signals[1] / taken:.1f}, headed goals"
+                      f" {100 * headed / taken:.1f}, shots {100 * signals[4] / taken:.0f}",
+                      flush=True)
+                continue
             print(f"{name:9} v {red:8} wins {points.mean():.1%}"
                   f" +- {points.std() / math.sqrt(args.count):.1%}"
                   f" (won {(diff > 0).mean():.0%} drawn {(diff == 0).mean():.0%})"
@@ -308,7 +348,9 @@ def evaluate(args, policy, device):
                   f" conceded {score[:, 1].mean() * per:.2f}"
                   f" difference {diff.mean() * per:+.2f} +- {error:.2f}"
                   f"  shots {signals[4] / args.count * per:.1f}"
-                  f" passes completed {signals[3] / args.count * per:.0f}", flush=True)
+                  f" passes completed {signals[3] / args.count * per:.0f}"
+                  f" headed goals {signals[SIGNALS.index('headed')] / args.count * per:.2f}",
+                  flush=True)
     return result
 
 
@@ -318,9 +360,13 @@ def replay(args, policy, device):
             o = tensor(np.frombuffer(obs, np.float32).reshape(-1, OBS), device)
             m = tensor(np.frombuffer(mask, np.float32).reshape(-1, MASK), device)
             return decide(args, policy, o, m, calm=True).cpu().numpy().tobytes()
-    text = football_sim.record(act, seconds=min(args.seconds, 300), start="kickoff",
+    text = football_sim.record(act, seconds=min(args.seconds, 300),
+                               start="corner" if args.start == "corner" else "kickoff",
                                blue="balanced", red=args.red, seed=args.seed)
-    with open(args.out, "w") as f:
+    # Its name on the front page of the viewer.
+    style = {"balanced": "平衡", "press": "高壓逼搶", "counter": "反擊", "wide": "邊路"}[args.red]
+    text = '{"title":' + json.dumps(f"AI vs {style}", ensure_ascii=False) + "," + text[1:]
+    with open(args.out, "w", encoding="utf-8") as f:
         f.write(text)
     print("wrote", args.out)
 
@@ -328,7 +374,7 @@ def replay(args, policy, device):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("job", choices=["imitate", "improve", "evaluate", "replay"])
+    ap.add_argument("job", choices=["imitate", "improve", "selfplay", "evaluate", "replay"])
     ap.add_argument("--policy")
     ap.add_argument("--out")
     ap.add_argument("--count", type=int, default=256, help="matches side by side")
@@ -356,13 +402,13 @@ def main():
     ap.add_argument("--shift", type=float, default=0.7,
                     help="with --win, share of the training after which only the result counts")
     ap.add_argument("--gamma", type=float, default=0.995, help="weight of the next decision")
-    ap.add_argument("--mirror", type=float, default=0.0,
-                    help="share of matches against an earlier self")
+    ap.add_argument("--mirror", type=float,
+                    help="share of matches against an earlier self: 0, with selfplay 1")
     ap.add_argument("--refresh", type=int, default=20, help="iterations between earlier selves")
     ap.add_argument("--whom", default="built-in,policy", help="sides to evaluate")
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--start", default="open",
-                    help="kickoff, open, attack, defend, or several with commas")
+                    help="kickoff, open, attack, defend, corner, or several with commas")
     ap.add_argument("--red", default="balanced")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -374,7 +420,7 @@ def main():
         policy.load_state_dict(torch.load(args.policy, map_location=args.device,
                                           weights_only=True))
     globals()[args.job](args, policy, args.device)
-    if args.job in ("imitate", "improve") and args.out:
+    if args.job in ("imitate", "improve", "selfplay") and args.out:
         print("saved", args.out)
 
 

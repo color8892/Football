@@ -46,7 +46,7 @@ for index, trial in enumerate(tests):
     for team in (0,1):
         assert result["completed"][team] <= result["passes"][team]
         goals = [e for e in history if e["team"] == team and e["kind"] == "goal"]
-        assert len(goals) == result["score"][team]
+        assert sum(e["points"] for e in goals) == result["score"][team]
         for goal in goals:
             end = (1 if team else -1) * (-1 if goal["tick"] >= seconds*60 else 1)
             assert goal["ball"][2]*end >= (32 if n==7 else 52.5)+0.109

@@ -46,7 +46,7 @@ for swapped in (False, True):
     assert 0 < r["turnovers"] < baseline["turnovers"]
     assert 0 < passes < baseline["passes"] and sum(r["possession"]) > baseline["controlled_ticks"]
     assert release > baseline["release_seconds"]
-    assert sum(r["score"]) + sum(r["shootout"]) == counts["goal"] and counts["shot"] > 0
+    assert sum(r["score"]) + sum(r["shootout"]) == sum(e.get("points", 0) for e in history) and counts["shot"] > 0
     assert counts["catch"] and counts["parry"] and counts["header"] and counts["second_ball"]
     assert min(f["energy"] for f in r["fitness"]) < .95
     assert any(f["sprint_m"] > 0 and f["jumps"] > 0 for f in r["fitness"])
