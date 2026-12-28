@@ -62,6 +62,9 @@ func _ready():
 		for j in 9:
 			box(Vector3(0,j*0.305,s*(z+1.5)),Vector3(7.4,0.022,0.022),chalk)
 	match_bank=FileAccess.open("res://motion.bin",FileAccess.READ).get_var()
+	# Clips captured from film stay on this computer; the viewer works without.
+	if FileAccess.file_exists("res://captured.bin"):
+		match_bank.merge(FileAccess.open("res://captured.bin",FileAccess.READ).get_var())
 	# The character model is a local file. Without it the simple figures play.
 	var dress:PackedScene=load("res://player.scn") if FileAccess.file_exists("res://player.scn") and not args.has("--simple") else null
 	if dress!=null:

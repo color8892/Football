@@ -20,6 +20,7 @@ __pycache__/
 /client/godot/aerial.json
 /client/godot/deflection.json
 /client/godot/motion.bin
+/client/godot/captured.bin
 /client/godot/player.scn
 /client/godot/a4-*.json
 /client/godot/a5-*.json

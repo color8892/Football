@@ -30,6 +30,8 @@ const KEYS = {
 	"stall soccerball (3)":[1.78,1.30,2.25,0], "stall soccerball (4)":[1.28,0.80,1.80,1],
 	"kick up soccerball":[0.63,0.30,1.20,0], "receive soccerball":[0.55,0.15,1.60,0],
 	"transition":[0.30,0.0,0.76,-1],
+	# Optional, from captured.bin: see tools/bake_capture.gd.
+	"captured cross":[1.62,0.95,2.40,1], "captured shot":[0.55,0.0,1.33,1],
 }
 # Both legs, hips and trunk follow the clip. Otherwise the feet stay on the
 # physics stride and only the striking leg and the upper body follow it.
@@ -325,6 +327,30 @@ func restarts(list:Array):
 			var clip:="soccer penalty kick" if e.kind in ["corner","penalty"] or length>14 else "kick soccerball (2)"
 			add(i,"strike foward jog" if e.kind=="penalty" and speed(i,kick.tick)>1.2 else clip,kick.tick)
 
+func rival(player:int,tick:float)->float:
+	var people:Array=frames[mini(int(tick/4),frames.size()-1)].players
+	var out:=INF
+	for k in range(count,count*2) if player<count else range(count):
+		out=minf(out,((vec(people[k].points[2])-vec(people[player].points[2]))*Vector3(1,0,1)).length())
+	return out
+
+# A cross from a stand or a slow step, and a shot with a defender on the back.
+func filmed(player:int,e:Dictionary,spec:Dictionary)->bool:
+	if player%count==0:
+		return false
+	if e.kind=="shot":
+		return library.has("captured shot") and rival(player,e.tick)<1.7 and add(player,"captured shot",e.tick,spec)
+	if not library.has("captured cross") or speed(player,e.tick)>2.6:
+		return false
+	# The clip opens with a trap, 1.25 seconds before the kick. Show it when the
+	# player did just that.
+	var trap:=0.
+	for f in pins[player]:
+		var gap:float=e.tick/120.-f/HZ
+		if pins[player][f] in [3,4] and gap>1. and gap<1.55:
+			trap=gap
+	return add(player,"captured cross",e.tick,spec.merged({"start":0.,"rate":1.25/trap}) if trap>0. else spec)
+
 func strikes(list:Array,touches:Dictionary,power:bool):
 	var holder:=-1
 	for e in list:
@@ -356,6 +382,8 @@ func strikes(list:Array,touches:Dictionary,power:bool):
 			spec.mirror=side==0
 			if hit.ball[1]>0.45:
 				add(i,"scissor kick",e.tick,spec)
+			elif filmed(i,e,spec):
+				pass
 			elif speed(i,e.tick)>1.2:
 				add(i,"strike foward jog",e.tick,spec)
 			else:
