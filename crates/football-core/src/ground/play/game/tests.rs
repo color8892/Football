@@ -233,7 +233,7 @@ fn no_foot_contact_no_pass_or_control() {
 
 #[test]
 fn keeper_hand_sweep_catches_soft_ball_and_parries_fast_ball() {
-    for (speed, held) in [(8., true), (24., false)] {
+    for (speed, held) in [(8., true), (29., false)] {
         let (mut m, mut w, id) = setup_game();
         m.dead = None;
         m.tick = 100;
@@ -1911,7 +1911,7 @@ fn the_forehead_turns_a_ball_only_so_far() {
     let p = goal - d * 7. + V::X * 2. + UP * 2.;
     let v = -V::X * 14. - UP * 3.;
     let hard = (V::X - d * 0.8).normalize();
-    let n = m.head_towards(9, p, v, hard);
+    let n = m.head_towards(9, p, v, hard, V::ZERO);
     assert!(
         (0.6..0.8).contains(&n.angle_between(hard)),
         "{}",
@@ -1919,10 +1919,10 @@ fn the_forehead_turns_a_ball_only_so_far() {
     );
     assert!(n.dot(d) > hard.dot(d) + 0.5);
     // A defender heads the same ball away from goal.
-    let n = m.head_towards(13, p, v, hard);
+    let n = m.head_towards(13, p, v, hard, V::ZERO);
     assert!(n.dot(d) < -0.1 && n.y > 0.);
     // In midfield the ball goes where it hits the head.
-    assert_eq!(m.head_towards(9, UP * 2., v, hard), hard);
+    assert_eq!(m.head_towards(9, UP * 2., v, hard, V::ZERO), hard);
 }
 
 #[test]

@@ -16,10 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 GAIT = ROOT / "target/gait.bin"
 STYLES = ("counter", "press", "balanced", "wide")
 # Rare scenes such as an overhead kick need particular matches.
-SEEDS = (1, 2, 4, 5, 9, 14, 16, 35, 41)
+SEEDS = (4, 9, 16, 17, 29, 53, 78)
 # Seed, first second and number of walks: a red card, substitutes, one who has
 # to wait, and an injury. The scenes last two minutes of a full match.
-SCENES = ((1, 1886, 1), (5, 3250, 8), (8, 3966, 7), (12, 2144, 1))
+SCENES = ((11, 1870, 1), (3, 3280, 8), (28, 3262, 7), (6, 3574, 1))
 
 
 def play(seed):

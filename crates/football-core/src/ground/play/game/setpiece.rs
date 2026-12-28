@@ -623,6 +623,40 @@ impl Match {
         }
         out
     }
+    /// A cross for `receiver` is in the air already. The players in `near`
+    /// attack it as they would at a corner.
+    pub(super) fn crossed(&mut self, taker: usize, receiver: usize, near: &[usize], height: f32) {
+        self.routine = Some(Routine {
+            kind: "cross",
+            team: taker / self.field.n,
+            taker,
+            jobs: near
+                .iter()
+                .map(|&player| Job {
+                    player,
+                    role: "attack",
+                    start: self.players[player].pos,
+                    goal: self.players[player].pos,
+                    mark: None,
+                })
+                .collect(),
+            plan: Plan {
+                kind: "cross",
+                target: self.players[receiver].pos,
+                receiver: Some(receiver),
+            },
+            serve: None,
+            height,
+            lead: 0,
+            kicked: Some(self.tick),
+            shot: None,
+            run: None,
+            seen: None,
+        });
+        self.last = taker;
+        self.pending = Some(receiver);
+        self.data.mechanics.deliveries[taker / self.field.n] += 1;
+    }
     /// A set piece is over once somebody else has played the ball.
     pub(super) fn wind_up(&mut self) {
         let over = self.routine.as_ref().is_some_and(|r| {
@@ -646,9 +680,31 @@ impl Match {
             }
         }
     }
+    /// Extra speed of the forehead in m/s. Unless ordered otherwise, players
+    /// put everything into headers at goal and clearances.
+    pub(super) fn head_snap(&self, i: usize, p: V) -> f32 {
+        let order = self.pilot[i].unwrap_or_default();
+        match order.power {
+            Power::Soft => 0.,
+            Power::Firm => 3.5,
+            Power::Hard => 7.,
+            Power::Usual if order.act == Act::Pass => 0.,
+            Power::Usual => {
+                let f = self.field;
+                let depth = p.dot(f.dir(i / f.n));
+                let near = f.z - depth < 14. && p.x.abs() < 11.;
+                let away = f.z + depth < 18.;
+                if order.act == Act::Shot || near || away {
+                    7.
+                } else {
+                    0.
+                }
+            }
+        }
+    }
     /// The forehead turns the ball towards goal, or away from the own one.
     /// The neck can only correct so much of where the ball strikes the head.
-    pub(super) fn head_towards(&self, i: usize, p: V, v: V, n: V) -> V {
+    pub(super) fn head_towards(&self, i: usize, p: V, v: V, n: V, head: V) -> V {
         let f = self.field;
         let team = i / f.n;
         let d = f.dir(team);
@@ -671,7 +727,14 @@ impl Match {
         } else {
             return n;
         };
-        let best = (wish.normalize_or(d) * 11. - v).normalize_or(n);
+        // Turn the forehead until the ball would leave along the wish.
+        let wish = wish.normalize_or(d);
+        let snap = self.head_snap(i, p);
+        let mut best = (wish * 11. - v).normalize_or(n);
+        for _ in 0..12 {
+            let out = v + header::impulse(v - head - best * snap, best) / MASS;
+            best = (best + (wish - out.normalize_or(wish)) * 0.5).normalize_or(best);
+        }
         let angle = n.angle_between(best);
         if angle < 0.001 {
             return n;

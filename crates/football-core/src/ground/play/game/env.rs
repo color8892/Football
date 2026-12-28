@@ -8,10 +8,11 @@ use super::*;
 pub const TEAM: usize = 11;
 /// Physics ticks between two decisions.
 pub const PERIOD: u32 = 12;
-pub const OBS: usize = 159;
-/// Numbers per player order: across, ahead, sprint, act, mate.
-pub const ACTION: usize = 5;
-pub const MASK: usize = Act::ALL.len() + TEAM;
+pub const OBS: usize = 165;
+/// Numbers per player order: across, ahead, sprint, act, mate, jump,
+/// power of a header.
+pub const ACTION: usize = 7;
+pub const MASK: usize = Act::ALL.len() + TEAM + Jump::ALL.len() + Power::ALL.len();
 /// Things that happened to a team since the last decision.
 pub const SIGNALS: [&str; 12] = [
     "goals",
@@ -43,7 +44,14 @@ pub enum Start {
     Defend,
     /// Nothing but corners, by both teams in turn.
     Corner,
+    /// Crosses that come down near a blue player in front of goal. Level 1 has
+    /// nobody else there, 2 a keeper, 3 also a marker, 4 three against three.
+    Header(u8),
 }
+/// How long a practised header may take, and how close the ball comes to the
+/// player at each level.
+const HEADER: u32 = 7 * HZ / 2;
+const REACH: [f32; 4] = [1., 1.5, 2., 2.5];
 /// How long a practised corner is played on after the kick.
 const DRILL: u32 = 8 * HZ;
 impl Start {
@@ -54,7 +62,11 @@ impl Start {
             "attack" => Ok(Self::Attack),
             "defend" => Ok(Self::Defend),
             "corner" => Ok(Self::Corner),
-            _ => Err("expected kickoff, open, attack, defend or corner"),
+            "header-1" => Ok(Self::Header(1)),
+            "header-2" => Ok(Self::Header(2)),
+            "header-3" => Ok(Self::Header(3)),
+            "header-4" => Ok(Self::Header(4)),
+            _ => Err("expected kickoff, open, attack, defend, corner or header-1 to header-4"),
         }
     }
 }
@@ -76,9 +88,15 @@ pub struct Env {
     sim: Sim,
     start: Start,
     frames: Option<Vec<Sample>>,
-    /// Corners practised so far.
-    corners: u32,
+    /// Corners or headers practised so far.
+    tries: u32,
+    /// Tick at which the last one began.
+    since: u32,
+    /// Where a free ball in the air comes down to head height, and when.
+    landing: Option<(V, f32)>,
 }
+/// Height at which a ball can be headed.
+const HEAD: f32 = 1.95;
 impl Env {
     pub fn new(c: Options, start: Start, record: bool) -> Result<Self, &'static str> {
         if c.size != TEAM {
@@ -91,15 +109,26 @@ impl Env {
             sim: Sim::new(c)?,
             start,
             frames: record.then(Vec::new),
-            corners: 0,
+            tries: 0,
+            since: 0,
+            landing: None,
         };
         env.tick();
         match start {
-            Start::Kickoff | Start::Corner => {}
+            Start::Kickoff | Start::Corner | Start::Header(_) => {}
             _ => env.scatter(),
         }
         env.play_on();
+        env.look_ahead();
         Ok(env)
+    }
+    /// What anybody can tell from seeing the ball fly.
+    fn look_ahead(&mut self) {
+        let ball = self.sim.ball();
+        let m = &self.sim.m;
+        self.landing = (m.owner.is_none() && !m.held)
+            .then(|| setpiece::drop_point(ball.translation(), ball.linvel(), ball.angvel(), HEAD))
+            .flatten();
     }
     pub fn done(&self) -> bool {
         self.sim.done()
@@ -168,13 +197,13 @@ impl Env {
     /// Whatever would come next, it is another corner.
     fn next_corner(&mut self) {
         let mut dice =
-            Noise::new(self.sim.c.seed ^ 0xC0A7_E500 ^ self.corners.wrapping_mul(0x9E37_79B9));
+            Noise::new(self.sim.c.seed ^ 0xC0A7_E500 ^ self.tries.wrapping_mul(0x9E37_79B9));
         let side = if dice.uniform() < 0.5 { -1. } else { 1. };
-        let team = (self.corners % 2) as usize;
+        let team = (self.tries % 2) as usize;
         let f = self.sim.m.field;
         let spot = f.dir(team) * f.z + V::X * f.x * side;
         self.sim.next = Some(Restart::new("corner", team, spot));
-        self.corners += 1;
+        self.tries += 1;
     }
     fn live(&self) -> bool {
         let sim = &self.sim;
@@ -191,20 +220,110 @@ impl Env {
     /// Stoppages and restarts run by themselves. Nobody has to decide then.
     fn play_on(&mut self) {
         while !self.done() {
-            if self.start == Start::Corner && self.corner_over() {
-                self.next_corner();
+            if self.try_over() {
+                match self.start {
+                    Start::Header(level) => self.next_header(level),
+                    _ => self.next_corner(),
+                }
             } else if self.live() {
                 break;
             }
             self.tick();
         }
     }
-    /// The ball went out, somebody whistled, or it has gone on long enough.
-    fn corner_over(&self) -> bool {
+    /// In practice: the ball went out, somebody whistled, or it has gone on
+    /// long enough.
+    fn try_over(&self) -> bool {
         let m = &self.sim.m;
-        self.sim.next.is_some()
-            || m.dead.is_some_and(|s| s.kind != "corner")
-            || self.live() && m.served.is_none_or(|(_, t)| m.tick - t >= DRILL)
+        match self.start {
+            Start::Corner => {
+                self.sim.next.is_some()
+                    || m.dead.is_some_and(|s| s.kind != "corner")
+                    || self.live() && m.served.is_none_or(|(_, t)| m.tick - t >= DRILL)
+            }
+            Start::Header(_) => {
+                self.sim.next.is_some()
+                    || m.dead.is_some()
+                    // Only a replay shows what happens after a goal.
+                    || m.halt.is_some() && self.frames.is_none()
+                    || self.live()
+                        && (m.tick - self.since >= HEADER
+                            // It is about heading: feet may not take over.
+                            || m.owner.is_some()
+                            || m.strike.is_some()
+                            || m.trial.is_some())
+            }
+            _ => false,
+        }
+    }
+    /// A cross from the wing is in the air, about to come down on somebody.
+    fn next_header(&mut self, level: u8) {
+        let Sim {
+            m,
+            world,
+            id,
+            old,
+            c,
+            next,
+            ..
+        } = &mut self.sim;
+        let mut dice = Noise::new(c.seed ^ 0x4EAD_0000 ^ self.tries.wrapping_mul(0x9E37_79B9));
+        let mut roll = |a: f32, b: f32| a + (b - a) * dice.uniform();
+        let f = m.field;
+        let d = f.dir(0);
+        *next = None;
+        let ball = &mut world.bodies[*id];
+        // Everything about the last try is forgotten.
+        m.restart(Restart::new("drill", 0, d * (f.z - 20.)), ball);
+        m.dead = None;
+        let at = |depth: f32, x: f32| d * (f.z - depth) + V::X * x;
+        let side = if roll(0., 1.) < 0.5 { -1. } else { 1. };
+        let drop = at(roll(4., 10.), roll(-4.5, 4.5));
+        let reach = REACH[usize::from(level) - 1];
+        // Any of the ten may be the one in front of goal.
+        let striker = 1 + (roll(0., 9.999) as usize);
+        let crosser = 1 + striker % 10;
+        for i in 0..2 * f.n {
+            // Out of the way, each side in its own column near halfway.
+            let far = V::X * ((i % f.n) as f32 * 5. - 25.) - d * if i < f.n { 14. } else { 20. };
+            m.players[i] = Runner::new(far, f.dir(i / f.n), 0);
+        }
+        let mut near = Vec::new();
+        let mut put = |i: usize, p: V| {
+            m.players[i] = Runner::new(p, f.dir(i / f.n), 0);
+            if i != crosser && i != f.n {
+                near.push(i);
+            }
+        };
+        let start = drop - d * roll(0., reach) + V::X * roll(-reach, reach);
+        put(striker, start);
+        let from = at(roll(5., 16.), side * roll(17., 26.));
+        put(crosser, from - V::X * side * -0.6);
+        if level >= 2 {
+            put(f.n, at(1., roll(-1., 1.)));
+        }
+        if level >= 3 {
+            put(f.n + 2, start + d * 0.9 + V::X * roll(-0.6, 0.6));
+        }
+        if level >= 4 {
+            for k in 0..2 {
+                let x = [-5.5, 5.5][k] + roll(-1., 1.);
+                let spot = at(roll(6., 13.), x);
+                put(1 + (striker + 1 + k) % 10, spot);
+                put(f.n + 3 + k, spot + d * 1.1);
+            }
+        }
+        let from = from + UP * R;
+        let height = roll(1.8, 2.1);
+        let to = drop + UP * height;
+        let time = (from.distance(to) / 17.).clamp(1., 1.7);
+        ball.set_translation(from, true);
+        ball.set_linvel(setpiece::launch(from, to, time, V::ZERO), true);
+        m.crossed(crosser, striker, &near, height);
+        m.bump();
+        m.capture(old);
+        self.tries += 1;
+        self.since = m.tick;
     }
     fn totals(&self) -> Totals {
         let m = &self.sim.m;
@@ -227,12 +346,13 @@ impl Env {
         let before = self.totals();
         self.sim.m.pilot.copy_from_slice(orders);
         for _ in 0..PERIOD {
-            if self.done() || !self.live() {
+            if self.done() || !self.live() || self.try_over() {
                 break;
             }
             self.tick();
         }
         self.play_on();
+        self.look_ahead();
         let mut now = self.totals();
         if self.done() {
             // Nobody gives orders at a shootout.
@@ -358,9 +478,20 @@ impl Env {
         let [us, them] = [m.data.score[team], m.data.score[1 - team]];
         put((us as f32 - them as f32) / 3.);
         put((1. - self.sim.tick as f32 / (self.sim.c.seconds * HZ) as f32).max(0.));
+        // Time since leaving the ground.
+        put(m.jump[i].map_or(0., |t| (m.tick - t) as f32 / 78.));
+        // Way to where the ball comes down, from afar and close up, and the
+        // time left. All zero without such a ball.
+        let (gap, time) = self
+            .landing
+            .map_or((V::ZERO, 0.), |(at, t)| ((at - r.pos) * s, t));
+        for x in [gap.x / 30., gap.z / 30., gap.x, gap.z, time] {
+            put(x);
+        }
         debug_assert_eq!(n, OBS);
     }
-    /// Orders that can do something now: the acts, then the receivers.
+    /// Orders that can do something now: the acts, the receivers, the jumps,
+    /// the powers of a header.
     pub fn mask(&self, team: usize, k: usize, out: &mut [f32]) {
         let m = &self.sim.m;
         let i = team * TEAM + k;
@@ -381,6 +512,13 @@ impl Env {
         }
         for j in 0..TEAM {
             out[Act::ALL.len() + j] = f32::from(j != k);
+        }
+        for (a, x) in Jump::ALL.into_iter().zip(&mut out[Act::ALL.len() + TEAM..]) {
+            *x = f32::from(a == Jump::Reflex || m.can_jump(i, p));
+        }
+        let powers = &mut out[Act::ALL.len() + TEAM + Jump::ALL.len()..];
+        for (a, x) in Power::ALL.into_iter().zip(powers) {
+            *x = f32::from(a == Power::Usual || m.can_head(i, p));
         }
     }
 }
@@ -765,5 +903,128 @@ mod tests {
         let kinds = ["kickoff", "goal_kick", "throw", "penalty", "free_kick"];
         let others = end.events.iter().filter(|x| kinds.contains(&x.kind));
         assert!(others.count() <= 1, "{:?}", end.events);
+    }
+
+    #[test]
+    fn header_practice_brings_the_ball_to_somebody_in_front_of_goal() {
+        for level in 1..=4 {
+            let mut e = Env::new(options(60, 5), Start::Header(level), false).unwrap();
+            let mut met = 0;
+            let mut tries = 0;
+            while !e.done() {
+                if e.tries != tries {
+                    tries = e.tries;
+                    let m = &e.sim.m;
+                    let d = m.field.dir(0);
+                    let near = |team: usize| {
+                        let deep = |&i: &usize| m.players[i].pos.dot(d) > m.field.z - 14.;
+                        let x = |&i: &usize| m.players[i].pos.x.abs() < 12.;
+                        m.field.ids(team).filter(|i| deep(i) && x(i)).count()
+                    };
+                    let red = [0, 1, 2, 4][usize::from(level) - 1];
+                    assert_eq!((near(0), near(1)), (if level == 4 { 3 } else { 1 }, red));
+                }
+                e.step(&NOBODY);
+                let hits = &e.sim.m.data.contacts;
+                met = hits.iter().filter(|c| c.part == "head").count();
+            }
+            assert!(tries >= 15, "{tries}");
+            assert_eq!(e.sim.m.data.shots, [0, 0], "feet may not shoot");
+            assert!(met * 4 >= tries as usize, "level {level}: {met} of {tries}");
+        }
+    }
+
+    #[test]
+    fn players_jump_when_told_to_and_only_then() {
+        for jump in Jump::ALL {
+            let mut e = Env::new(options(60, 5), Start::Header(1), false).unwrap();
+            let c = Command {
+                jump,
+                ..Command::default()
+            };
+            let mut off = 0;
+            let mut allowed = false;
+            for _ in 0..200 {
+                let mut mask = [0.; MASK];
+                let ready = std::array::from_fn::<_, TEAM, _>(|k| {
+                    e.mask(0, k, &mut mask);
+                    assert_eq!((mask[18], mask[21]), (1., 1.));
+                    mask[20] == 1.
+                });
+                allowed |= ready.contains(&true);
+                let tries = e.tries;
+                e.step(&[Some(c); 2 * TEAM]);
+                if e.tries != tries || e.done() {
+                    continue;
+                }
+                for (k, ready) in ready.into_iter().enumerate() {
+                    let up = e.sim.m.jump[k].is_some();
+                    off += u32::from(up);
+                    match jump {
+                        Jump::Reflex => {}
+                        Jump::Stay => assert!(!up),
+                        Jump::Now => assert!(up || !ready),
+                    }
+                }
+            }
+            assert!(allowed);
+            assert_eq!(off > 0, jump != Jump::Stay);
+        }
+    }
+
+    #[test]
+    fn players_see_where_a_cross_comes_down() {
+        for seed in 1..=5 {
+            let mut e = Env::new(options(60, seed), Start::Header(1), false).unwrap();
+            let v = view(&e, 0, 4);
+            let r = e.sim.m.players[4].pos;
+            let s = e.sim.m.field.dir(0).z;
+            let at = r + V::new(v[OBS - 5], 0., v[OBS - 4]) * 30. * s;
+            let ticks = (v[OBS - 1] * HZ as f32).round() as u32;
+            assert!((60..300).contains(&ticks), "{ticks}");
+            // Nobody gets in the way.
+            for r in &mut e.sim.m.players {
+                r.pos.x = -30.;
+            }
+            for _ in 0..ticks {
+                e.tick();
+            }
+            let p = e.sim.ball().translation();
+            assert!((p.y - HEAD).abs() < 0.1, "{p}");
+            assert!(flat(p).distance(at) < 0.2, "{p} {at}");
+        }
+        let e = Env::new(options(60, 1), Start::Open, false).unwrap();
+        assert_eq!(view(&e, 0, 4)[OBS - 5..], [0.; 5]);
+    }
+
+    #[test]
+    fn headers_are_as_hard_as_ordered() {
+        // Average speed of the ball after headers of the same crosses.
+        let speed = |power| {
+            let mut e = Env::new(options(120, 5), Start::Header(1), false).unwrap();
+            let c = Command {
+                power,
+                act: Act::Shot,
+                ..Command::default()
+            };
+            while !e.done() {
+                e.step(&[Some(c); 2 * TEAM]);
+            }
+            let hits = &e.sim.m.data.contacts;
+            let out: Vec<_> = hits
+                .iter()
+                .filter(|c| c.action == "header")
+                .map(|c| V::from_array(c.after).length())
+                .collect();
+            assert!(out.len() >= 5, "{}", out.len());
+            out.iter().sum::<f32>() / out.len() as f32
+        };
+        let [usual, soft, firm, hard] = Power::ALL.map(speed);
+        assert!(
+            soft + 1.5 < firm && firm + 1.5 < hard,
+            "{soft} {firm} {hard}"
+        );
+        assert!(hard < 24., "{hard}");
+        assert_eq!(usual, hard);
     }
 }

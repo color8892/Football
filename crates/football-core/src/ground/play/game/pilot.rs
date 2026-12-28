@@ -33,6 +33,31 @@ impl Act {
         }
     }
 }
+/// When to leave the ground for a ball in the air.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Jump {
+    /// Left to the body, which jumps when it can meet the ball.
+    #[default]
+    Reflex,
+    Stay,
+    Now,
+}
+impl Jump {
+    pub const ALL: [Jump; 3] = [Jump::Reflex, Jump::Stay, Jump::Now];
+}
+/// How hard the ball is headed.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Power {
+    /// By purpose: hard at goal and away from the own goal, soft to a mate.
+    #[default]
+    Usual,
+    Soft,
+    Firm,
+    Hard,
+}
+impl Power {
+    pub const ALL: [Power; 4] = [Power::Usual, Power::Soft, Power::Firm, Power::Hard];
+}
 /// Orders for one player until the next decision, seen from their own side:
 /// `ahead` is towards the opponents' goal.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -43,6 +68,8 @@ pub struct Command {
     pub act: Act,
     /// Receiver of a pass, 0 to 10 within the team.
     pub mate: usize,
+    pub jump: Jump,
+    pub power: Power,
 }
 impl Command {
     /// Wanted direction on the pitch, no longer than one.
@@ -113,6 +140,10 @@ impl Match {
             && !i.is_multiple_of(self.field.n)
             && p.y > 1.2
             && flat(p).distance(self.players[i].pos) < 8.
+    }
+    /// The same ball, for a player who stands on the ground and could jump.
+    pub(super) fn can_jump(&self, i: usize, p: V) -> bool {
+        self.can_head(i, p) && self.jump[i].is_none() && self.tick >= self.recovery[i]
     }
     pub(super) fn ordered_pace(&self, i: usize) -> f32 {
         let way = self.pilot[i].map_or(0., |c| V::new(c.across, 0., c.ahead).length());

@@ -28,7 +28,7 @@ use defence::Defence;
 use fitness::Fitness;
 use laws::Laws;
 use noise::Noise;
-pub use pilot::{Act, Command};
+pub use pilot::{Act, Command, Jump, Power};
 use referee::Notes;
 use skills::Feint;
 pub use skills::Skill;
@@ -1182,6 +1182,7 @@ impl Match {
             let max = self.careful(i, self.pace(i, usual) * self.skills[i].pace);
             let factor = self.data.fitness[i].capacity();
             let look = self.watches(i, p);
+            let able = self.can_jump(i, p);
             let r = &mut self.players[i];
             let old = r.vel;
             let face = r.face;
@@ -1211,12 +1212,17 @@ impl Match {
                 }
             }
             let dt = 0.29;
-            if self.jump[i].is_none()
+            let reflex = self.jump[i].is_none()
                 && (matches!(self.roles[i], "race" | "free")
                     || self.routine.is_some() && !i.is_multiple_of(f.n))
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
-                && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4
-            {
+                && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4;
+            let order = self.pilot[i].map_or(Jump::Reflex, |c| c.jump);
+            if match order {
+                Jump::Reflex => reflex,
+                Jump::Stay => false,
+                Jump::Now => able,
+            } {
                 self.jump[i] = Some(self.tick);
             }
             self.data.fitness[i].step(
@@ -1411,8 +1417,8 @@ impl Match {
         }
         let (speed, lift, spin) = match plan.kind {
             "shot" => (
-                23. - error.abs() * 6.,
-                (distance * 0.24).min(5.5) + error.abs() * 7.,
+                28. - error.abs() * 6.,
+                (distance * 0.2).min(4.5) + error.abs() * 7.,
                 -3.,
             ),
             "cross" => ((distance * 0.84 + 2.).clamp(12., 24.), 6.4, 9.),

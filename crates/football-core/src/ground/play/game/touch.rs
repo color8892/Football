@@ -261,7 +261,7 @@ impl Match {
                 }
             }
         }
-        if let Some((i, j, center, speed)) = hit {
+        if let Some((i, j, center, mut speed)) = hit {
             let p = start.lerp(end, first);
             let team = i / f.n;
             if self.offside & (1 << i) != 0 {
@@ -296,7 +296,9 @@ impl Match {
             let v = ball.linvel();
             let mut n = (p - center).normalize_or(f.dir(team));
             if j == 0 && p.y > 1.45 {
-                n = self.head_towards(i, p, v, n);
+                n = self.head_towards(i, p, v, n, speed);
+                // Effective moving forehead: trunk and neck behind the ball.
+                speed += n * self.head_snap(i, p);
             }
             let arm = -R * n;
             let rel = v + ball.angvel().cross(arm) - speed;
@@ -377,7 +379,7 @@ impl Match {
                 let k = &mut self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
-                let firm = if central { 20. } else { 14. };
+                let firm = if central { 24.5 } else { 17. };
                 let both = k.hands[0].distance(k.hands[1]) < 0.48;
                 let pace = (v - r.vel).length();
                 // Along the ground only what is slow enough to smother.

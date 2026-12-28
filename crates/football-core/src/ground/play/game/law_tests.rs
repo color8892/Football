@@ -392,7 +392,7 @@ fn six_players_are_too_few() {
 
 fn stage(stage: Stage, aggregate: [u32; 2]) -> Vec<ResultData> {
     std::thread::scope(|s| {
-        let runs: Vec<_> = (1..=12)
+        let runs: Vec<_> = (1..=18)
             .map(|seed| {
                 s.spawn(move || {
                     let c = Options {

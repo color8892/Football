@@ -30,11 +30,12 @@ pub const PARTS: [&str; 7] = [
     "left_glove",
     "right_glove",
 ];
-const RESTARTS: [&str; 9] = [
+const RESTARTS: [&str; 10] = [
     "kickoff",
     "halftime",
     "goal_kick",
     "corner",
+    "drill",
     "throw",
     "penalty",
     "offside",

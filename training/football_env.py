@@ -12,6 +12,8 @@ import football_sim
 SIGNALS = list(football_sim.SIGNALS)
 TEAM, OBS, MASK, ACTION = football_sim.SHAPE
 ACTS = ["keep", "pass", "through", "long", "cross", "shot", "knock"]
+JUMPS = ["reflex", "stay", "now"]
+POWERS = ["usual", "soft", "firm", "hard"]
 # "goals" and "conceded" are points: a headed goal is worth two of them.
 # What a team gets for the things that happened since the last decision.
 REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
@@ -19,18 +21,21 @@ REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
            "victory": 0.0, "defeat": 0.0, "headed": 0.0, "deliveries": 0.0}
 # Only the result counts, however it comes about.
 WINNING = {**dict.fromkeys(REWARDS, 0.0), "victory": 1.0, "defeat": -1.0}
-BUILT_IN = np.array([0, 0, 0, -1, 0], np.float32)
+BUILT_IN = np.array([0, 0, 0, -1, 0, 0, 0], np.float32)
 
 
 class FootballEnv:
     """`reset()` gives (obs, mask); `step(orders)` (obs, mask, reward, done, info).
 
-    An order is (across, ahead, sprint, act, mate). Directions are seen from
+    An order is (across, ahead, sprint, act, mate, jump, power). Directions are seen from
     the team's own side; act indexes ACTS, or is -1 to leave that player to the
-    built-in tactics; mate is the receiver, 0 to 10. The mask holds 7 acts and
-    11 receivers. Reward is shared by the team: [match, side].
+    built-in tactics; mate is the receiver, 0 to 10. jump indexes JUMPS:
+    by itself when the ball can be met, not at all, or at once. power
+    indexes POWERS, for headers. The mask holds 7 acts, 11 receivers, 3 jumps and
+    4 powers. Reward is shared by the team: [match, side].
     Styles and starts may be several, as in red="press,wide"; matches take them
-    in turn. With start="corner" there are only corners, by both teams in turn.
+    in turn. With start="corner" there are only corners, by both teams in turn,
+    and with "header-1" to "header-4" only crosses for blue to head in.
     `victory` and `defeat` come with the last step. With `decide` a draw goes to
     penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.

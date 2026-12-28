@@ -6,7 +6,7 @@ extends Control
 const UI=preload("res://ui.gd")
 const Library=preload("res://library.gd")
 const Card=preload("res://card.gd")
-const FILTERS=["全部","AI 比賽","角球練習","有頭球進球","看過的"]
+const FILTERS=["全部","AI 比賽","場景練習","有頭球進球","看過的"]
 
 var items:Array=[]
 var grid:GridContainer
@@ -110,7 +110,7 @@ func fill():
 	var count:=0
 	var word:=find.text.strip_edges().to_lower()
 	for m in items:
-		var ok:bool=[true,m.ai,m.corners,m.headed>0,m.seen>0.01][filter]
+		var ok:bool=[true,m.ai,m.corners or m.get("drill",false),m.headed>0,m.seen>0.01][filter]
 		if ok and (word=="" or word in m.title.to_lower() or word in m.path.get_file().to_lower()):
 			grid.add_child(Card.new(m,292.))
 			count+=1

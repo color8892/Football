@@ -4,7 +4,7 @@ import json
 import numpy as np
 
 import football_sim
-from football_env import ACTS, BUILT_IN, MASK, OBS, SIGNALS, TEAM, FootballEnv
+from football_env import ACTION, ACTS, BUILT_IN, MASK, OBS, SIGNALS, TEAM, FootballEnv
 
 
 def play(threads, steps=200, both=True, **kw):
@@ -14,11 +14,13 @@ def play(threads, steps=200, both=True, **kw):
     rng = np.random.default_rng(1)
     rows = []
     for _ in range(steps):
-        orders = np.zeros((6, env.sides, TEAM, 5), np.float32)
+        orders = np.zeros((6, env.sides, TEAM, ACTION), np.float32)
         orders[..., :2] = rng.normal(size=orders.shape[:-1] + (2,))
         n = len(ACTS)
         orders[..., 3] = (rng.random(orders.shape[:-1] + (n,)) * mask[..., :n]).argmax(-1)
-        orders[..., 4] = (rng.random(orders.shape[:-1] + (TEAM,)) * mask[..., n:]).argmax(-1)
+        orders[..., 4] = (rng.random(orders.shape[:-1] + (TEAM,)) * mask[..., n:n + TEAM]).argmax(-1)
+        orders[..., 5] = (rng.random(orders.shape[:-1] + (3,)) * mask[..., n + TEAM:n + TEAM + 3]).argmax(-1)
+        orders[..., 6] = (rng.random(orders.shape[:-1] + (4,)) * mask[..., n + TEAM + 3:]).argmax(-1)
         obs, mask, reward, done, info = env.step(orders)
         assert np.isfinite(obs).all() and reward.shape == (6, env.sides)
         rows.append((obs, mask, reward, done, info["score"]))
@@ -48,7 +50,7 @@ results = football_sim.matches([(11, "wide", "press", 0, 0, False)] * 4, seconds
 for i, r in enumerate(results):
     assert scores[i] == r[0] and signals[i][3] == r[3][0] and signals[i][4] == r[4][0]
 
-for bad in (np.zeros((4, 1, TEAM, 4)), np.full((4, 1, TEAM, 5), np.nan)):
+for bad in (np.zeros((4, 1, TEAM, 4)), np.full((4, 1, TEAM, ACTION), np.nan)):
     try:
         env.step(bad)
     except ValueError:

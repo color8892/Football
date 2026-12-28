@@ -515,7 +515,7 @@ fn matches(
     })
 }
 
-use football_core::ground::play::game::{Act, Command, Options, Style, env};
+use football_core::ground::play::game::{Act, Command, Jump, Options, Power, Style, env};
 use pyo3::types::PyBytes;
 
 fn numbers(b: &[u8]) -> Vec<f32> {
@@ -557,6 +557,8 @@ fn command(a: &[f32]) -> Option<Command> {
         sprint: a[2] > 0.5,
         act: Act::ALL[(a[3] as usize).min(Act::ALL.len() - 1)],
         mate: (a[4].max(0.) as usize).min(env::TEAM - 1),
+        jump: Jump::ALL[(a[5].max(0.) as usize).min(Jump::ALL.len() - 1)],
+        power: Power::ALL[(a[6].max(0.) as usize).min(Power::ALL.len() - 1)],
     })
 }
 #[pymethods]
@@ -728,6 +730,8 @@ impl Row<'_> {
                     f32::from(c.sprint),
                     c.act as usize as f32,
                     c.mate as f32,
+                    c.jump as usize as f32,
+                    c.power as usize as f32,
                 ]);
             }
         }
