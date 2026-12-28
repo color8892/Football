@@ -14,6 +14,8 @@ pub struct Shot {
     pub time: f32,
     /// Watch the keeper and take the other side if they go early. Less exact.
     pub look: bool,
+    /// Side the run-up points to: 1 right, -1 left, 0 straight at the ball.
+    pub run: i8,
 }
 /// What the keeper does, `x` as for the shot.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,7 +30,8 @@ pub struct Dive {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Book {
     pub shots: Vec<(Shot, f32)>,
-    pub dives: Vec<(Dive, f32)>,
+    /// By the run-up the keeper sees: to the left, straight, to the right.
+    pub dives: [Vec<(Dive, f32)>; 3],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
@@ -36,6 +39,12 @@ pub enum Ending {
     Saved,
     Goal,
 }
+/// Ticks and metres of a run-up, and its angle to the pitch.
+pub(super) const RUN: u32 = 144;
+const FAR: f32 = 3.5;
+const ANGLE: f32 = 0.5;
+/// Hips behind the ball when it is struck.
+const REACH: f32 = 0.32;
 /// Last moment at which the taker can change sides.
 const LATE: u32 = 14;
 /// Ticks a keeper needs to see where a penalty goes.
@@ -45,12 +54,19 @@ const SHOWN: f32 = 0.15;
 
 impl Shot {
     pub fn valid(&self) -> bool {
-        self.x.abs() <= 3.6 && (0.12..=2.4).contains(&self.y) && (0.38..=0.9).contains(&self.time)
+        (-1..=1).contains(&self.run)
+            && self.x.abs() <= 3.6
+            && (0.12..=2.4).contains(&self.y)
+            && (0.38..=0.9).contains(&self.time)
     }
     /// Aiming error compared with an ordinary kick: hard shots and late
     /// decisions cost precision.
     pub(super) fn risk(&self) -> f32 {
-        (0.55 / self.time).powi(3) - 0.4 + if self.look { 0.5 } else { 0. }
+        // Across the run is harder than along it. A straight run gives nothing
+        // away, but leaves the hips no room to swing.
+        let across = (f32::from(self.run) * ANGLE - (self.x / 11.).atan()).abs();
+        let awkward = (across - 0.3).max(0.) * 1.8 + if self.run == 0 { 0.4 } else { 0. };
+        (0.55 / self.time).powi(3) - 0.4 + if self.look { 0.5 } else { 0. } + awkward
     }
 }
 impl Dive {
@@ -73,9 +89,13 @@ impl Book {
     pub fn checked(self) -> Result<Self, &'static str> {
         let fine = |w: f32| w.is_finite() && w > 0.;
         if self.shots.is_empty()
-            || self.dives.is_empty()
+            || self.dives.iter().any(Vec::is_empty)
             || !self.shots.iter().all(|(s, w)| s.valid() && fine(*w))
-            || !self.dives.iter().all(|(d, w)| d.valid() && fine(*w))
+            || !self
+                .dives
+                .iter()
+                .flatten()
+                .all(|(d, w)| d.valid() && fine(*w))
         {
             return Err("penalty book: impossible shot, dive or weight");
         }
@@ -93,6 +113,8 @@ impl Book {
             y: 0.35 + 1.3 * chance(tick, taker, 14),
             time: 0.45 + 0.08 * chance(tick, taker, 15),
             look: false,
+            // Everybody has a favourite foot.
+            run: 1,
         }
     }
     fn habit_dive(tick: u32, taker: usize) -> Dive {
@@ -118,7 +140,7 @@ impl Match {
             .and_then(|b| draw(&b.shots, chance(t, taker, 17)))
             .unwrap_or_else(|| Book::habit_shot(t, taker));
         let dive = learned(1 - s.team)
-            .and_then(|b| draw(&b.dives, chance(t, taker, 18)))
+            .and_then(|b| draw(&b.dives[(shot.run + 1) as usize], chance(t, taker, 18)))
             .unwrap_or_else(|| Book::habit_dive(t, taker));
         self.spot_kick(s, taker, shot, dive)
     }
@@ -126,6 +148,8 @@ impl Match {
         let f = self.field;
         let d = f.dir(s.team);
         let line = d * (f.z - 0.3);
+        let right = V::X * d.z;
+        let (across, along) = (f32::from(shot.run) * ANGLE).sin_cos();
         let mut routine = Routine {
             kind: "penalty",
             team: s.team,
@@ -134,7 +158,7 @@ impl Match {
                 player: (1 - s.team) * f.n,
                 role: "keeper",
                 start: line,
-                goal: line - d * 0.3 + V::X * d.z * dive.x,
+                goal: line - d * 0.3 + right * dive.x,
                 mark: None,
             }],
             plan: Plan {
@@ -147,6 +171,7 @@ impl Match {
             lead: dive.lead,
             kicked: None,
             shot: Some(shot),
+            run: Some(d * along + right * across),
             seen: dive.wait.then_some(SEEN),
         };
         routine.aim(s.spot, d * f.z, shot);
@@ -175,7 +200,19 @@ impl Routine {
                 ..shot
             };
             self.aim(spot, goal, shot);
+            self.shot = Some(shot);
         }
+    }
+    /// Where the taker is on the way to the ball, with `left` ticks to go.
+    pub(super) fn approach(&self, spot: V, left: u32) -> Option<V> {
+        let u = 1. - left as f32 / RUN as f32;
+        // Quick steps at first, still at pace when the ball is struck.
+        let done = if u > 0. {
+            u * u * (1.63 - 0.63 * u)
+        } else {
+            0.
+        };
+        Some(flat(spot) - self.run? * (REACH + FAR * (1. - done)))
     }
 }
 /// One penalty by itself. `None` leaves a side to its habits.
@@ -199,7 +236,7 @@ pub fn duel(shot: Option<Shot>, dive: Option<Dive>, seed: u32) -> Ending {
         shot.unwrap_or_else(|| Book::habit_shot(m.tick, taker)),
         dive.unwrap_or_else(|| Book::habit_dive(m.tick, taker)),
     ));
-    for left in (1..=61).rev() {
+    for left in (1..=RUN + 6).rev() {
         m.stir(left);
         m.tick += 1;
     }

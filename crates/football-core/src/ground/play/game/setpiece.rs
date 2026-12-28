@@ -28,6 +28,8 @@ pub(super) struct Routine {
     pub kicked: Option<u32>,
     /// What a penalty taker has in mind.
     pub shot: Option<penalty::Shot>,
+    /// Direction of a run-up.
+    pub run: Option<V>,
     /// Ticks after the kick at which the keeper goes for the ball in flight.
     pub seen: Option<u32>,
 }
@@ -257,6 +259,7 @@ impl Match {
             },
             kicked: None,
             shot: None,
+            run: None,
             seen: None,
         }
     }
@@ -352,6 +355,7 @@ impl Match {
             lead: 0,
             kicked: None,
             shot: None,
+            run: None,
             seen: Some(12),
         }
     }
@@ -423,6 +427,7 @@ impl Match {
             lead: 24,
             kicked: None,
             shot: None,
+            run: None,
             seen: None,
         }
     }
@@ -450,6 +455,13 @@ impl Match {
             let keeper = self.players[(1 - routine.team) * self.field.n].pos;
             let goal = self.field.dir(routine.team) * self.field.z;
             routine.watch(left, keeper, s.spot, goal);
+            if left <= penalty::RUN
+                && let Some(next) = routine.approach(s.spot, left - 1)
+            {
+                let r = &mut self.players[routine.taker];
+                r.steer((next - r.pos) / DT, 400.);
+                r.run_feet(left < 24);
+            }
         }
         let going = left <= routine.lead;
         let moving = matches!(

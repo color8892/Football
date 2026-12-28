@@ -789,9 +789,9 @@ fn record(
     Ok(serde_json::to_string(&e.finish()).expect("plain data"))
 }
 
-type ShotRow = (f32, f32, f32, bool);
+type ShotRow = (f32, f32, f32, bool, i8);
 type DiveRow = (f32, u32, bool);
-/// Single penalties as (shot, dive, seed). A shot is (x, y, seconds, look), a
+/// Single penalties as (shot, dive, seed). A shot is (x, y, seconds, look, run), a
 /// dive (x, ticks early, wait); None leaves that side to its habits. Returns
 /// one byte each: 0 wide, 1 saved, 2 goal.
 #[pyfunction]
@@ -805,7 +805,13 @@ fn penalties<'py>(
     let trials = trials
         .into_iter()
         .map(|(shot, dive, seed)| {
-            let shot = shot.map(|(x, y, time, look)| Shot { x, y, time, look });
+            let shot = shot.map(|(x, y, time, look, run)| Shot {
+                x,
+                y,
+                time,
+                look,
+                run,
+            });
             let dive = dive.map(|(x, lead, wait)| Dive { x, lead, wait });
             if shot.is_some_and(|s| !s.valid()) || dive.is_some_and(|d| !d.valid()) {
                 return Err(PyValueError::new_err("impossible shot or dive"));

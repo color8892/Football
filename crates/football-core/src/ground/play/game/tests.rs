@@ -2265,7 +2265,13 @@ fn penalty_choices_matter_as_on_the_pitch() {
         let goals = (1..=150).filter(|&s| duel(Some(shot), Some(dive), s) == Ending::Goal);
         goals.count() as f32 / 150.
     };
-    let shot = |x, y, time, look| Shot { x, y, time, look };
+    let shot = |x, y, time, look| Shot {
+        x,
+        y,
+        time,
+        look,
+        run: 1,
+    };
     let dive = |x, lead| Dive {
         x,
         lead,
@@ -2308,6 +2314,7 @@ fn a_waiting_keeper_moves_only_once_the_ball_is_seen() {
         y: 0.4,
         time: 0.6,
         look: false,
+        run: 1,
     };
     let dive = Dive {
         x: 0.,
@@ -2323,7 +2330,7 @@ fn a_waiting_keeper_moves_only_once_the_ball_is_seen() {
     sim.m.books = [0, 1].map(|_| {
         Some(Book {
             shots: vec![(shot, 1.)],
-            dives: vec![(dive, 1.)],
+            dives: [0, 1, 2].map(|_| vec![(dive, 1.)]),
         })
     });
     let d = sim.m.field.dir(0);
@@ -2351,6 +2358,7 @@ fn learned_penalties_are_checked_and_mixed_as_told() {
         y: 0.4,
         time: 0.5,
         look: false,
+        run: 1,
     };
     let dive = Dive {
         x: 1.,
@@ -2359,7 +2367,7 @@ fn learned_penalties_are_checked_and_mixed_as_told() {
     };
     let good = Book {
         shots: vec![(shot(2.), 3.), (shot(-1.), 1.)],
-        dives: vec![(dive, 1.)],
+        dives: [0, 1, 2].map(|_| vec![(dive, 1.)]),
     };
     assert!(good.clone().checked().is_ok());
     assert!(Book::default().checked().is_err());
@@ -2375,7 +2383,7 @@ fn learned_penalties_are_checked_and_mixed_as_told() {
         );
     }
     for weight in [-1., f32::NAN] {
-        let dives = vec![(dive, weight)];
+        let dives = [vec![(dive, 1.)], vec![(dive, weight)], vec![(dive, 1.)]];
         assert!(
             Book {
                 dives,
@@ -2422,4 +2430,75 @@ fn a_shootout_takes_turns_at_one_goal() {
     // The viewer counts on it.
     assert_eq!(game.frames.len() as u32, game.options.seconds * 30 + 1);
     assert!(penalty::shootout([None, None], 0, 1).is_err());
+}
+
+#[test]
+fn a_penalty_taker_runs_up_and_the_keeper_answers_the_run() {
+    use penalty::{Book, Dive, Ending, Shot, duel};
+    let shot = |x, run| Shot {
+        x,
+        y: 0.25,
+        time: 0.48,
+        look: false,
+        run,
+    };
+    let dive = |x| Dive {
+        x,
+        lead: 24,
+        wait: false,
+    };
+    for (team, run) in [(0, -1), (0, 0), (0, 1), (1, 1)] {
+        let mut sim = Sim::new(Options {
+            size: 11,
+            seed: 3,
+            ..Options::default()
+        })
+        .unwrap();
+        let book = Book {
+            shots: vec![(shot(2., run), 1.)],
+            dives: [-1., 0., 1.].map(|x| vec![(dive(x), 1.)]),
+        };
+        sim.m.books = [Some(book.clone()), Some(book)];
+        let d = sim.m.field.dir(team);
+        let spot = d * (sim.m.field.z - 11.);
+        sim.next = Some(Restart::new("penalty", team, spot));
+        let (mut path, mut keeper) = (Vec::new(), 0.);
+        while sim.m.routine.as_ref().is_none_or(|r| r.kicked.is_none()) {
+            sim.advance();
+            if let Some(r) = &sim.m.routine {
+                path.push(sim.m.players[r.taker].pos - spot);
+                keeper = r.jobs[0].goal.x * d.z;
+            }
+        }
+        // Every run-up has its own answer.
+        assert!((keeper - f32::from(run)).abs() < 0.01, "{keeper}");
+        // From behind the ball, on the side away from where the run points.
+        let (from, to) = (path[0], path[path.len() - 1]);
+        assert!((3.5..4.1).contains(&from.length()) && from.dot(d) < -3.);
+        let side = from.x * d.z;
+        assert!((side + 1.83 * f32::from(run)).abs() < 0.1, "{side}");
+        // Close enough to strike it, still running, never faster than people.
+        assert!(to.length() < 0.5, "{to}");
+        let speed: Vec<_> = path
+            .windows(2)
+            .map(|w| w[0].distance(w[1]) * HZ as f32)
+            .collect();
+        assert!(speed[speed.len() - 6] > 2., "{speed:?}");
+        assert!(speed.iter().all(|&v| v < 7.), "{speed:?}");
+    }
+    // Across the run is less exact than along it, straight on in between.
+    let wide = |run| {
+        let ends = (1..=600).map(|s| duel(Some(shot(2.9, run)), Some(dive(-2.6)), s));
+        ends.filter(|&e| e == Ending::Wide).count()
+    };
+    let (along, straight, across) = (wide(1), wide(0), wide(-1));
+    assert!(
+        along + 8 < straight && straight + 8 < across,
+        "{along} {straight} {across}"
+    );
+    let beyond = Shot {
+        run: 2,
+        ..shot(1., 0)
+    };
+    assert!(!beyond.valid());
 }

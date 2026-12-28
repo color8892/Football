@@ -464,6 +464,14 @@ impl Match {
                         (dir * f.z - spot).normalize_or(dir)
                     }) * 0.32;
             }
+            if i == taker
+                && let Some(back) = self
+                    .routine
+                    .as_ref()
+                    .and_then(|r| r.approach(s.spot, penalty::RUN))
+            {
+                pos = back;
+            }
             if i != taker {
                 let min = if t == s.team || i % f.n == 0 {
                     0.65

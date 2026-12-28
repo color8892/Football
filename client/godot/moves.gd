@@ -319,7 +319,9 @@ func restarts(list:Array):
 			# A short one is rolled out of the hand, a long one takes a run-up.
 			add(i,"goalkeeper placing ball" if length<24 else "goalkeeper placing ball (2)",kick.tick)
 		else:
-			add(i,"soccer penalty kick" if e.kind in ["corner","penalty"] or length>14 else "kick soccerball (2)",kick.tick)
+			# Out of a run-up, or standing over the ball.
+			var clip:="soccer penalty kick" if e.kind in ["corner","penalty"] or length>14 else "kick soccerball (2)"
+			add(i,"strike foward jog" if e.kind=="penalty" and speed(i,kick.tick)>1.2 else clip,kick.tick)
 
 func strikes(list:Array,touches:Dictionary,power:bool):
 	var holder:=-1
