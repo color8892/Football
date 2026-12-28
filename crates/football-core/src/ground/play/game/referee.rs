@@ -3,7 +3,7 @@
 use super::*;
 use skills::chance;
 
-/// Players a team may lose. A match needs seven.
+/// Players a team may lose. Without seven the match is over.
 const LOST: u32 = 4;
 const SUBS: u32 = 5;
 const WINDOWS: u32 = 3;
@@ -34,10 +34,10 @@ impl Pitch {
         team * self.n..(team + 1) * self.n
     }
     pub fn gone(self, i: usize) -> bool {
-        self.out & (1 << i) != 0
+        (self.out | self.away) & (1 << i) != 0
     }
     pub fn lost(self, team: usize) -> u32 {
-        self.all(team).filter(|&i| self.gone(i)).count() as u32
+        self.all(team).filter(|&i| self.out & (1 << i) != 0).count() as u32
     }
     /// The player who fills a position of the formation.
     pub fn at(self, team: usize, post: usize) -> usize {
@@ -114,9 +114,11 @@ impl Match {
         if !self.cards() {
             return;
         }
-        if let Some(card) = self.judge(by, victim, hit) {
+        let card = self.judge(by, victim, hit);
+        if let Some(card) = card {
             self.notes.due.push((by, card));
         }
+        self.collision(victim, hit, card.is_some());
     }
     pub(super) fn judge(&self, by: usize, victim: usize, hit: f32) -> Option<Card> {
         let f = self.field;
@@ -163,39 +165,36 @@ impl Match {
                 self.log("yellow", team, Some(i), None, p);
             }
             let left = self.field.lost(team) + self.notes.off(team, self.field.n);
-            if (card == Card::Red || second) && left < LOST {
+            if card == Card::Red || second {
                 self.data.mechanics.reds[team] += 1;
                 self.log("red", team, Some(i), None, p);
-                self.notes.leaving.push(i);
+                if left < LOST {
+                    self.notes.leaving.push(i);
+                } else {
+                    self.abandon(team);
+                }
             }
         }
     }
     /// Players who were sent off go, and those who are tired are replaced.
     pub(super) fn change_players(&mut self, kind: &str) {
         for i in std::mem::take(&mut self.notes.leaving) {
-            let f = self.field;
-            let team = i / f.n;
-            if i.is_multiple_of(f.n) {
-                // Another keeper comes on for an outfield player.
-                let spare = f.cut(team).0[f.lost(team) as usize];
-                let j = f.at(team, spare);
-                self.field.dismiss(j);
-                self.fresh(i);
-            } else {
-                self.field.dismiss(i);
-            }
+            self.leave(i);
         }
+        self.treat();
+        self.come_back(false);
         if !self.full || self.decider || kind == "penalty" || self.tick * 5 < self.length * 3 {
             return;
         }
+        let (subs, windows) = self.quota();
         for team in 0..2 {
             let n = &self.notes;
             let used = n.windows[team];
-            if n.subs[team] >= SUBS || used >= WINDOWS || self.tick < n.last[team] + 480 * HZ {
+            if n.subs[team] >= subs || used >= windows || self.tick < n.last[team] + 480 * HZ {
                 continue;
             }
             // The last window takes everybody who is left.
-            let many = if used + 1 == WINDOWS { SUBS } else { 2 }.min(SUBS - n.subs[team]);
+            let many = if used + 1 == windows { subs } else { 2 }.min(subs - n.subs[team]);
             // A booked player is one tackle away from leaving ten.
             let left =
                 |i: usize| self.data.fitness[i].energy - if self.booked(i) { 0.08 } else { 0. };
@@ -216,8 +215,48 @@ impl Match {
             for i in tired {
                 self.notes.subs[team] += 1;
                 self.fresh(i);
+                // Ten seconds to leave the pitch, or the other one waits.
+                let slow = if self.stalls(team) { 0.2 } else { 0.02 };
+                if skills::chance(self.tick, i, 91) < slow {
+                    self.data.mechanics.slow_subs[team] += 1;
+                    self.log("slow_exit", team, Some(i), None, self.players[i].pos);
+                    self.step_out(i, false);
+                }
             }
         }
+    }
+    /// One more substitute and one more window in extra time.
+    fn quota(&self) -> (u32, u32) {
+        let more = u32::from(self.laws.extra);
+        (SUBS + more, WINDOWS + more)
+    }
+    /// Off for good, with one player fewer from now on.
+    pub(super) fn leave(&mut self, i: usize) {
+        let f = self.field;
+        let team = i / f.n;
+        if f.lost(team) >= LOST {
+            self.abandon(team);
+        } else if i.is_multiple_of(f.n) {
+            // Another keeper comes on for an outfield player.
+            let spare = f.cut(team).0[f.lost(team) as usize];
+            let j = f.at(team, spare);
+            self.field.dismiss(j);
+            self.fresh(i);
+        } else {
+            self.field.dismiss(i);
+        }
+    }
+    /// A substitute for an injured player, if the team has one left.
+    pub(super) fn replace(&mut self, i: usize) -> bool {
+        let team = i / self.field.n;
+        let (subs, windows) = self.quota();
+        if self.notes.subs[team] >= subs || self.notes.windows[team] >= windows {
+            return false;
+        }
+        self.notes.subs[team] += 1;
+        self.notes.windows[team] += 1;
+        self.fresh(i);
+        true
     }
     /// Somebody else takes over the shirt.
     fn fresh(&mut self, i: usize) {

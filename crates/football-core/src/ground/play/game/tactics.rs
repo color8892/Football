@@ -135,6 +135,22 @@ impl Pitch {
     pub fn byline(self, team: usize, p: V) -> bool {
         self.z - p.dot(self.dir(team)) < 9. && p.x.abs() > 5.5
     }
+    /// The corner of the goal the keeper covers least, seen from the ball.
+    pub fn corner(self, team: usize, p: V, keeper: V) -> V {
+        let goal = self.dir(team) * self.z;
+        let post = V::X * if keeper.x > 0. { -1.9 } else { 1.9 };
+        let open = |at: V| {
+            let way = (at - p).normalize_or(self.dir(team));
+            let gap = keeper - p;
+            (gap - way * gap.dot(way)).length()
+        };
+        // The side the keeper leans away from, unless the other is clearly wider.
+        if open(goal - post) > open(goal + post) + 0.3 {
+            goal - post
+        } else {
+            goal + post
+        }
+    }
     /// Direction a carrier works the ball: forward, then along the goal line.
     pub fn heading(self, team: usize, p: V) -> V {
         let d = self.dir(team);
@@ -288,7 +304,7 @@ impl Pitch {
         let keeper = players[(1 - team) * self.n].pos;
         let shot = Plan {
             kind: "shot",
-            target: goal + V::X * if keeper.x > 0. { -2.65 } else { 2.65 },
+            target: self.corner(team, p, keeper),
             receiver: None,
         };
         if restart.is_none() && !i.is_multiple_of(self.n) {
@@ -309,8 +325,27 @@ impl Pitch {
                 };
             }
         }
+        // Through on goal: get closer before shooting.
+        let through = restart.is_none()
+            && !i.is_multiple_of(self.n)
+            && (15.0..26.).contains(&left)
+            && p.x.abs() < 14.
+            && keeper.distance(p) > 9.
+            && self.ids(1 - team).skip(1).all(|k| {
+                let gap = players[k].pos - p;
+                gap.length() > 3.5 && (gap.dot(d) < 0.5 || (gap - d * gap.dot(d)).length() > 7.)
+            });
+        if through {
+            return Plan {
+                kind: "carry",
+                target: p + d * 5.,
+                receiver: None,
+            };
+        }
         if restart == Some("penalty")
-            || (left < 18. && p.x.abs() < 11. && !matches!(restart, Some("offside" | "throw")))
+            || (left < 18.
+                && p.x.abs() < 11.
+                && !matches!(restart, Some("offside" | "throw" | "indirect" | "drop")))
         {
             return shot;
         }

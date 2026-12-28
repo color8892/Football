@@ -203,7 +203,8 @@ impl Env {
             // Counted across restarts too: a ball hit over the goal line comes
             // back with the goal kick, so wild shots gain nothing.
             let gained_ground = now.depth - before.depth;
-            let gained = before.control != now.control;
+            // A match that ends before a restart is taken has nobody on the ball.
+            let gained = now.control.is_some() && before.control != now.control;
             [
                 more(now.score, before.score, t),
                 more(now.score, before.score, 1 - t),
@@ -329,7 +330,8 @@ impl Env {
                     let left = m.field.z - p.dot(m.field.dir(team));
                     on && !m.held && left < 35.
                 }
-                Act::Knock => on && m.knock(i, flat(p)).is_some(),
+                // In the hands: put it down and play on with the feet.
+                Act::Knock => on && (m.held || m.knock(i, flat(p)).is_some()),
                 _ => on,
             });
         }

@@ -12,6 +12,14 @@ pub struct Contact {
     pub before: [f32; 3],
     pub after: [f32; 3],
 }
+/// What the keeper does with the hands.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Reach {
+    Rest,
+    Stand,
+    /// Down at the feet of a carrier.
+    Dive,
+}
 #[derive(Clone, Copy, Default)]
 pub(super) struct Keeper {
     lean: V,
@@ -24,21 +32,26 @@ impl Keeper {
         if !self.ready {
             return;
         }
-        rig.points[0] += self.lean;
+        // The head stays above the ball when going down.
+        rig.points[0] += self.lean + UP * (-0.9 - self.lean.y).max(0.);
         rig.points[1] += self.lean * 0.58;
         rig.points[5] = self.hands[0];
         rig.points[6] = self.hands[1];
     }
-    pub(super) fn track(&mut self, rig: Rig, target: V, dir: V, active: bool, dt: f32) {
+    pub(super) fn track(&mut self, rig: Rig, target: V, dir: V, active: Reach, dt: f32) {
         let hip = rig.points[2];
         let offset = target - hip;
         // Upright until there is a ball to reach for.
-        let lean = if active {
+        let lean = if active == Reach::Dive {
+            // Down on the side with the arms out in front.
+            V::X * offset.x.clamp(-0.72, 0.72) + dir * 0.6 - UP * 1.3
+        } else if active == Reach::Stand {
             V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.85, 0.08)
         } else {
             V::ZERO
         };
-        self.lean += (lean - self.lean).clamp_length_max(dt * 3.8);
+        let pace = if active == Reach::Dive { 5.5 } else { 3.8 };
+        self.lean += (lean - self.lean).clamp_length_max(dt * pace);
         let chest = rig.points[1] + self.lean * 0.58;
         for k in 0..2 {
             let shoulder = chest + side(rig.face) * sign(k) * 0.19;
@@ -91,18 +104,44 @@ impl Match {
     pub(super) fn reach(&mut self, p: V, v: V) {
         let f = self.field;
         let swerve = self.owner.and_then(|i| Some((i, self.swerve_way(i)?)));
+        // Go down at the feet of an opponent, or gather the ball from the own
+        // ones before somebody gets there.
+        let grab = [0, 1].map(|t| {
+            let i = t * f.n;
+            let near = flat(p).distance(self.players[i].pos);
+            self.handles(t, p)
+                && match self.owner {
+                    None => near < 10.,
+                    Some(o) if o == i => !self.held && self.closest(i) < 7.,
+                    Some(o) => o / f.n != t && near < 2.4,
+                }
+        });
+        // An opponent on the ball, or about to be.
+        let near_foe = [0, 1].map(|t| {
+            f.ids(1 - t)
+                .any(|j| self.players[j].pos.distance(flat(p)) < 1.3)
+        });
         for (i, r) in self.players.iter_mut().enumerate() {
             let team = i / f.n;
             let dir = f.dir(team);
             if i.is_multiple_of(f.n) {
                 let k = &mut self.keepers[team];
                 let base = Rig::runner_pose(*r, "keeper", "set", 0.015);
-                let active = self.fed != Some(team)
-                    && self.tick >= k.recover
-                    && self.tick >= self.since + 16
-                    && self.owner.is_none()
-                    && flat(p).distance(r.pos) < 10.;
-                let target = if active {
+                let active =
+                    // On the move it takes longer to see it and set.
+                    grab[team]
+                        && self.tick >= k.recover
+                        && self.tick >= self.since + 16 + (r.vel.length() * 3.) as u32;
+                let dive = active
+                    && p.y < 0.5
+                    && near_foe[team]
+                    && flat(p).distance(r.pos) < 2.4
+                    && (p - r.pos).dot(dir) > 0.2;
+                let target = if dive {
+                    let at = p + v * 0.08;
+                    let far = flat(at - r.pos).clamp_length_max(1.);
+                    r.pos + far + UP * 0.17
+                } else if active {
                     // Meet the flight in front of the keeper instead of
                     // chasing the instantaneous ball position through goal.
                     let arrival = ((p - r.pos).dot(dir) - 0.44) / (-v.dot(dir)).max(0.2);
@@ -116,7 +155,13 @@ impl Match {
                     base,
                     target,
                     dir,
-                    active,
+                    if dive {
+                        Reach::Dive
+                    } else if active {
+                        Reach::Stand
+                    } else {
+                        Reach::Rest
+                    },
                     DT * self.data.fitness[i].capacity(),
                 );
             }
@@ -193,12 +238,10 @@ impl Match {
                 continue;
             }
             let rig = self.pose(i);
-            let team = i / f.n;
-            let gloves = i.is_multiple_of(f.n)
-                && self.fed != Some(team)
-                && -start.dot(f.dir(team)) > f.z - f.area()
-                && start.x.abs() < f.box_width();
-            for j in 0..if gloves { 7 } else { 5 } {
+            let gloves = self.gloved(i, start);
+            // Arms of outfield players count only when they give a foul away.
+            let arms = !gloves && self.handles_foul(i, start);
+            for j in 0..if gloves || arms { 7 } else { 5 } {
                 let motion = rig.points[j] - prev.points[j];
                 // A lingering overlap after a block is not another strike.
                 if (start - prev.points[j]).length_squared() < (R + rig.radius(j) - 0.0001).powi(2)
@@ -226,6 +269,28 @@ impl Match {
             }
             if self.fed.is_some_and(|t| t * f.n != i) {
                 self.fed = None;
+            }
+            if let Some(call) = self.touched(i, p) {
+                return Some(call);
+            }
+            if j >= 5 && !self.gloved(i, start) {
+                let v = ball.linvel();
+                let call = self.handball(i, p, v);
+                ball.set_translation(p, true);
+                ball.set_linvel(v * 0.25, true);
+                self.data.contacts.push(Contact {
+                    tick: self.tick,
+                    fraction: first,
+                    player: i,
+                    part: if j == 5 { "left_hand" } else { "right_hand" },
+                    action: "handball",
+                    ball: p.to_array(),
+                    center: center.to_array(),
+                    before: v.to_array(),
+                    after: (v * 0.25).to_array(),
+                });
+                self.last = i;
+                return Some(call);
             }
             let r = self.players[i];
             let v = ball.linvel();
@@ -260,6 +325,9 @@ impl Match {
                 return None;
             }
             if self.volley.is_some_and(|(id, _)| id == i) && (3..=4).contains(&j) {
+                if let Some(call) = self.dangerous(i, p) {
+                    return Some(call);
+                }
                 ball.set_translation(p, true);
                 self.kick(ball, i, self.volley_plan(i));
                 self.data.mechanics.volleys[team] += 1;
@@ -299,17 +367,28 @@ impl Match {
             }
             let old_owner = self.owner;
             let controlling = old_owner == Some(i) || self.trial.is_some_and(|(id, _)| id == i);
-            let deliberate = matches!(self.roles[i], "race" | "press" | "keeper" | "free")
-                || controlling
+            let deliberate = matches!(
+                self.roles[i],
+                "race" | "press" | "keeper" | "charge" | "sweep" | "free"
+            ) || controlling
                 || self.pending == Some(i);
+            let crowd = j >= 5 && self.crowded(i, p);
             let action = if j >= 5 {
                 let k = &mut self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
                 let firm = if central { 20. } else { 14. };
                 let both = k.hands[0].distance(k.hands[1]) < 0.48;
-                let catch =
-                    both && k.recover <= self.tick && (v - r.vel).length() < firm && p.y > 0.26;
+                let pace = (v - r.vel).length();
+                // Along the ground only what is slow enough to smother.
+                let low = p.y > 0.26
+                    || pace
+                        < if matches!(self.roles[i], "charge" | "free") {
+                            10.
+                        } else {
+                            7.
+                        };
+                let catch = both && k.recover <= self.tick && pace < firm && low && !crowd;
                 if v.dot(f.dir(team)) < -1. {
                     let t = (-f.z - p.dot(f.dir(team))) / v.dot(f.dir(team));
                     let goal_line = p + v * t - UP * (4.905 * t * t);
@@ -320,7 +399,16 @@ impl Match {
                 if catch {
                     out = r.vel;
                     self.held = true;
+                    self.data.mechanics.smothers[team] +=
+                        u32::from(old_owner.is_some_and(|o| o / f.n != team));
                     "catch"
+                } else if crowd {
+                    // Out and away to the side it came down on.
+                    k.recover = self.tick + 60;
+                    let wide = V::X * if p.x < 0. { -0.7 } else { 0.7 };
+                    out = (f.dir(team) + wide).normalize() * 12. + UP * 5.;
+                    self.data.mechanics.punches[team] += 1;
+                    "punch"
                 } else {
                     k.recover = self.tick + 76;
                     let face = f.dir(team);

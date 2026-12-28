@@ -83,7 +83,7 @@ func _ready():
 	shade=mesh(sphere(0.18),Vector3.ZERO,INK)
 	shade.scale.y=0.04
 	for e in data.outcome.events:
-		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in"]:
+		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in","indirect","drop"]:
 			cuts[ceili(e.tick/4.)]=true
 	plan=Moves.new(data,match_bank,cuts)
 	if not args.has("--no-poses"):
@@ -351,6 +351,8 @@ func update_pose():
 			(spots if decider else scores)[int(e.team)]+=1
 		decider=decider or e.kind=="shootout"
 		last=e.kind.to_upper().replace("_"," ")
+		if e.kind=="countdown":
+			last="COUNTDOWN   %d"%maxi(0,5-int((cursor*4-e.tick)/120.))
 		if e.kind in ["yellow","red","sub"]:
 			last="%s   %s %02d"%[{"yellow":"YELLOW CARD","red":"RED CARD","sub":"SUBSTITUTE"}[e.kind],"RED" if e.team else "BLUE",int(e.player)%int(data.pitch.n)+1]
 	clock_label.text="BLUE   %d    –    %d   RED       %02d:%02d"%[scores[0],scores[1],int(cursor/1800.),int(cursor/30.)%60]

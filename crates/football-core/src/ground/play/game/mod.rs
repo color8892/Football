@@ -10,6 +10,7 @@ pub mod env;
 mod fitness;
 mod gait;
 mod goalkeeper;
+mod laws;
 mod noise;
 pub mod penalty;
 mod pilot;
@@ -25,6 +26,7 @@ use body::Cushion;
 use combos::Wall;
 use defence::Defence;
 use fitness::Fitness;
+use laws::Laws;
 use noise::Noise;
 pub use pilot::{Act, Command};
 use referee::Notes;
@@ -51,6 +53,33 @@ pub struct Options {
     pub seed: u32,
     /// Settle a draw with penalties. Always done after 45 minutes or more.
     pub decide: bool,
+    /// What a draw means. `Auto` goes by `decide` and the length.
+    pub stage: Stage,
+    /// Goals of both sides in the first leg.
+    pub aggregate: [u32; 2],
+    /// Shirts worn by a squad player from the start, one bit each.
+    pub benched: u32,
+}
+/// What kind of match it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    #[default]
+    Auto,
+    /// A draw is a result.
+    League,
+    /// Extra time after a draw, then penalties.
+    Cup,
+}
+impl Stage {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "auto" => Ok(Self::Auto),
+            "league" => Ok(Self::League),
+            "cup" => Ok(Self::Cup),
+            _ => Err("stage is auto, league or cup".into()),
+        }
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -63,6 +92,9 @@ impl Default for Options {
             shapes: [0; 2],
             seed: 0,
             decide: false,
+            stage: Stage::Auto,
+            aggregate: [0; 2],
+            benched: 0,
         }
     }
 }
@@ -78,6 +110,9 @@ struct Pitch {
     posts: [u8; 22],
     #[serde(skip)]
     out: u32,
+    /// Off for a short while.
+    #[serde(skip)]
+    away: u32,
 }
 impl Pitch {
     fn dir(self, team: usize) -> V {
@@ -138,6 +173,10 @@ pub struct ResultData {
     /// Penalties scored after a draw.
     pub shootout: [u32; 2],
     pub winner: Option<usize>,
+    /// Seconds added to the halves of extra time.
+    pub extra_added: [u32; 2],
+    /// The side that had too few players left to go on.
+    pub abandoned: Option<usize>,
 }
 /// What the pressing game produced, per team.
 #[derive(Serialize, Default, PartialEq, Debug)]
@@ -215,11 +254,41 @@ pub struct Mechanics {
     /// Fouls not whistled because the fouled side kept the ball.
     pub advantages: [u32; 2],
     pub fouls: [u32; 2],
+    /// Of the fouls, balls played with the arm.
+    pub handballs: [u32; 2],
+    /// Boots too high next to an opponent.
+    pub dangerous: [u32; 2],
+    /// Restarts touched twice by the taker.
+    pub double_touches: [u32; 2],
+    /// Penalties taken again.
+    pub retakes: [u32; 2],
+    /// Corners given away by a keeper who kept the ball too long.
+    pub held_too_long: [u32; 2],
+    /// Slow restarts the referee counted down, and those lost that way.
+    pub countdowns: [u32; 2],
+    pub delays: [u32; 2],
+    pub injuries: [u32; 2],
+    pub drop_balls: [u32; 2],
     pub yellows: [u32; 2],
     pub reds: [u32; 2],
     pub subs: [u32; 2],
+    /// Players replaced who took too long to leave.
+    pub slow_subs: [u32; 2],
     /// Balls played back to the own keeper.
     pub back_passes: [u32; 2],
+    /// Times the keeper left the goal to close down a carrier.
+    pub charges: [u32; 2],
+    /// Balls taken off an opponent's feet by the keeper.
+    pub smothers: [u32; 2],
+    /// Loose balls the keeper came out for.
+    pub sweeps: [u32; 2],
+    /// Of those, hit away first time.
+    pub keeper_clears: [u32; 2],
+    pub punches: [u32; 2],
+    /// Shots lifted over a keeper off the line.
+    pub chips: [u32; 2],
+    /// Balls put down by the keeper to play on with the feet.
+    pub put_downs: [u32; 2],
     /// Early forward balls right after a counter team wins possession.
     pub launches: [u32; 2],
     /// Shots within ten seconds of winning the ball in the own half.
@@ -278,6 +347,8 @@ struct Match {
     served: Option<(usize, u32)>,
     late: Option<Late>,
     notes: Notes,
+    laws: Laws,
+    aggregate: [u32; 2],
     // Long enough for substitutes, stoppage time and a decision.
     full: bool,
     length: u32,
@@ -338,6 +409,7 @@ impl Match {
             half: 0,
             posts: std::array::from_fn(|i| (i % n) as u8),
             out: 0,
+            away: 0,
             shapes: c.shapes.map(|shape| {
                 if shape == 0 {
                     if n == 7 { 231 } else { 433 }
@@ -376,6 +448,8 @@ impl Match {
                 fouls: vec![0; 2 * n],
                 ..Notes::default()
             },
+            laws: Laws::default(),
+            aggregate: c.aggregate,
             full: n == 11 && c.seconds >= 2700,
             length: c.seconds * HZ,
             decider: false,
@@ -387,7 +461,9 @@ impl Match {
             volley: None,
             tricks: vec![0; 2 * c.size],
             swerves: vec![0; 2 * c.size],
-            skills: (0..2 * n).map(|i| field.skill(i, 0)).collect(),
+            skills: (0..2 * n)
+                .map(|i| field.skill(i, if c.benched & (1 << i) != 0 { 9 } else { 0 }))
+                .collect(),
             won_deep: false,
             sprint: vec![false; 2 * c.size],
             ready: vec![0; 2 * c.size],
@@ -438,11 +514,21 @@ impl Match {
         let kickoff = matches!(s.kind, "kickoff" | "goal" | "halftime");
         self.show_cards(spot);
         self.change_players(s.kind);
+        self.dawdle(s);
         let f = self.field;
-        self.routine = self.arrange(s);
+        let mut routine = self.arrange(s);
+        self.laws.early = None;
+        if let Some(r) = &mut routine {
+            self.jumps_the_gun(r);
+        }
+        self.routine = routine;
+        self.laws.fresh = None;
+        self.laws.call = None;
         let taker = if let Some(r) = &self.routine {
             r.taker
-        } else if s.kind == "goal_kick" {
+        } else if s.kind == "goal_kick"
+            || s.kind == "drop" && f.z + spot.dot(dir) < f.area() && spot.x.abs() < f.box_width()
+        {
             s.team * f.n
         } else {
             f.ids(s.team)
@@ -501,7 +587,7 @@ impl Match {
             }
             if t != s.team && i % f.n != 0 {
                 let delta = pos - spot;
-                let distance = if s.kind == "throw" { 2. } else { 9.15 };
+                let distance = Self::apart(s.kind);
                 if delta.length() < distance {
                     pos = f.clamp(spot + delta.normalize_or(-dir) * distance);
                 }
@@ -525,10 +611,8 @@ impl Match {
             if i != taker {
                 let min = if t == s.team || i % f.n == 0 {
                     0.65
-                } else if s.kind == "throw" {
-                    2.
                 } else {
-                    9.15
+                    Self::apart(s.kind)
                 };
                 let legal = |q: V| {
                     q.distance(spot) >= min - 0.001
@@ -699,6 +783,10 @@ impl Match {
             let mut hunt = [usize::MAX; 2];
             let mut best = [f32::MAX; 2];
             for i in f.ids(team).skip(1) {
+                // Whoever took the restart has to leave it to somebody else.
+                if self.laws.fresh.is_some_and(|x| x.1 == i) {
+                    continue;
+                }
                 let r = self.players[i];
                 let lead = (flat(p).distance(r.pos) / 10.).clamp(0.05, 0.85);
                 let score = (flat(p + v * lead) - r.pos - r.vel * 0.18).length()
@@ -751,7 +839,7 @@ impl Match {
                             self.has_cut = true;
                             self.data.mechanics.cuts[team] += 1;
                         }
-                        let drive = cut || !keeper && self.space_ahead(i);
+                        let drive = cut || self.space_ahead(i) && (!keeper || depth < -0.3 * f.z);
                         let guard = self
                             .shield(i, flat(p), threat)
                             .filter(|_| !drive && self.strike.is_none());
@@ -830,8 +918,13 @@ impl Match {
                     // Come to meet a ball from a teammate, feet only.
                     let t = (dist / (6. + flat(v).length())).clamp(0.02, 0.78);
                     ("race", flat(p + v * t) - dir * 0.12)
+                } else if let Some(out) = self.outing(i, p, v).filter(|_| keeper) {
+                    out
                 } else if keeper {
-                    let goal = -dir * (f.z - 1.25);
+                    // Out of the goal a shot is met where the keeper stands.
+                    let shot = v.dot(dir) < -9.;
+                    let here = if shot { f.z + r.pos.dot(dir) } else { 0. };
+                    let goal = -dir * (f.z - self.post(team, p).max(here.min(f.z)));
                     let t = if v.z.abs() > 0.01 {
                         ((goal.z - p.z) / v.z).clamp(0., 0.65)
                     } else {
@@ -960,6 +1053,10 @@ impl Match {
                 };
                 self.advice[i] = self.advise(i, role, target, p, v);
                 let (role, target) = self.obey(i, role, p, v).unwrap_or((role, target));
+                if role != self.roles[i] {
+                    self.data.mechanics.charges[team] += u32::from(role == "charge");
+                    self.data.mechanics.sweeps[team] += u32::from(role == "sweep");
+                }
                 self.roles[i] = role;
                 let target = self
                     .fooled(i)
@@ -976,6 +1073,8 @@ impl Match {
                         | "race"
                         | "trap"
                         | "press"
+                        | "charge"
+                        | "sweep"
                         | "free"
                         | "guide"
                         | "surge"
@@ -1057,6 +1156,7 @@ impl Match {
                     }
                 }
                 "keeper" => 5.8,
+                "charge" | "sweep" => goalkeeper::OUT,
                 "show" => 5.4,
                 "run" | "overlap" | "burst" | "break" => 6.4,
                 "near" | "far" | "spot" => 6.2,
@@ -1084,9 +1184,19 @@ impl Match {
             if let Some(look) = look {
                 r.face = turn(face, look);
             }
-            // Keepers always face the field, with or without the ball.
+            // Near the goal keepers face the field, with or without the ball.
             if i.is_multiple_of(f.n) {
-                r.face = f.dir(i / f.n);
+                let d = f.dir(i / f.n);
+                let home = f.z + r.pos.dot(d) < 6.;
+                let busy = matches!(
+                    self.roles[i],
+                    "charge" | "sweep" | "race" | "carry" | "drive"
+                );
+                if self.held && self.owner == Some(i) || home && !busy {
+                    r.face = turn(face, d);
+                } else if busy && r.vel.length() < 1. || !busy && delta.length() < 4. {
+                    r.face = turn(face, flat(p - r.pos).normalize_or(d));
+                }
             }
             let dt = 0.29;
             if self.jump[i].is_none()
@@ -1118,6 +1228,7 @@ impl Match {
         }
         let mut foul = None;
         let mut hit = None;
+        let mut knock = None;
         for i in 0..2 * f.n {
             for j in i + 1..2 * f.n {
                 let (l, r) = self.players.split_at_mut(j);
@@ -1158,15 +1269,26 @@ impl Match {
                         }
                     }
                 }
+                if i / f.n != j / f.n {
+                    let speed = rules::closing(*a, *b);
+                    if knock.is_none_or(|k: (usize, usize, f32)| k.2 < speed) {
+                        knock = Some((i, j, speed));
+                    }
+                }
                 pressure(a, b, 0.);
             }
         }
         if let Some((by, victim, speed)) = hit {
             self.offence(by, victim, speed);
+        } else if let Some((a, b, speed)) = knock
+            && foul.is_none()
+        {
+            foul = self.clash(a, b, speed, p);
         }
         for r in &mut self.players {
             r.run_feet(p.y < 0.5 && flat(p).distance(r.pos) < 1.2);
         }
+        self.sweep(p);
         self.reach(p, v);
         self.try_volley(p, v);
         self.swing(p, v);
@@ -1213,6 +1335,12 @@ impl Match {
             return foul;
         }
         self.play_ball(ball);
+        if let Some(call) = self.laws.call.take() {
+            return Some(call);
+        }
+        if self.tick.is_multiple_of(HZ) && !self.laws.absent.is_empty() {
+            self.come_back(true);
+        }
         if self.held {
             ball.set_gravity_scale(0., true);
             ball.reset_forces(true);
@@ -1229,9 +1357,12 @@ impl Match {
                 self.trial.map_or(self.last, |t| t.0) / self.field.n,
             )
         });
-        self.separate_limbs(ball.translation());
+        let at = ball.translation();
+        let next = next.map(|s| self.straight_in(s, at));
+        self.separate_limbs(at);
         self.capture(old);
-        self.recall(next)
+        let next = self.recall(next);
+        self.review(next)
     }
     fn kick(&mut self, ball: &mut RigidBody, i: usize, plan: Plan) {
         let p = ball.translation();
@@ -1239,6 +1370,7 @@ impl Match {
         let team = i / f.n;
         let restart = self.dead.take().map(|s| s.kind);
         let serve = self.serve(restart, team);
+        self.restarted(restart, i);
         self.finish_hold();
         self.held = false;
         self.trial = None;
@@ -1283,7 +1415,16 @@ impl Match {
             "throw_in" => ((distance * 0.65).clamp(6., 14.), 4., 0.),
             _ => ((distance * 0.55 + 6.).clamp(7., 18.), 0.65, 0.),
         };
-        let speed = speed * (0.78 + 0.22 * self.data.fitness[i].capacity());
+        let chip = (plan.kind == "shot" && restart.is_none())
+            .then(|| self.chip(i, flat(p), dir))
+            .flatten();
+        let (speed, lift, spin) = chip.map_or((speed, lift, spin), |(s, l)| (s, l, 6.));
+        self.data.mechanics.chips[team] += u32::from(chip.is_some());
+        let speed = if chip.is_some() {
+            speed
+        } else {
+            speed * (0.78 + 0.22 * self.data.fitness[i].capacity())
+        };
         let (dir, speed, lift) = serve.map_or((dir, speed, lift), |(v, _)| {
             (flat(v).normalize_or(dir), flat(v).length(), v.y)
         });
@@ -1318,9 +1459,21 @@ impl Match {
             boot += normal * (normal.dot(incoming) * (1. - 1. / gain));
         }
         // Compensate for the tangential velocity already in the carried ball.
+        // A shot is struck through the ball, whatever way it was rolling.
+        let (allow, share) = if plan.kind == "shot" {
+            (5., 0.9)
+        } else {
+            (2.2, 0.68)
+        };
         let lateral = incoming - normal * normal.dot(incoming);
         let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
-            - lateral.clamp_length_max(2.2) * MASS * 0.68;
+            - lateral.clamp_length_max(allow) * MASS * share;
+        let impulse = if chip.is_some() {
+            // Scooped from underneath: the run-up does not flatten it.
+            (dir * speed + UP * lift - incoming) * MASS
+        } else {
+            impulse
+        };
         ball.apply_impulse(impulse, true);
         ball.set_angvel(
             serve.map_or(side(dir) * spin + ball.angvel() * 0.08, |s| s.1),
@@ -1375,7 +1528,8 @@ impl Match {
         }
         // A deliberate ball to the own keeper has to be played with the feet.
         let back = !i.is_multiple_of(f.n) && plan.receiver == Some(team * f.n);
-        self.fed = back.then_some(team);
+        // And once released the keeper may not pick it up again.
+        self.fed = (back || i.is_multiple_of(f.n)).then_some(team);
         self.data.mechanics.back_passes[team] += u32::from(back);
         self.chase = (plan.kind == "knock").then_some(i);
         // Closed down on the wing: give it to someone near and go.
@@ -1509,8 +1663,11 @@ impl Match {
         if self.swerve.is_some() {
             return;
         }
-        // A keeper who waits too long still has to play it.
-        if self.pilot[i].is_some() && !(self.held && age >= 300) {
+        if self.held && age >= laws::HOLD && self.field.n == 11 {
+            self.too_long(i, p);
+            return;
+        }
+        if self.pilot[i].is_some() {
             self.serve_order(ball, i);
             if self.owner == Some(i) && self.held {
                 self.carry_in_hands(ball, i);
@@ -1518,6 +1675,10 @@ impl Match {
             return;
         }
         let nearest = self.closest(i);
+        if self.held && age == 96 && self.quiet(i) {
+            self.put_down(ball, i);
+            return;
+        }
         if self.wall.is_some_and(|w| self.tick - w.tick > 3 * HZ) {
             self.wall = None;
         }
@@ -1569,7 +1730,8 @@ impl Match {
         }
         if self.strike.is_none()
             && age >= if early { wait.min(54) } else { wait }
-            && age.is_multiple_of(12)
+            // At pace the ball is only within reach for a moment.
+            && age.is_multiple_of(if self.roles[i] == "rush" { 2 } else { 12 })
             && (self.held || r.pos.distance(flat(p)) < 0.54)
         {
             let mut plan = f.decide(i, p, &self.players, self.styles[team], None);
@@ -1579,10 +1741,20 @@ impl Match {
             if let Some(back) = give {
                 plan = back;
             }
-            if self.held
-                && let Some(out) = self.distribute(i, flat(p))
+            if self.held {
+                if let Some(out) = self.distribute(i, flat(p)) {
+                    plan = out;
+                } else if plan.kind == "carry" {
+                    plan = self.clearance(i, flat(p));
+                }
+            }
+            // Never dwell on it with an opponent coming.
+            if i.is_multiple_of(f.n)
+                && !self.held
+                && nearest < 5.
+                && (plan.kind == "carry" || f.lane(flat(p), plan.target, team, &self.players) < 1.)
             {
-                plan = out;
+                plan = self.clearance(i, flat(p));
             }
             if plan.kind != "shot"
                 && let Some(back) = self.back_pass(i, flat(p), plan)
@@ -1630,6 +1802,8 @@ struct Sim {
     /// First tick of the second half, and the last one of the match.
     half: u32,
     end: u32,
+    /// The first half without stoppage time.
+    regular: u32,
     extended: bool,
 }
 impl Sim {
@@ -1657,6 +1831,7 @@ impl Sim {
             tick: 0,
             half: c.seconds * HZ / 2,
             end: c.seconds * HZ,
+            regular: c.seconds * HZ / 2,
             extended: false,
         })
     }
@@ -1668,24 +1843,87 @@ impl Sim {
     }
     /// Stoppage time, announced when the regular half is over.
     fn extend(&mut self) {
-        let regular = self.c.seconds * HZ / 2;
+        let regular = self.regular;
         if !self.m.full {
             return;
         }
         if self.tick == regular && self.half == regular {
             let more = self.m.notes.added();
-            self.m.data.added[0] = more;
+            self.added()[0] = more;
             self.half += more * HZ;
             self.end += more * HZ;
         } else if self.tick == self.end && !self.extended && !self.m.decider {
             let more = self.m.notes.added();
-            self.m.data.added[1] = more;
+            self.added()[1] = more;
             self.end += more * HZ;
             self.extended = true;
         }
     }
+    fn added(&mut self) -> &mut [u32; 2] {
+        if self.m.laws.extra {
+            &mut self.m.data.extra_added
+        } else {
+            &mut self.m.data.added
+        }
+    }
+    /// Two more halves after a draw, a sixth of the match each.
+    fn extra_time(&mut self, mut frames: Option<&mut Vec<Sample>>) {
+        let part = self.c.seconds * HZ / 6;
+        self.regular = self.tick + part;
+        self.half = self.regular;
+        self.end = self.half + part;
+        self.extended = false;
+        let m = &mut self.m;
+        m.finish_hold();
+        m.owner = None;
+        m.late = None;
+        m.dead = None;
+        m.halt = None;
+        m.laws.extra = true;
+        m.field.half = 0;
+        m.log("extra_time", 0, None, None, V::ZERO);
+        for fit in &mut m.data.fitness {
+            fit.rest(true);
+        }
+        let first = usize::from(self.c.red_starts);
+        self.next = Some(Restart::new("kickoff", first, V::ZERO));
+        while !self.done() {
+            self.advance();
+            if self.m.tick.is_multiple_of(4)
+                && let Some(frames) = &mut frames
+            {
+                frames.push(self.sample());
+            }
+        }
+    }
+    /// Everybody stands still until the clock runs out.
+    fn freeze(&mut self) {
+        let call = Restart::new("kickoff", 0, V::ZERO);
+        if self.m.halt.is_none() {
+            self.m.stop(call, &mut self.world.bodies[self.id]);
+        }
+        if let Some(h) = &mut self.m.halt {
+            h.until = u32::MAX;
+        }
+        self.next = None;
+    }
+    /// Replays end with a frame on the last second.
+    fn pad(&mut self, frames: &mut Vec<Sample>) {
+        while !self.tick.is_multiple_of(HZ) {
+            self.advance();
+            if self.m.tick.is_multiple_of(4) {
+                frames.push(self.sample());
+            }
+        }
+        self.c.seconds = self.tick / HZ;
+        self.advance();
+        frames.push(self.sample());
+    }
     fn advance(&mut self) {
         self.extend();
+        if self.m.data.abandoned.is_some() {
+            self.freeze();
+        }
         let half = self.half;
         let Sim {
             c,
@@ -1699,7 +1937,7 @@ impl Sim {
         let (c, id, tick) = (*c, *id, self.tick);
         m.tick = tick;
 
-        if tick == half && !m.decider {
+        if tick == half && !m.decider && m.data.abandoned.is_none() {
             m.field.half = 1;
             m.halt = None;
             *next = Some(Restart::new(
@@ -1722,7 +1960,10 @@ impl Sim {
                 *next = Some(h.call);
             }
         } else if let Some(s) = m.dead {
-            if tick - m.since >= m.wait(s.kind) {
+            if let Some(other) = m.count_down(s) {
+                m.dead = None;
+                *next = Some(other);
+            } else if tick - m.since >= m.wait(s.kind) {
                 let plan = m.routine.as_ref().map_or_else(
                     || {
                         m.field
@@ -1784,11 +2025,31 @@ impl Sim {
         }
     }
     /// The match is over: who won? Draws go to penalties if they have to.
-    fn settle(&mut self, frames: Option<&mut Vec<Sample>>) -> Option<usize> {
+    fn settle(&mut self, mut frames: Option<&mut Vec<Sample>>) -> Option<usize> {
         let ahead = |s: [u32; 2]| (s[0] != s[1]).then(|| usize::from(s[1] > s[0]));
         if self.m.data.winner.is_none() {
-            let mut winner = ahead(self.m.data.score);
-            if winner.is_none() && (self.m.full || self.c.decide && self.c.size == 11) {
+            let total = |s: &Self| {
+                let (score, first) = (s.m.data.score, s.c.aggregate);
+                ahead([score[0] + first[0], score[1] + first[1]])
+            };
+            let forfeit = |s: &Self| s.m.data.abandoned.map(|team| 1 - team);
+            let penalties = match self.c.stage {
+                Stage::Auto => self.m.full || self.c.decide && self.c.size == 11,
+                Stage::League => false,
+                Stage::Cup => self.c.size == 11,
+            };
+            let mut winner = forfeit(self).or(total(self));
+            if winner.is_none() && self.c.stage == Stage::Cup {
+                self.extra_time(frames.as_deref_mut());
+                winner = forfeit(self).or(total(self));
+                if winner.is_some()
+                    && let Some(frames) = frames.as_deref_mut()
+                {
+                    self.freeze();
+                    self.pad(frames);
+                }
+            }
+            if winner.is_none() && penalties {
                 self.shootout(5, true, frames);
                 winner = ahead(self.m.data.shootout);
             }
@@ -1833,5 +2094,49 @@ pub fn simulate_with(
     Ok(sim.finish(frames))
 }
 
+/// A replay of `length` seconds out of a longer match, from second `from` on.
+/// The outcome holds what happened in that time, and the score before it.
+pub fn excerpt(
+    c: Options,
+    from: u32,
+    length: u32,
+    books: [Option<penalty::Book>; 2],
+) -> Result<Game, &'static str> {
+    if !(4..=300).contains(&length) {
+        return Err("an excerpt lasts 4 to 300 seconds");
+    }
+    let mut sim = Sim::new(c)?;
+    sim.m.books = books;
+    let (first, last) = (from * HZ, (from + length) * HZ);
+    let mut frames = Vec::new();
+    while !sim.done() && sim.tick <= last {
+        sim.advance();
+        if sim.m.tick >= first && sim.m.tick.is_multiple_of(4) {
+            frames.push(sim.sample());
+        }
+    }
+    if frames.len() as u32 != length * 30 + 1 {
+        return Err("the match is over before the excerpt ends");
+    }
+    let mut game = sim.finish(frames);
+    game.options.seconds = length;
+    for s in &mut game.frames {
+        s.tick -= first;
+    }
+    let data = &mut game.outcome;
+    data.events
+        .retain(|e| e.tick >= first || matches!(e.kind, "goal"));
+    for e in &mut data.events {
+        e.tick = e.tick.saturating_sub(first);
+    }
+    data.contacts.retain(|c| c.tick >= first);
+    for c in &mut data.contacts {
+        c.tick -= first;
+    }
+    Ok(game)
+}
+
+#[cfg(test)]
+mod law_tests;
 #[cfg(test)]
 mod tests;

@@ -492,7 +492,7 @@ fn matches(
                     shapes: [bs, rs],
                     red_starts,
                     seed,
-                    decide: false,
+                    ..Options::default()
                 };
                 let result = simulate(options, false)
                     .map_err(PyValueError::new_err)?

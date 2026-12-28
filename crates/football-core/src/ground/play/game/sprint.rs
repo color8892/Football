@@ -37,7 +37,9 @@ impl Match {
         for angle in [0., 0.25, -0.25, 0.5, -0.5] {
             let way = Rotation::from_rotation_y(angle) * ahead;
             let end = p + way * room.min(8.);
-            if end.x.abs() > f.x - 2. || end.dot(f.dir(team)) > f.z - 9. {
+            // Up to the shot when central, to the byline runs elsewhere.
+            let last = if p.x.abs() < 9. { 2. } else { 9. };
+            if end.x.abs() > f.x - 2. || end.dot(f.dir(team)) > f.z - last {
                 continue;
             }
             // Distance to the first opponent who can step into the way.

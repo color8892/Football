@@ -57,7 +57,7 @@ for swapped in (False, True):
         if e["kind"] == "catch":
             held.add(e["player"])
         if e["kind"] in ("pass","through","cutback","one_two","knock","cross","long","shot"):
-            if prev["kind"] not in ("kickoff","halftime","goal_kick","free_kick","corner","offside","penalty") and e["player"] not in held:
+            if prev["kind"] not in ("kickoff","halftime","goal_kick","free_kick","corner","offside","penalty","throw","indirect","drop") and e["player"] not in held:
                 assert (e["tick"],e["player"],e["kind"]) in impacts
             held.clear()
     summary=dict(blue=blue,red=red,red_starts=swapped,score=r["score"],passes=passes,

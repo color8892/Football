@@ -123,7 +123,7 @@ impl Match {
         if c.act == Act::Keep {
             return None;
         }
-        if c.act == Act::Knock {
+        if c.act == Act::Knock && !self.held {
             return self.knock(i, p);
         }
         if c.act == Act::Shot {
@@ -131,10 +131,9 @@ impl Match {
                 return None;
             }
             let keeper = self.players[(1 - team) * f.n].pos;
-            let far = if keeper.x > 0. { -2.65 } else { 2.65 };
             return Some(Plan {
                 kind: "shot",
-                target: d * f.z + V::X * far,
+                target: f.corner(team, p, keeper),
                 receiver: None,
             });
         }
@@ -162,6 +161,11 @@ impl Match {
         let p = ball.translation();
         let near = self.held || self.players[i].pos.distance(flat(p)) < 0.54;
         if self.strike.is_some() || self.tick - self.since < 12 || !near {
+            return;
+        }
+        if self.held && self.pilot[i].is_some_and(|c| c.act == Act::Knock) {
+            // Out of the hands and down to the feet.
+            self.put_down(ball, i);
             return;
         }
         let Some(plan) = self.order(i, p) else { return };
@@ -199,7 +203,7 @@ impl Match {
             (go * gain).clamp_length_max(top) / JOG
         } * dir.z;
         let sprint = match role {
-            "race" => far > 0.5,
+            "race" | "charge" | "sweep" => far > 0.5,
             "press" => style == Style::Press && far > 0.5,
             "drive" | "beat" | "cut" | "rush" | "check" | "turn" => true,
             "run" | "burst" | "break" | "overlap" | "near" | "far" | "spot" => far > 2.,
@@ -219,7 +223,9 @@ impl Match {
         let team = i / f.n;
         let nearest = self.closest(i);
         if self.held {
-            300
+            if self.stalls(team) { 780 } else { 300 }
+        } else if i.is_multiple_of(f.n) && nearest < 6. {
+            30
         } else if give {
             // The return only works while the runner is getting away.
             24
@@ -229,6 +235,9 @@ impl Match {
         } else if self.roles[i] == "shield" {
             // Safe behind the body: time to find somebody.
             150
+        } else if p.dot(f.dir(team)) > f.z - 15. && p.x.abs() < 9. && !i.is_multiple_of(f.n) {
+            // In front of goal: shoot as soon as the ball is under control.
+            30
         } else if nearest < 1.7 {
             66
         } else if p.dot(f.dir(team)) > f.z - 18. {
@@ -246,6 +255,13 @@ impl Match {
         let age = self.tick - self.since;
         if age < 24 {
             return None;
+        }
+        if self.held && (90..114).contains(&age) && self.quiet(i) {
+            return Some(Plan {
+                kind: "knock",
+                target: p,
+                receiver: Some(i),
+            });
         }
         if let Some(plan) = self.launch(i, p) {
             return Some(plan);
@@ -268,6 +284,16 @@ impl Match {
         let plan = give
             .or_else(|| self.distribute(i, p).filter(|_| self.held))
             .unwrap_or_else(|| f.decide(i, p, &self.players, self.styles[team], None));
+        let plan = if i.is_multiple_of(f.n)
+            && (self.held && plan.kind == "carry"
+                || !self.held
+                    && nearest < 5.
+                    && (plan.kind == "carry" || f.lane(p, plan.target, team, &self.players) < 1.))
+        {
+            self.clearance(i, p)
+        } else {
+            plan
+        };
         let ready = age >= wait
             || matches!(plan.kind, "pass" | "through")
                 && f.lane(p, plan.target, team, &self.players) > 0.8

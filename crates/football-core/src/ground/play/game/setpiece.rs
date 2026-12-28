@@ -72,6 +72,9 @@ pub(super) fn drop_point(p: V, v: V, w: V, h: f32) -> Option<(V, f32)> {
 impl Match {
     /// How long the ball lies dead before it is played.
     pub(super) fn wait(&self, kind: &str) -> u32 {
+        if self.laws.waste > 0 {
+            return self.laws.waste;
+        }
         match kind {
             "kickoff" | "halftime" => 60,
             "goal" => 840 - Self::aftermath("goal"),
@@ -487,7 +490,7 @@ impl Match {
             routine.kind,
             "near" | "far" | "middle" | "edge" | "short" | "delivery"
         );
-        if moving || going {
+        if moving || going || self.laws.early.is_some() && left <= 40 {
             for job in &routine.jobs {
                 let r = self.players[job.player];
                 let sway = || {
@@ -499,6 +502,7 @@ impl Match {
                         let gap = job.start - routine.start(j);
                         (self.players[j].pos + gap, if going { 5. } else { 1.6 })
                     }
+                    (_, "early") if left <= 40 => (job.goal, 6.2),
                     (_, "keeper") if going => (job.goal, 3.),
                     _ if going && job.start != job.goal => (job.goal, 6.2),
                     (_, "near" | "far" | "spot") if !going => (job.start + sway(), 1.3),

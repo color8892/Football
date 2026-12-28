@@ -415,7 +415,7 @@ fn kick_noise_is_small_unbiased_and_off_for_seed_zero() {
 }
 
 // Eleven a side at kickoff shape, blue 9 on the ball near halfway.
-fn open_play() -> Match {
+pub(super) fn open_play() -> Match {
     let mut m = Match::new(Options {
         size: 11,
         blue: Style::Balanced,
@@ -622,10 +622,12 @@ fn edge_of_box_shot_needs_a_visible_gap() {
     for (i, r) in m.players.iter_mut().enumerate().take(22).skip(12) {
         r.pos = p + V::X * (12. + i as f32);
     }
+    // One man goal-side but wide: not through on goal, and still a gap.
+    m.players[13].pos = p + d * 3. + V::X * 5.;
     let kind = |m: &Match| m.field.decide(9, p, &m.players, Style::Balanced, None).kind;
     assert_eq!(kind(&m), "shot");
     let keeper = m.players[11].pos;
-    let aim = d * m.field.z + V::X * if keeper.x > 0. { -2.65 } else { 2.65 };
+    let aim = d * m.field.z + V::X * if keeper.x > 0. { -1.9 } else { 1.9 };
     m.players[12].pos = p + (aim - p).normalize() * 3.;
     assert_ne!(kind(&m), "shot");
 }
@@ -2504,7 +2506,7 @@ fn a_penalty_taker_runs_up_and_the_keeper_answers_the_run() {
     assert!(!beyond.valid());
 }
 
-fn full_match(seed: u32) -> Sim {
+pub(super) fn full_match(seed: u32) -> Sim {
     Sim::new(Options {
         size: 11,
         seconds: 5400,
@@ -2667,12 +2669,13 @@ fn two_yellows_are_a_red_and_the_player_leaves_at_the_restart() {
     sim.advance();
     let f = sim.m.field;
     assert!(!f.gone(0) && f.lost(0) == 1 && sim.m.data.mechanics.subs[0] == 1);
-    // Never fewer than seven.
-    sim.m.notes.due = (15..22).map(|i| (i, Card::Red)).collect();
+    // Down to seven the match goes on.
+    sim.m.notes.due = (15..18).map(|i| (i, Card::Red)).collect();
     sim.next = Some(Restart::new("throw", 1, V::X * 34. + spot));
     sim.advance();
     assert_eq!(sim.m.field.ids(1).count(), 7);
-    // The match goes on, and nobody who left touches the ball again.
+    assert!(sim.m.data.abandoned.is_none());
+    // Nobody who left touches the ball again.
     let (gone, from) = (sim.m.field.out, sim.m.data.contacts.len());
     for _ in 0..90 * HZ {
         sim.advance();
@@ -2725,7 +2728,13 @@ fn a_full_match_has_changes_added_time_and_a_winner() {
         let half = o.events.iter().find(|e| e.kind == "halftime").unwrap();
         assert_eq!(half.tick, (2700 + a) * HZ);
         let subs: Vec<_> = o.events.iter().filter(|e| e.kind == "sub").collect();
-        assert!(!subs.is_empty() && subs.iter().all(|e| e.tick >= 5400 * HZ * 3 / 5));
+        // Early ones only replace somebody who is hurt.
+        let hurt = |s: &Entry| {
+            let same = |e: &&Entry| e.kind == "injury" && e.player == s.player;
+            o.events.iter().filter(same).any(|e| e.tick == s.tick)
+        };
+        assert!(!subs.is_empty());
+        assert!(subs.iter().all(|e| e.tick >= 5400 * HZ * 3 / 5 || hurt(e)));
         let side = |s: [u32; 2]| usize::from(s[1] > s[0]);
         if o.score[0] == o.score[1] {
             assert_ne!(o.shootout[0], o.shootout[1]);

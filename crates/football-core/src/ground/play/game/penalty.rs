@@ -351,16 +351,7 @@ impl Sim {
         (data.shots, data.saves, data.mechanics.penalties_scored) = kept;
         self.next = None;
         if let Some(frames) = frames {
-            // Replays end with a frame on the last second.
-            while !self.tick.is_multiple_of(HZ) {
-                self.advance();
-                if self.m.tick.is_multiple_of(4) {
-                    frames.push(self.sample());
-                }
-            }
-            self.c.seconds = self.tick / HZ;
-            self.advance();
-            frames.push(self.sample());
+            self.pad(frames);
         }
     }
 }

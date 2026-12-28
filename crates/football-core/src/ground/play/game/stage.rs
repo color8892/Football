@@ -52,7 +52,7 @@ impl Match {
     pub(super) fn aftermath(kind: &str) -> u32 {
         match kind {
             "goal" => 300,
-            "free_kick" | "penalty" => 400,
+            "free_kick" | "penalty" | "indirect" | "drop" => 400,
             _ => 0,
         }
     }
@@ -109,7 +109,13 @@ impl Match {
             let r = self.players[team * f.n];
             let base = Rig::runner_pose(r, "keeper", "set", 0.015);
             let dir = f.dir(team);
-            k.track(base, r.pos + dir * 0.45 + UP * 1.04, dir, false, DT);
+            k.track(
+                base,
+                r.pos + dir * 0.45 + UP * 1.04,
+                dir,
+                touch::Reach::Rest,
+                DT,
+            );
         }
     }
     /// Bodies cannot pass through each other.

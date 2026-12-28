@@ -132,6 +132,19 @@ struct Args {
     /// Settle a draw with penalties. Matches of 45 minutes or more always do
     #[arg(long, requires = "size")]
     decide: bool,
+    /// What a draw means: league (it stands), cup (extra time, then
+    /// penalties) or auto
+    #[arg(long, requires = "size")]
+    stage: Option<String>,
+    /// Goals of blue and red in the first leg, as 2-1
+    #[arg(long, requires = "size")]
+    first_leg: Option<String>,
+    /// Shirts worn by squad players from the start, as 3,14. Red begins at 11
+    #[arg(long, requires = "size", value_delimiter = ',')]
+    benched: Vec<u32>,
+    /// With --replay: show 120 seconds of a long match from this second on
+    #[arg(long, requires_all = ["size", "replay"])]
+    from: Option<u32>,
     /// Learned penalties for both teams, from training/penalties.py
     #[arg(long, requires = "size")]
     penalties: Option<PathBuf>,
@@ -193,23 +206,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             None => None,
         };
-        let game = simulate_with(
-            Options {
-                size,
-                seconds: args.seconds.unwrap_or(60),
-                blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
-                red: Style::parse(args.red.as_deref().unwrap_or("press"))?,
-                red_starts: args.red_starts,
-                shapes: [
-                    args.blue_shape.unwrap_or_default(),
-                    args.red_shape.unwrap_or_default(),
-                ],
-                seed: args.seed.unwrap_or_default(),
-                decide: args.decide,
-            },
-            args.replay.is_some(),
-            [book.clone(), book],
-        )?;
+        let aggregate = match &args.first_leg {
+            Some(text) => {
+                let (a, b) = text.split_once('-').ok_or("first leg as 2-1")?;
+                [a.parse()?, b.parse()?]
+            }
+            None => [0; 2],
+        };
+        if args.benched.iter().any(|&i| i >= 2 * size as u32) {
+            return Err("benched shirts are numbered from 0 through both teams".into());
+        }
+        let options = Options {
+            size,
+            seconds: args.seconds.unwrap_or(60),
+            blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
+            red: Style::parse(args.red.as_deref().unwrap_or("press"))?,
+            red_starts: args.red_starts,
+            shapes: [
+                args.blue_shape.unwrap_or_default(),
+                args.red_shape.unwrap_or_default(),
+            ],
+            seed: args.seed.unwrap_or_default(),
+            decide: args.decide,
+            stage: Stage::parse(args.stage.as_deref().unwrap_or("auto"))?,
+            aggregate,
+            benched: args.benched.iter().fold(0, |mask, i| mask | 1 << i),
+        };
+        let books = [book.clone(), book];
+        let game = match args.from {
+            Some(from) => excerpt(options, from, 120, books)?,
+            None => simulate_with(options, args.replay.is_some(), books)?,
+        };
         if let Some(path) = args.replay {
             let mut w = BufWriter::new(File::create(path)?);
             serde_json::to_writer(&mut w, &game)?;

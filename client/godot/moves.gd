@@ -268,7 +268,7 @@ func goals(list:Array):
 
 func saves(contacts:Array):
 	for c in contacts:
-		if not c.action in ["catch","parry"]:
+		if not c.action in ["catch","parry","punch"]:
 			continue
 		var i:=int(c.player)
 		var p:Dictionary=frames[mini(int(c.tick/4),frames.size()-1)].players[i]
@@ -277,7 +277,9 @@ func saves(contacts:Array):
 		var y:float=c.ball[1]
 		var spec:={"part":PARTS.find(c.part),"touch":vec(c.ball)}
 		var clip:=""
-		if absf(left)>0.48:
+		var ahead:=gap.dot(vec(p.face))
+		if absf(left)>0.48 or c.action=="catch" and y<0.3 and ahead>0.55:
+			# Full stretch, also down at the feet of a carrier.
 			clip="goalkeeper diving save" if left>0 else "goalkeeper diving save (2)"
 			spec.dive=true
 		elif c.action=="catch":
@@ -303,7 +305,7 @@ func saves(contacts:Array):
 func restarts(list:Array):
 	for k in list.size()-1:
 		var e:Dictionary=list[k]
-		if not e.kind in ["throw","corner","goal_kick","free_kick","penalty","offside"]:
+		if not e.kind in ["throw","corner","goal_kick","free_kick","penalty","offside","indirect","drop"]:
 			continue
 		var kick:Dictionary=list[k+1]
 		if kick.player==null or kick.player!=e.player:
