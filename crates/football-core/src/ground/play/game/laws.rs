@@ -11,6 +11,8 @@ pub(super) const PATIENCE: u32 = 8 * HZ;
 pub(super) const COUNT: u32 = 5 * HZ;
 /// Time off the pitch after treatment, or for leaving it too slowly.
 const AWAY: u32 = 60 * HZ;
+/// Shortest stoppage with a player coming on, in a full match.
+pub(super) const ENTRY: u32 = 9 * HZ;
 
 /// A player who stepped out of the pitch and will be back.
 #[derive(Clone, Copy)]
@@ -41,6 +43,8 @@ pub(super) struct Laws {
     pub call: Option<Restart>,
     /// Extra time is being played.
     pub extra: bool,
+    /// Somebody comes on at this restart and needs time to get there.
+    pub entry: bool,
 }
 impl Match {
     fn strict(&self) -> bool {
@@ -381,6 +385,7 @@ impl Match {
             self.field.away &= !(1 << i);
             let team = i / f.n;
             self.log("returns", team, Some(i), None, self.players[i].pos);
+            self.laws.entry |= !playing;
             if playing {
                 let depth = f.anchor(i).z;
                 let at = V::X * (f.x - 0.6) * sign(team) + V::Z * depth;

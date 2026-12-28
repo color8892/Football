@@ -493,3 +493,27 @@ fn an_excerpt_is_a_piece_of_the_same_match() {
     assert_eq!(same, cut);
     assert!(excerpt(c, 880, 60, [None, None]).is_err());
 }
+
+#[test]
+fn a_stoppage_leaves_time_for_whoever_comes_on() {
+    let mut m = open_play();
+    m.full = true;
+    let usual = m.wait("throw");
+    assert!(usual < laws::ENTRY);
+    m.notes.subs[0] = 0;
+    assert!(m.replace(4));
+    assert_eq!(m.wait("throw"), laws::ENTRY);
+    // Only at that restart, and never in a short match.
+    m.full = false;
+    assert_eq!(m.wait("throw"), usual);
+    m.full = true;
+    m.change_players("throw");
+    assert_eq!(m.wait("throw"), usual);
+    // Back after treatment: at a restart it counts, in open play it does not.
+    for (playing, wait) in [(true, usual), (false, laws::ENTRY)] {
+        m.step_out(5, true);
+        m.tick += 60 * HZ;
+        m.come_back(playing);
+        assert_eq!(m.wait("throw"), wait);
+    }
+}

@@ -52,6 +52,9 @@ def play(job):
     # which averages would hide.
     ticks = sorted({0, args.seconds * 120} | {e["tick"] for e in r["events"]} | {c["tick"] for c in r["contacts"]})
     quiet = max(b - a for a, b in zip(ticks, ticks[1:])) / 120
+    # Nothing happens any more once a side is down to six players.
+    if r["abandoned"] is not None:
+        quiet = 0
     return dict(blue=blue, red=red, red_starts=red_starts, seed=seed,
                 **{k: r[k] for k in ("score", "shots", "passes", "completed", "possession", "turnovers", "mechanics")},
                 quiet=quiet, counts=Counter(e["kind"] for e in r["events"]))

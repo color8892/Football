@@ -619,6 +619,42 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	for item in pieces:
 		item[1].transform=get_bone_global_pose(item[0])*Transform3D(Basis.from_scale(Vector3(1,lengths[item[0]],1)),Vector3.ZERO)*item[2]
 
+# Without a part in the game: standing, walking or jogging, all from clips.
+func pose_walk(at:Vector3,face:Vector3,speed:float,phase:float,time:float):
+	var still:PackedVector3Array=sample_clip("offensive idle",fposmod(time/library["offensive idle"].duration,1.))
+	# One phase in the stride for both, so that the legs agree while the pace changes.
+	var fast:=smoothstep(2.1,3.,speed)
+	phase=fposmod(phase,1.)
+	var body:=blend(still,blend(sample_clip("walk",phase),sample_clip("jog",phase),fast),smoothstep(0.1,0.9,speed))
+	var turned:=Basis(Vector3.UP.cross(face),Vector3.UP,face)
+	var v:Array[Vector3]=[]
+	for p in body:
+		v.append(at+turned*(p*FIT))
+	var skull:=v[3].lerp(v[4],0.5)
+	var axis:=(skull-v[0]).normalized()
+	var front:=(v[5]-v[8]).slide(axis).normalized().cross(axis).normalized()
+	var hips:=(v[11]-v[15]).slide(axis).normalized().cross(axis).normalized()
+	link(0,v[0],v[1],hips)
+	link(1,v[1],v[2],front)
+	link(2,v[2],skull,front)
+	var up:=(skull-v[2]).normalized()
+	bone(3,skull,Basis(up.cross(front).normalized(),up,up.cross(front).normalized().cross(up)))
+	for j in 2:
+		var s:=5+3*j
+		var arm:=4+3*j
+		link(arm,v[s],v[s+1],front)
+		link(arm+1,v[s+1],v[s+2],front)
+		bone(arm+2,v[s+2],Basis(Quaternion(Vector3.UP,(v[s+2]-v[s+1]).normalized())))
+		s=11+4*j
+		var leg:=10+3*j
+		link(leg,v[s],v[s+1],face)
+		link(leg+1,v[s+1],v[s+2],face)
+		var ahead:=((v[s+3]-v[s+2]).normalized()+Vector3.UP*0.42).normalized()
+		var right:=Vector3.UP.cross(ahead).normalized()
+		bone(leg+2,v[s+2],Basis(right,ahead.cross(right),ahead))
+	for item in pieces:
+		item[1].transform=get_bone_global_pose(item[0])*Transform3D(Basis.from_scale(Vector3(1,lengths[item[0]],1)),Vector3.ZERO)*item[2]
+
 var active:=0.0
 var wary:=0.0
 # How far the body follows recorded running instead of the physics markers.

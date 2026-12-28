@@ -72,6 +72,14 @@ pub(super) fn drop_point(p: V, v: V, w: V, h: f32) -> Option<(V, f32)> {
 impl Match {
     /// How long the ball lies dead before it is played.
     pub(super) fn wait(&self, kind: &str) -> u32 {
+        let usual = self.usual_wait(kind);
+        if self.full && !self.decider && self.laws.entry {
+            usual.max(laws::ENTRY)
+        } else {
+            usual
+        }
+    }
+    fn usual_wait(&self, kind: &str) -> u32 {
         if self.laws.waste > 0 {
             return self.laws.waste;
         }

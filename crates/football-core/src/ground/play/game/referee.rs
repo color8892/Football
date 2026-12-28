@@ -178,6 +178,7 @@ impl Match {
     }
     /// Players who were sent off go, and those who are tired are replaced.
     pub(super) fn change_players(&mut self, kind: &str) {
+        self.laws.entry = false;
         for i in std::mem::take(&mut self.notes.leaving) {
             self.leave(i);
         }
@@ -260,6 +261,7 @@ impl Match {
     }
     /// Somebody else takes over the shirt.
     fn fresh(&mut self, i: usize) {
+        self.laws.entry = true;
         let team = i / self.field.n;
         self.notes.booked &= !(1 << i);
         self.notes.fouls[i] = 0;

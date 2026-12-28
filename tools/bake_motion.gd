@@ -2,7 +2,7 @@ extends SceneTree
 
 # The matches use every clip of the soccer pack under its own file name. These
 # short names are kept for the older single-scene replays.
-const CLIPS = {"idle":"offensive idle", "jog":"jog forward", "run":"running", "jump":"jump", "header":"header soccerball"}
+const CLIPS = {"idle":"offensive idle", "jog":"jog forward", "run":"running", "jump":"jump", "header":"header soccerball", "walk":"walking"}
 const BONES = ["Hips","Spine2","Neck","Head","HeadTop_End","LeftArm","LeftForeArm","LeftHand","RightArm","RightForeArm","RightHand","LeftUpLeg","LeftLeg","LeftFoot","LeftToeBase","RightUpLeg","RightLeg","RightFoot","RightToeBase"]
 
 func _initialize():

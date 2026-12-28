@@ -17,6 +17,9 @@ GAIT = ROOT / "target/gait.bin"
 STYLES = ("counter", "press", "balanced", "wide")
 # Rare scenes such as an overhead kick need particular matches.
 SEEDS = (1, 2, 4, 5, 9, 14, 16, 35, 41)
+# Seed, first second and number of walks: a red card, substitutes, one who has
+# to wait, and an injury. The scenes last two minutes of a full match.
+SCENES = ((1, 1886, 1), (5, 3250, 8), (8, 3966, 7), (12, 2144, 1))
 
 
 def play(seed):
@@ -50,10 +53,29 @@ def play(seed):
     return seed, clips
 
 
+def scene(job):
+    """Part of a long match in which players leave, come on or come back."""
+    seed, start, walks = job
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:
+        path = Path(folder) / "scene.json"
+        subprocess.run([ROOT / "target/release/football-cli", "--match", "11", "--seconds", "5400",
+                        "--blue", STYLES[seed % 4], "--red", STYLES[seed // 4 % 4], "--seed", str(seed),
+                        "--from", str(start), "--replay", path], stdout=subprocess.DEVNULL, check=True)
+        env = dict(os.environ, XDG_DATA_HOME=str(ROOT / "target/godot-data"))
+        for var in ("DISPLAY", "WAYLAND_DISPLAY"):
+            env.pop(var, None)
+        out = subprocess.run(["godot", "--headless", "--disable-render-loop", "--path", ROOT / "client/godot",
+                              "res://match_pitch.tscn", "--", path, "--check", "--no-poses"], env=env, text=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120).stdout
+    assert "MATCH OK" in out and "ERROR" not in out, (job, out[:800])
+    assert f"WALKS {walks}\n" in out, (job, out[:800])
+
+
 with zipfile.ZipFile(ROOT / "Soccer Game Pack.zip") as pack:
     wanted = {Path(name).stem for name in pack.namelist() if name.endswith(".fbx")}
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(play, SEEDS))
+    list(pool.map(scene, SCENES))
 for k in range(len(results[0][1])):
     seen = set().union(*(clips[k] for _, clips in results))
     missing = sorted(wanted - seen)

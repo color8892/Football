@@ -13,6 +13,10 @@ const Character=preload("res://character.gd")
 const PARTS=["head","chest","hip","left_boot","right_boot","left_glove","right_glove"]
 const Moves=preload("res://moves.gd")
 const Recorded=preload("res://recorded.gd")
+const Bench=preload("res://bench.gd")
+var bench:RefCounted
+# A figure for everybody on the way off or on: [rig, model, shadow].
+var walkers:Array=[]
 
 func _ready():
 	var args:=OS.get_cmdline_user_args()
@@ -30,6 +34,8 @@ func _ready():
 	camera.projection=Camera3D.PROJECTION_ORTHOGONAL
 	var w:=float(data.pitch.x)
 	var z:=float(data.pitch.z)
+	# Grass around the pitch, for those who walk off.
+	box(Vector3(0,-0.1,0),Vector3(2*w+22,0.12,2*z+24),Color("#144f3f"))
 	for j in 16:
 		box(Vector3(0,-0.06,(j-7.5)*(z+3)/8),Vector3(2*w+8,0.12,(z+3)/8),Color("#186952") if j%2 else Color("#1b7459"))
 	var chalk:=Color("#d0e7d9")
@@ -61,24 +67,11 @@ func _ready():
 	if dress!=null:
 		light()
 	for i in int(data.pitch.n)*2:
-		var actor:=PlayerRig.new()
-		add_child(actor)
-		actor.setup(match_bank,i<data.pitch.n)
-		if i%int(data.pitch.n)==0:
-			for hand in [6,9]:
-				actor.oval(hand,Vector3.ZERO,Vector3.ONE*0.2,AMBER)
-		squad.append(actor)
+		var one:=figure(dress,i,i)
+		squad.append(one[0])
 		if dress!=null:
-			var body:=Character.new()
-			add_child(body)
-			body.setup(dress,i<data.pitch.n,i%int(data.pitch.n)==0,i%int(data.pitch.n))
-			dressed.append(body)
-			var blob:=mesh(sphere(0.34),Vector3.ZERO,Color(0.02,0.09,0.08,0.45))
-			blob.scale=Vector3(1.,0.02,1.)
-			blob.material_override.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
-			blobs.append(blob)
-			for item in actor.pieces:
-				item[1].visible=false
+			dressed.append(one[1])
+			blobs.append(one[2])
 	ball=mesh(sphere(0.11),Vector3.ZERO,ICE)
 	shade=mesh(sphere(0.18),Vector3.ZERO,INK)
 	shade.scale.y=0.04
@@ -86,6 +79,15 @@ func _ready():
 		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in","indirect","drop"]:
 			cuts[ceili(e.tick/4.)]=true
 	plan=Moves.new(data,match_bank,cuts)
+	bench=Bench.new(data,cuts)
+	for trip in bench.walks:
+		# Whoever comes on is somebody else than the one going off.
+		walkers.append(figure(dress,trip.player,trip.player+(7 if trip.fresh else 0)))
+	if data.pitch.n==11:
+		for s in [-1,1]:
+			box(Vector3(s*(w+4.6),0.42,9.9),Vector3(0.45,0.08,9.),chalk)
+			for k in 4:
+				box(Vector3(s*(w+4.6),0.2,6.+k*2.6),Vector3(0.35,0.4,0.08),INK)
 	if not args.has("--no-poses"):
 		plan.recorded=Recorded.open(path+".pose",data,FileAccess.get_file_as_bytes(path).size())
 	panel(0,0,1280,66,INK)
@@ -95,7 +97,7 @@ func _ready():
 	banner=label_at(465,19,19,"",MINT)
 	status=label_at(885,19,18,"",AMBER)
 	readout=label_at(35,676,15,"")
-	label_at(595,676,15,"C  Full pitch   N / B  Moves   P  Set piece   Space  Pause   ← / →  Frame   R  Replay   S  Speed")
+	label_at(595,676,15,"C Pitch   N / B Moves   P Set piece   U Change   Space Pause   ← / → Frame   R Replay   S Speed")
 	progress=panel(0,654,1,3,MINT)
 	update_pose()
 	if args.has("--check"):
@@ -144,6 +146,16 @@ func _ready():
 						astray=maxf(astray,gap)
 					if k==2:
 						furthest=maxf(furthest,gap)
+		for trip in bench.walks:
+			var p:Vector3=bench.place(trip,trip.first)
+			for f in range(ceili(trip.first),ceili(trip.last)):
+				var q:Vector3=bench.place(trip,f)
+				if not q.is_finite() or q.distance_to(p)*30.>9.:
+					push_error("A walk jumps at %d: player %d, %.2f m/s"%[f,trip.player,q.distance_to(p)*30.])
+					get_tree().quit(1)
+					return
+				p=q
+		print("WALKS ",bench.walks.size())
 		if astray>0.3:
 			push_error("Recorded running leaves the player's position by %.2f m"%astray)
 			get_tree().quit(1)
@@ -163,6 +175,60 @@ func _ready():
 		print("CLIPS ",JSON.stringify(names))
 		print("MATCH OK ",squad.size()," players, ",data.frames.size()," frames")
 		get_tree().quit()
+
+func figure(dress:PackedScene,i:int,look:int)->Array:
+	var n:=int(data.pitch.n)
+	var actor:=PlayerRig.new()
+	add_child(actor)
+	actor.setup(match_bank,i<n)
+	if i%n==0:
+		for hand in [6,9]:
+			actor.oval(hand,Vector3.ZERO,Vector3.ONE*0.2,AMBER)
+	if dress==null:
+		return [actor,null,null]
+	var body:=Character.new()
+	add_child(body)
+	body.setup(dress,i<n,i%n==0,look%n)
+	var blob:=mesh(sphere(0.34),Vector3.ZERO,Color(0.02,0.09,0.08,0.45))
+	blob.scale=Vector3(1.,0.02,1.)
+	blob.material_override.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+	for item in actor.pieces:
+		item[1].visible=false
+	return [actor,body,blob]
+
+func place_walkers():
+	for k in walkers.size():
+		var w:Dictionary=bench.walks[k]
+		var on:bool=cursor>=w.first and cursor<w.last
+		var one:Array=walkers[k]
+		for part in one:
+			if part!=null:
+				part.visible=on
+		if not on:
+			continue
+		var s:Dictionary=bench.state(w,cursor)
+		one[0].pose_walk(s.at,s.face,s.speed,s.phase,cursor/30.+k*1.7)
+		if one[1]!=null:
+			one[1].follow(one[0])
+			one[2].position=one[1].position+Vector3.UP*0.015
+
+# Jump to the next change of players. After the last, start over.
+func next_change():
+	if bench.walks.is_empty():
+		return
+	var starts:Array=[]
+	for w in bench.walks:
+		starts.append(w.path[1][0] if w.fresh else w.first)
+	starts.sort()
+	var next:float=starts[0]
+	for s in starts:
+		if s>cursor+20.:
+			next=s
+			break
+	showing={}
+	paused=false
+	cursor=maxf(0.,next-10.)
+	update_pose()
 
 # Jump to a move nobody has shown yet, close up. The same key steps on.
 var showing:Dictionary={}
@@ -217,6 +283,7 @@ func _unhandled_key_input(e):
 		KEY_N: next_move(1)
 		KEY_B: next_move(-1)
 		KEY_P: next_set_piece()
+		KEY_U: next_change()
 		KEY_SPACE,KEY_LEFT,KEY_RIGHT,KEY_ESCAPE,KEY_R,KEY_S: super._unhandled_key_input(e)
 
 # Average ball position around the cursor, half a second each way. It depends
@@ -292,6 +359,12 @@ func place_camera():
 			camera.look_at(body)
 			return
 	camera.fov=30.
+	for s in bench.shows:
+		if cursor>=s[0] and cursor<s[1]:
+			var actors:Vector3=bench.centre(s,cursor)
+			camera.position=actors+Vector3(19,9,0)
+			camera.look_at(actors)
+			return
 	var target:=follow()
 	target.x=clampf(target.x,-data.pitch.x+4,data.pitch.x-4)
 	target.y=1.
@@ -311,13 +384,15 @@ func update_pose():
 	for k in squad.size():
 		squad[k].pose_match(a.players[k],b.players[k],u,i+u,plan,k)
 		# Those sent off wait far outside and are not shown.
-		squad[k].visible=absf(a.players[k].points[2][0])<data.pitch.x+6.
-		men[k/int(data.pitch.n)]+=int(squad[k].visible)
+		var on:bool=bench.here(i,k)
+		men[k/int(data.pitch.n)]+=int(on)
+		squad[k].visible=on and not bench.missing(k,cursor)
 	for k in dressed.size():
 		dressed[k].follow(squad[k])
 		dressed[k].visible=squad[k].visible
 		blobs[k].visible=squad[k].visible
 		blobs[k].position=dressed[k].position+Vector3.UP*0.015
+	place_walkers()
 	ball.position=xyz(a.ball).lerp(xyz(b.ball),u)
 	# A ball in the hands moves with the hands on screen. The rules also put it
 	# on the line until a throw is taken.
