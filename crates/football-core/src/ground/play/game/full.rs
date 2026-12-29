@@ -12,8 +12,30 @@ pub struct Stats {
     pub saves_by_step: u32,
     pub rolls: u32,
     pub contested_jumps: u32,
+    /// Pair impulses during overlapping jumps. Several can occur in one contest.
+    #[serde(skip_serializing_if = "zero")]
+    pub air_duels: u32,
     pub check_runs: u32,
     pub header_reads: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub challenge_leaps: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub keeper_tips: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub keeper_spills: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub keeper_pushes: u32,
+    /// Glove contacts on high balls only (subset of all glove outcomes).
+    #[serde(skip_serializing_if = "zero")]
+    pub aerial_catches: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub aerial_punches: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub aerial_spills: u32,
+}
+
+fn zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Serialize)]

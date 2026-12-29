@@ -1,16 +1,62 @@
 # FootBall
 
-11 對 11 的足球模擬器。物理用 Rust 和 Rapier 3D 以每秒 120 步計算，Godot 4.8 播放比賽，Python 介面用來訓練 AI。
+11 對 11 的足球模擬器。物理用 Rust 和 Rapier 3D 以每秒 120 步計算，Godot 4.8 支援即時操作和回放，Python 介面用來訓練 AI。
 
 ## 開始使用
 
-需要 Rust、Godot 4.8 和 Python 3。動作和人物素材不在版本庫裡，請先把 `Locomotion Pack.zip`、`Soccer Game Pack.zip` 放在根目錄。人物模型 `Ch38_nonPBR.fbx` 可省略，沒有時會顯示簡化人物。
+用 Rust 和 Godot 4.8 直接上場。即時模式不需要動作包，沒有本機人物模型時會使用簡化球員。
+
+```sh
+make live
+```
+
+你控制藍隊，預設踢 120 秒的 11 對 11。WASD 移動，Shift 加速，J 傳球，L 傳中，空白鍵起跳，K 射門或頭球。按住球路鍵蓄力，放開出球。Esc 可暫停並查看鍵盤和手把操作。詳見 [A100～A107 即時對戰和無頭驗收](docs/A100-A107-即時對戰.md)。
+
+### 傳中練習
+
+執行 `make live-cross`，或從首頁進入「傳中練習」。右路向上進攻時，左上輕按 L 找近柱，向左蓄力找遠柱，左下倒三角。空白鍵起跳，K 頭球攻門。按 R 或按下左搖桿重試，Tab 左右互換。詳見 [A108～A115 控球、動作匹配與傳中練習](docs/A108-A115-控球與傳中練習.md)。
+
+### A172～A187 傳中接應與二點球
+
+`make accept-a187` 在本機驗證物理環境和訓練工具。這輪用 209 萬個環境步訓練接應選擇，另做二點球 PPO 對照。新模型在四級保留測試的頭球進球率為 15.76%，內建 AI 為 25.51%。遊戲維持內建 AI。詳見 [採樣、Colab 訓練與對照報告](docs/A172-A187-傳中接應與二點球.md)。
+
+### A156～A171 無頭訓練與 Colab
+
+執行 `make bench-a171` 在本機量測模擬、推論與更新速度。`make accept-a171` 驗證訓練流程，兩者都不會啟動 Colab。首輪 T4 已完成 118,784 個環境步，四組權重都留在本機。頭球成績仍落後內建 AI，遊戲預設維持原策略。詳見 [測速、訓練設定與保留測試](docs/A156-A171-Colab訓練與吞吐量.md)。
+
+### A140～A155 高壓防守、傳控與爭頂
+
+執行 `make live-composure` 玩 11 對 11，或用 `make live-cross COMPOSURE=1` 練習傳中。AI 會提早煞車、封住反擊路線，受壓時也能選擇頭球回做。門將接高球時會考慮肩部緩衝，撲出近射後需要時間恢復。詳見 [A140～A155 無頭驗收](docs/A140-A155-高壓防守與傳控.md)。
+
+CLI 和訓練腳本使用 `--composure`，Python 環境設定 `composure=True`。預設比賽與舊版旗標保留原行為。
+
+### A132～A139 比賽真實性與獨立驗收
+
+執行 `make live-realism` 玩 11 對 11，或用 `make live-cross REALISM=1` 練習傳中和爭頂。新版調整了 AI 射門、門將撲救和接高球、封堵、身體對抗判罰、腳下連續碰撞與傳控節奏。CLI 和訓練腳本使用 `--realism-pass`，Python 環境設定 `realism_pass=True`。
+
+100 組完整配對中，傳球成功率及傳中後攻方頭球第一觸比例達標，進球、傳球次數與點球仍偏高。詳見 [A132～A139 驗收報告](docs/A132-A139-比賽真實性與獨立驗收.md)。
+
+### A124～A131 比賽節奏與傳中搶點
+
+執行 `make live-tuned` 試玩調校後的 11 對 11，或執行 `make live-cross TUNED=1` 練習傳中。新版 AI 依實際出腳和球路選擇接應時機。門將會評估出擊路線，禁區內的防守者會分工搶二點球、守中和盯人。原有指令維持原設定。
+
+CLI 與訓練指令加上 `--match-tuning`，Python 建立環境時設定 `match_tuning=True`。詳見 [A124～A131 全場對照與無頭驗收](docs/A124-A131-比賽節奏與傳中搶點.md)。
+
+### A116～A123 觸球與二點球
+
+傳中練習預設使用新版物理。球出腳後，畫面會列出最近三次關鍵觸球、觸球前後球速，以及雙方開始追二點球的時間。試著用相同蓄力傳遠柱，第二次稍晚起跳，觀察頭球方向和防守球員的解圍。
+
+執行 `make live-contact` 可在 11 對 11 試用新版。一般對戰 `make live` 保留 A115 設定，因為新版全場 AI 測試出現進球增加、傳中後攻方先頂到球的次數下降。詳見 [A116～A123 物理與無頭驗收](docs/A116-A123-觸球與二點球.md)。
+
+### 比賽庫與回放
+
+準備 Python 3，將本機素材 `Locomotion Pack.zip`、`Soccer Game Pack.zip` 放在根目錄。人物模型 `Ch38_nonPBR.fbx` 可省略。
 
 ```sh
 make play
 ```
 
-這會建置程式並打開首頁。首頁列出電腦上的比賽，按「＋ 新比賽」選好雙方戰術就能踢一場。有訓練好的 `target/trial2.pt` 時，藍隊可以選 AI。
+首頁列出電腦上的比賽。按「即時對戰」控制藍隊，或按「＋ AI 比賽」選擇戰術並生成回放。有訓練好的 `target/trial2.pt` 時，藍隊可以選 AI。
 
 也可以用指令產生比賽：
 
@@ -46,6 +92,23 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make accept-a131-core` | Rust 專項、Python 訓練一致性、手動傳中和短場比較 |
+| `make accept-a131` | 加上 Godot 即時對戰、傳中練習與骨架驗收 |
+| `make accept-a131-full` | A123 對 A131，30 組同種子、同戰術的 90 分鐘比賽 |
+| `make accept-a155-core` | Rust 專項、Python 訓練環境、傳中和短場對照 |
+| `make accept-a155` | 加上 Godot 無頭對戰、傳中練習與動作匹配 |
+| `make accept-a155-full` | A139 對 A155，100 組完整配對。可加 `STRICT=1` 檢查調校目標與新版棄賽 |
+| `make accept-a139-core` | Rust 專項、Python 一致性、手動爭頂和短場對照 |
+| `make accept-a139` | 加上 Godot 無頭對戰、傳中練習及動作匹配 |
+| `make accept-a139-full` | A131 對 A139，30 組開發賽和 70 組保留賽。可加 `STRICT=1` 強制檢查目標範圍 |
+| `make accept-a115-core` | 無頭驗收盤帶、傳中和雙人空中碰撞，不需 Godot |
+| `make accept-a115` | 包含核心驗收及 Godot 控制、相機、動作匹配和傳中練習 |
+| `make accept-a107` | 無頭驗證真人指令、傳中接頭球、AI 環境、Godot 互動和存檔 |
+| `make accept-a107-full` | 30 組 90 分鐘 AI 比賽對照，共 60 場 |
+| `make view-a99` | 爭頂改向後接球，可用 A99=duel、flick、spill、crowd 切換場景 |
+| `make accept-a99-core` | 純無頭快速驗收，無需 Godot 或動作素材 |
+| `make accept-a99` | 加入 Godot 骨架、著地、選幀及接觸對齊檢查 |
+| `make accept-a99-full` | 30 場 90 分鐘賽事與 200 組練習，預設四個並行賽事 |
 | `make view-a91` | 完整物理傳中破門，A91=save 看魚躍撲救，A91=crowd 看多人爭頂 |
 | `make accept-a91` | 無頭驗收 16 關節、腳底摩擦、五種傳中、頭球、門將和 AI 並行 |
 | `make view-a75` | 主動式身體物理特寫，A75=cross 看傳中頭球，A75=fall 看碰撞起身 |
@@ -109,6 +172,7 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 
 **動畫**
 
+- [A92～A99 身體支撐、多人爭頂與無頭驗收](docs/A92-A99-爭頂與比賽驗收.md) 使用 `--realistic-physics`，包含 A91 全身物理
 - [A76～A91 全身物理、傳中與頭球](docs/A76-A91-全身物理與頭球.md) 使用 `--full-physics`，包含 A75 主動身體控制
 - [A69～A75 主動式身體物理](docs/A69-A75-主動式身體物理.md) 可用 `--active-body` 開啟，支援 CLI 與 Python 訓練
 - [A61～A68 跑姿與步幅](docs/A61-A68-跑姿與步幅.md) 包含步態對照、接球預備動作和 MotionBricks 選配庫

@@ -2,6 +2,10 @@
 //! runners and read the ball again after each deflection.
 use super::*;
 
+mod challenge;
+mod rebound;
+pub(super) use challenge::Challenge;
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Run {
     pub player: usize,
@@ -30,6 +34,8 @@ pub struct Pursuit {
     pub tick: u32,
     pub cause: &'static str,
     pub reaction_ticks: u32,
+    /// Snapshot when a team reacts for the first time. Both teams may
+    /// respond on the same tick, or the second side may join later.
     pub runners: [Option<Run>; 2],
 }
 
@@ -38,6 +44,7 @@ pub(super) enum Phase {
     // Stable index into the unconditional match log.
     Service(usize),
     Volley(u32),
+    Rebound(rebound::Rebound),
     Loose {
         hit: u32,
         cause: &'static str,
@@ -205,6 +212,10 @@ impl Match {
     }
 
     pub(super) fn deflected(&mut self, cause: &'static str) {
+        if self.contact_physics && matches!(cause, "parry" | "punch" | "header" | "block") {
+            self.read_rebound(cause);
+            return;
+        }
         if self.box_play.is_some() {
             self.crossing = None;
             self.box_play = Some(Phase::Loose {
@@ -243,12 +254,13 @@ impl Match {
     /// predicted point. A prior runner gets a small hysteresis advantage.
     pub(super) fn pursue(&mut self, p: V, v: V) -> [Option<Run>; 2] {
         let (hit, cause, read) = match self.box_play {
+            Some(Phase::Rebound(state)) => return self.pursue_rebound(state, p, v),
             Some(Phase::Loose { hit, cause, read }) => (hit, cause, read),
             Some(active) => {
                 let tick = match active {
                     Phase::Service(index) => self.data.box_runs[index].tick,
                     Phase::Volley(tick) => tick,
-                    Phase::Loose { .. } => unreachable!(),
+                    Phase::Loose { .. } | Phase::Rebound(_) => unreachable!(),
                 };
                 if self.tick > tick + 3 * HZ {
                     self.box_play = None;
@@ -307,6 +319,14 @@ impl Match {
     pub(super) fn box_duty(&self, i: usize, chaser: Option<Run>) -> Option<(&'static str, V)> {
         if self.trial.is_some() || self.owner.is_some() {
             return None;
+        }
+        if let Some(Phase::Rebound(state)) = self.box_play
+            && !i.is_multiple_of(self.field.n)
+        {
+            return self.rebound_duty(state, i, chaser);
+        }
+        if let Some(order) = self.challenge_duty(i) {
+            return Some(order);
         }
         if self.full_physics && i.is_multiple_of(self.field.n) && self.pilot[i].is_none() {
             if let Some(at) = self.header_position(i) {

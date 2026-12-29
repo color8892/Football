@@ -1,0 +1,288 @@
+//! Interactive clock. Four 120 Hz simulation steps per command. Input has
+//! world-space axes so half-time never reverses the on-screen controls.
+use super::*;
+
+mod orders;
+mod selection;
+mod wing;
+
+pub use wing::Wing;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Input {
+    pub x: f32,
+    pub z: f32,
+    pub sprint: bool,
+    pub act: Act,
+    pub jump: bool,
+    pub switch: bool,
+    pub power: f32,
+}
+
+#[derive(Serialize)]
+pub struct State<'a> {
+    tick: u32,
+    seconds: u32,
+    pitch: Pitch,
+    attack_z: f32,
+    ball_rotation: [f32; 4],
+    selected: usize,
+    score: [u32; 2],
+    done: bool,
+    frame: &'a Sample,
+    events: &'a [Entry],
+    #[serde(skip_serializing_if = "<[Contact]>::is_empty")]
+    contacts: &'a [Contact],
+    #[serde(skip_serializing_if = "<[box_play::Pursuit]>::is_empty")]
+    pursuits: &'a [box_play::Pursuit],
+}
+
+pub struct Session {
+    sim: Sim,
+    selection: selection::Selection,
+    orders: orders::Orders,
+    selected: usize,
+    event_start: usize,
+    contact_start: usize,
+    pursuit_start: usize,
+    record: bool,
+    frames: Vec<Sample>,
+}
+
+impl Session {
+    pub fn new(options: Options, record: bool) -> Result<Self, &'static str> {
+        Self::start(options, record, None)
+    }
+
+    pub fn start(
+        mut options: Options,
+        record: bool,
+        wing: Option<Wing>,
+    ) -> Result<Self, &'static str> {
+        if options.seconds > 300 {
+            return Err("live matches last 4..300 seconds");
+        }
+        options.calibrated = true;
+        options.stage = Stage::League;
+        let mut sim = Sim::new(options)?;
+        sim.m.live_control = true;
+        sim.m.record_reactions();
+        if let Some(side) = wing {
+            side.place(&mut sim)?;
+        } else {
+            sim.advance(); // kickoff, sample zero
+        }
+        let mut selection = selection::Selection::new();
+        let selected =
+            selection.choose(&sim.m, sim.ball().translation(), sim.ball().linvel(), false);
+        let frames = vec![sim.sample()];
+        Ok(Self {
+            sim,
+            selection,
+            orders: orders::Orders::default(),
+            selected,
+            frames,
+            event_start: 0,
+            contact_start: 0,
+            pursuit_start: 0,
+            record,
+        })
+    }
+
+    pub fn state(&self) -> State<'_> {
+        let m = &self.sim.m;
+        State {
+            tick: m.tick,
+            seconds: self.sim.c.seconds,
+            pitch: m.field,
+            attack_z: m.field.dir(0).z,
+            ball_rotation: self.sim.ball().rotation().to_array(),
+            selected: self.selected,
+            score: m.data.score,
+            done: self.done(),
+            frame: self.frames.last().unwrap(),
+            events: &m.data.events[self.event_start..],
+            contacts: if m.contact_physics {
+                &m.data.contacts[self.contact_start..]
+            } else {
+                &[]
+            },
+            pursuits: if m.contact_physics {
+                &m.data.pursuits[self.pursuit_start..]
+            } else {
+                &[]
+            },
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        self.sim.done()
+    }
+
+    pub fn step(&mut self, input: Input) -> Result<(), &'static str> {
+        if self.done() {
+            return Err("match finished");
+        }
+        if !(-1.0..=1.0).contains(&input.x)
+            || !(-1.0..=1.0).contains(&input.z)
+            || !(0.0..=1.0).contains(&input.power)
+        {
+            return Err("axes must be in [-1,1] and power in [0,1]");
+        }
+        let sim = &mut self.sim;
+        self.event_start = sim.m.data.events.len();
+        self.contact_start = sim.m.data.contacts.len();
+        self.pursuit_start = sim.m.data.pursuits.len();
+        let p = sim.ball().translation();
+        let v = sim.ball().linvel();
+        let m = &mut sim.m;
+        m.pilot.fill(None);
+        let picked = self.selection.choose(m, p, v, input.switch);
+        self.selected = m
+            .strike
+            .filter(|(i, _, _)| *i < m.field.n && m.owner == Some(*i))
+            .map_or(picked, |(i, _, _)| i);
+        let i = self.selected;
+        if m.dead.is_some() || m.halt.is_some() || sim.next.is_some() {
+            self.orders = Default::default();
+        } else {
+            m.pilot[i] = self.orders.command(m, p, i, input);
+        }
+        // Keep the direction from button release throughout the backswing.
+        // A new movement sample must not redirect a committed delivery.
+        if !m
+            .strike
+            .is_some_and(|(id, plan, _)| id == i && plan.kind == "cross")
+        {
+            m.live_cross = self.orders.cross(i, m.pilot[i]);
+        }
+        for _ in 0..4 {
+            sim.advance();
+            if sim.done() {
+                break;
+            }
+        }
+        // A change of possession, dismissal or half-time can occur between
+        // input samples. Publish the player who will receive the next command.
+        self.selected =
+            self.selection
+                .choose(&sim.m, sim.ball().translation(), sim.ball().linvel(), false);
+        if sim.done() {
+            sim.settle(None);
+            let p = sim.ball().translation();
+            sim.m
+                .log("fulltime", sim.m.last / sim.c.size, None, None, p);
+        }
+        if !self.record {
+            self.frames.clear();
+        }
+        self.frames.push(sim.sample());
+        Ok(())
+    }
+
+    pub fn into_replay(self) -> Result<Game, &'static str> {
+        if !self.done() || !self.record {
+            return Err("no completed recording");
+        }
+        Ok(Game {
+            options: self.sim.c,
+            pitch: self.sim.m.field,
+            outcome: self.sim.m.data,
+            frames: self.frames,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Options {
+        Options {
+            size: 11,
+            seconds: 6,
+            seed: 24,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rejects_legacy_and_replay_overflow() {
+        for c in [
+            Options {
+                seconds: 301,
+                ..settings()
+            },
+            Options {
+                seconds: 3,
+                ..settings()
+            },
+            Options {
+                legacy_physics: true,
+                ..settings()
+            },
+        ] {
+            assert!(Session::new(c, false).is_err());
+        }
+    }
+
+    #[test]
+    fn bad_axis_cannot_spend_a_tick_or_switch_a_player() {
+        let mut session = Session::new(settings(), true).unwrap();
+        let selected = session.selected;
+        for x in [f32::NAN, f32::INFINITY, -1.01] {
+            assert!(
+                session
+                    .step(Input {
+                        x,
+                        switch: true,
+                        ..Default::default()
+                    })
+                    .is_err()
+            );
+            assert_eq!(session.state().tick, 0);
+            assert_eq!(session.selected, selected);
+        }
+        assert!(session.into_replay().is_err());
+    }
+
+    #[test]
+    fn recording_never_changes_live_ball_selection_or_score() {
+        let mut bare = Session::new(settings(), false).unwrap();
+        let mut recorded = Session::new(settings(), true).unwrap();
+        let mut events = 0;
+        for n in 0..=180 {
+            let a = bare.state();
+            let b = recorded.state();
+            assert_eq!(a.frame.tick, n * 4);
+            assert_eq!(a.frame.ball, b.frame.ball);
+            assert_eq!(a.ball_rotation, b.ball_rotation);
+            assert_eq!(a.selected, b.selected);
+            assert_eq!(a.score, b.score);
+            assert_eq!(a.events, b.events);
+            events += a.events.len();
+            assert_eq!(bare.frames.len(), 1);
+            if n != 180 {
+                let cmd = Input {
+                    z: -0.85,
+                    sprint: n % 2 == 0,
+                    switch: n % 29 == 0,
+                    act: if n % 31 == 0 { Act::Cross } else { Act::Keep },
+                    ..Default::default()
+                };
+                bare.step(cmd).unwrap();
+                recorded.step(cmd).unwrap();
+            }
+        }
+        assert!(bare.done() && recorded.done());
+        assert!(bare.step(Input::default()).is_err());
+        assert!(bare.into_replay().is_err());
+        let game = recorded.into_replay().unwrap();
+        assert_eq!(game.frames.len(), 181);
+        assert_eq!(events, game.outcome.events.len());
+        assert!(
+            game.options.calibrated && game.options.realistic_physics && game.options.full_physics
+        );
+        assert_eq!(game.outcome.events.last().unwrap().kind, "fulltime");
+    }
+}

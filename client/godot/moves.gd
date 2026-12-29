@@ -76,6 +76,8 @@ const Live=preload("res://live_body.gd")
 var live:Live
 const Full=preload("res://full_body.gd")
 var full:Full
+const FlightSupport=preload("res://flight_support.gd")
+var support:FlightSupport
 # Recorded running matched to this replay, or null.
 var recorded:
 	set(value):
@@ -165,6 +167,8 @@ func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary,poses=null):
 			if not impacts.has(f):
 				impacts[f]=[]
 			impacts[f].append({"t":at-f,"ball":vec(c.ball),"center":vec(c.center),"id":id,"part":part})
+	if data.get("options",{}).get("realistic_physics",false) and live.enabled and not full.tracks.is_empty():
+		support=FlightSupport.new(self)
 	pressure=Pressure.build(self)
 	stride_offsets()
 	events(data.outcome)

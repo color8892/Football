@@ -5,6 +5,7 @@ use super::*;
 
 mod flight;
 mod grounding;
+mod landing;
 use grounding::Grounding;
 
 pub(super) fn lift(drive: Option<&Drive>, fitness: Fitness, jump: Option<u32>, tick: u32) -> f32 {
@@ -21,6 +22,16 @@ pub struct Stats {
     pub interrupted: u32,
     pub landings: u32,
     pub recoils: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub impact_landings: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub single_foot_landings: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub landing_steps: u32,
+}
+
+fn zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Serialize)]
@@ -123,6 +134,7 @@ pub(super) struct Drive {
     grounding: Option<Grounding>,
     twist: f32,
     twist_rate: f32,
+    momentum: Option<landing::Momentum>,
 }
 
 struct Input {
@@ -195,21 +207,27 @@ impl Drive {
         V::ZERO
     }
 
-    fn margin(&self, r: Runner) -> (f32, V) {
+    fn margin(&self, r: Runner, plant: Option<landing::Plant>) -> (f32, V) {
         // Extrapolate residual COM motion relative to the intended run.
         // Use the supporting ankle segment plus a boot-sized contact patch.
-        let capture = self.trunk.q * 0.35 + (self.disturbance + self.trunk.v * 0.20) * 0.19;
+        let mut capture = self.trunk.q * 0.35 + (self.disturbance + self.trunk.v * 0.20) * 0.19;
+        if let Some(plant) = plant {
+            // Replace the usual angular extrapolation with the measured
+            // contact moment at landing. Preserve the translation and lean.
+            capture += plant.offset - self.trunk.v * (0.20 * 0.19 * plant.severity);
+        }
         let toes = [0, 1].map(|j| r.toes[j] + self.foot_offset(j));
         let ankle = |j: usize| flat(toes[j] - r.pos) - r.face * 0.11;
         let mut a = ankle(0);
         let mut b = ankle(1);
-        if self.support <= 0.001 || toes.iter().all(|p| p.y > FLOOR + 0.045) {
+        let down = plant.map_or_else(|| toes.map(|toe| toe.y <= FLOOR + 0.045), |p| p.down);
+        if self.support <= 0.001 || !down[0] && !down[1] {
             return (-capture.length(), capture);
         }
-        if toes[0].y > FLOOR + 0.045 {
+        if !down[0] {
             a = b;
         }
-        if toes[1].y > FLOOR + 0.045 {
+        if !down[1] {
             b = a;
         }
         let span = b - a;
@@ -218,8 +236,13 @@ impl Drive {
         (0.065 + 0.065 * self.support - miss.length(), miss)
     }
 
-    fn step(&mut self, cmd: Input, stats: &mut Stats) {
+    fn step(&mut self, mut cmd: Input, stats: &mut Stats) -> f32 {
         let r = cmd.runner;
+        let pending = self.momentum.is_some();
+        let plant = self.touchdown(&cmd, stats);
+        if let Some(p) = plant {
+            cmd.support = if p.down == [true; 2] { 1. } else { 0.5 };
+        }
         self.support = cmd.support;
         self.strength =
             ((1. - 0.38 * cmd.fatigue) * cmd.grit * (0.65 + 0.35 * r.balance)).clamp(0.35, 1.15);
@@ -231,15 +254,29 @@ impl Drive {
             self.trunk.v += r.face * (0.27 * cmd.descent);
             self.load = self.load.max(0.48);
         }
-        let (margin, miss) = self.margin(r);
+        let (margin, miss) = self.margin(r, plant);
         self.margin = margin;
+        let loss = plant.map_or(0., |p| {
+            // Only unrecoverable overhang at a supported landing costs
+            // balance. A clean jump has no recorded angular impulse.
+            (-margin * 0.36).clamp(0., 0.19) * p.severity / self.strength.max(0.70)
+        });
         let falling = self.down();
         let capacity = self.strength * (0.22 + 0.17 * cmd.support);
-        if !falling && !self.air && cmd.can_fall && self.load > 0.17 {
+        if !falling
+            && !self.air
+            && (!pending || plant.is_some())
+            && cmd.can_fall
+            && (self.load > 0.17 || plant.is_some())
+        {
             // Mild contact is caught with a step. A landing has already
             // spent part of the available leg extension on the descent.
-            let limit = if landing { 1.25 } else { 3.9 };
-            if -margin > capacity && r.balance < 0.40 && self.disturbance.length() > limit {
+            let limit = if landing || plant.is_some() {
+                1.25
+            } else {
+                3.9
+            };
+            if -margin > capacity && r.balance - loss < 0.40 && self.disturbance.length() > limit {
                 let dir = miss.normalize_or(r.face);
                 self.recovery = Recovery::Falling { dir };
                 if cmd.full {
@@ -250,11 +287,16 @@ impl Drive {
                 && self.disturbance.length() > 0.5
                 && matches!(self.recovery, Recovery::Free)
             {
-                let leg = usize::from(miss.dot(side(r.face)) < 0.);
-                self.recovery = Recovery::Step {
-                    t: 0,
-                    leg,
-                    offset: miss.clamp_length_max(0.21),
+                self.recovery = if let Some(p) = plant {
+                    stats.landing_steps += 1;
+                    p.recovery(r, miss)
+                } else {
+                    let leg = usize::from(miss.dot(side(r.face)) < 0.);
+                    Recovery::Step {
+                        t: 0,
+                        leg,
+                        offset: miss.clamp_length_max(0.21),
+                    }
                 };
                 stats.steps += 1;
             }
@@ -387,6 +429,7 @@ impl Drive {
         if self.load < 0.01 {
             self.opponent = None;
         }
+        loss
     }
 
     fn weight(&self) -> f32 {
@@ -469,6 +512,7 @@ impl Match {
         }
         let airborne = self.jump_height(i) > 0.;
         let support = if airborne { 0. } else { self.brace(i) };
+        let before = (self.drives[i].trunk.v, self.drives[i].twist_rate);
         self.drives[i].impact(i, other, dv, support);
         if airborne && self.full_physics {
             let diff = self.jump_height(other) - self.jump_height(i);
@@ -476,6 +520,10 @@ impl Match {
             if self.drives[i].challenge(dv, self.players[i].face, diff, opponent) {
                 self.data.mechanics.full.as_mut().unwrap().contested_jumps += 1;
             }
+        }
+        if airborne && self.contact_physics {
+            let drive = &mut self.drives[i];
+            drive.record_turn(drive.trunk.v - before.0, drive.twist_rate - before.1);
         }
         let stats = self.data.mechanics.active.get_or_insert_default();
         stats.impacts += 1;
@@ -534,6 +582,7 @@ impl Match {
                     && self.drives[i].flight.is_none_or(|f| f.start != self.tick)
                 {
                     let support = self.brace(i);
+                    self.drives[i].momentum = None;
                     self.drives[i].flight = Some(flight::Flight::launch(
                         self.tick,
                         &mut self.players[i],
@@ -553,6 +602,11 @@ impl Match {
                             .map(|a| (self.tick as i64 - a.attempt.meet as i64) as f32 * DT)
                     })
                     .or_else(|| self.standing_meet(i, ball))
+            };
+            let phase = if self.contact_physics && phase.is_some() {
+                self.neck_phase(i, ball, phase)
+            } else {
+                phase
             };
             let air = self.jump_height(i) > 0.;
             if phase.is_none()
@@ -599,7 +653,7 @@ impl Match {
             let body = &mut self.drives[i];
             let was_down = body.down();
             let falling = matches!(body.recovery, Recovery::Falling { .. });
-            body.step(cmd, self.data.mechanics.active.get_or_insert_default());
+            let loss = body.step(cmd, self.data.mechanics.active.get_or_insert_default());
             if falling
                 && matches!(body.recovery, Recovery::Braced { .. })
                 && body.grounding.is_some_and(|g| g.roll())
@@ -623,6 +677,9 @@ impl Match {
             } else if matches!(body.recovery, Recovery::Step { .. }) {
                 self.players[i].balance =
                     (r.balance + DT * (body.margin * 1.8).clamp(-0.6, 0.18)).clamp(0., 1.);
+            }
+            if loss > 0. {
+                self.players[i].balance = (self.players[i].balance - loss).max(0.);
             }
         }
     }

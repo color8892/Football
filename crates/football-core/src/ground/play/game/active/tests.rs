@@ -382,3 +382,165 @@ fn fall_direction_selects_palm_support_or_a_shoulder_roll_before_rising() {
         }
     }
 }
+
+fn landing_after(dv: V, down: [bool; 2], enabled: bool) -> Match {
+    let mut m = Match::new(Options {
+        full_physics: true,
+        contact_physics: enabled,
+        ..config()
+    });
+    let i = 3;
+    m.jump[i] = Some(10);
+    m.players[i] = Runner::new(V::ZERO, F, 0);
+    m.skills[i].grit = 1.;
+    for tick in 10..=90 {
+        m.tick = tick;
+        if tick == 69 {
+            assert!(m.jump_height(i) > 0.);
+            m.body_impact(i, 9, dv);
+        }
+        for (j, loaded) in down.into_iter().enumerate() {
+            if tick > 10 && !loaded {
+                m.players[i].toes[j].y = FLOOR + 0.08;
+            }
+        }
+        m.advance_drives(UP * 4.);
+        if m.data
+            .mechanics
+            .active
+            .as_ref()
+            .is_some_and(|s| s.landings > 0)
+        {
+            return m;
+        }
+        assert!(!m.drives[i].down());
+    }
+    panic!("no landing")
+}
+
+#[test]
+fn contact_landing_uses_impulse_direction_and_actual_support() {
+    for j in 0..2 {
+        let dir = side(F) * sign(j);
+        let mut single = landing_after(dir * 2.2, [j != 0, j != 1], true);
+        let double = landing_after(dir * 2.2, [true; 2], true);
+        for (m, count) in [(&single, 1), (&double, 0)] {
+            let d = m.drives[3];
+            let s = m.data.mechanics.active.as_ref().unwrap();
+            println!(
+                "single={count} margin={} balance={} steps={}",
+                d.margin, m.players[3].balance, s.landing_steps
+            );
+            assert_eq!(
+                (s.impact_landings, s.single_foot_landings, s.landing_steps),
+                (1, count, 1)
+            );
+            let Recovery::Step { leg, offset, .. } = d.recovery else {
+                panic!("missing step")
+            };
+            assert_eq!(leg, j);
+            assert!((0.10..0.221).contains(&offset.dot(dir)));
+            assert_eq!(m.players[3].vel, V::ZERO);
+        }
+        assert!(single.players[3].balance < double.players[3].balance);
+        assert!(single.drives[3].margin < double.drives[3].margin);
+        single.jump[3] = None;
+        single.players[3].toes[j].y = FLOOR;
+        for _ in 0..120 {
+            single.tick += 1;
+            single.advance_drives(UP * 4.);
+        }
+        assert!(matches!(single.drives[3].recovery, Recovery::Free));
+        assert_eq!(single.data.mechanics.active.unwrap().impact_landings, 1);
+    }
+}
+
+#[test]
+fn clean_jump_and_legacy_mode_do_not_charge_landing_balance() {
+    for m in [
+        landing_after(V::ZERO, [true; 2], true),
+        landing_after(side(F) * 2.2, [true; 2], false),
+    ] {
+        let s = m.data.mechanics.active.unwrap();
+        assert_eq!((s.landings, s.impact_landings, s.landing_steps), (1, 0, 0));
+        if s.impacts == 0 {
+            assert_eq!(m.players[3].balance, 1.);
+        }
+    }
+}
+
+#[test]
+fn touchdown_requires_a_loaded_ankle_and_expires_without_one() {
+    let mut d = Drive::default();
+    let mut stats = Stats::default();
+    d.record_turn(V::X * 2., 0.);
+    let mut cmd = ground();
+    cmd.airborne = true;
+    for _ in 0..30 {
+        assert!(d.touchdown(&cmd, &mut stats).is_none());
+    }
+    cmd.airborne = false;
+    cmd.runner.active = 0;
+    cmd.runner.cooldown = 0.1;
+    cmd.runner.toes[1].y = FLOOR + 0.05;
+    let mut expired = d;
+    for _ in 0..12 {
+        assert!(expired.touchdown(&cmd, &mut stats).is_none());
+    }
+    assert!(d.touchdown(&cmd, &mut stats).is_none());
+    cmd.runner.toes[1].y = FLOOR;
+    assert!(expired.touchdown(&cmd, &mut stats).is_none());
+    assert_eq!(d.touchdown(&cmd, &mut stats).unwrap().down, [false, true]);
+    assert!(d.touchdown(&cmd, &mut stats).is_none());
+    assert_eq!(stats.impact_landings, 1);
+}
+
+#[test]
+fn opposing_torques_cancel_and_yaw_pivots_about_the_planted_foot() {
+    let mut d = Drive::default();
+    d.record_turn(F, 3.);
+    d.record_turn(-F, -3.);
+    assert!(d.momentum.is_none());
+    let offsets = [0, 1].map(|j| {
+        let mut cmd = ground();
+        cmd.runner.toes[j].y = FLOOR + 0.05;
+        d.record_turn(V::ZERO, 3.);
+        d.touchdown(&cmd, &mut Stats::default())
+            .unwrap()
+            .offset
+            .dot(F)
+    });
+    assert!(offsets[0].abs() > 0.005 && (offsets[0] + offsets[1]).abs() < 1e-6);
+}
+
+#[test]
+fn severe_contact_waits_for_support_before_collapse_or_restart() {
+    let dir = side(F);
+    let mut m = landing_after(dir * 3.5, [false; 2], true);
+    let i = 3;
+    let pending = m.drives[i];
+    assert!(pending.momentum.is_some());
+    m.reset_drives();
+    assert!(m.drives[i].momentum.is_none());
+    m.drives[i] = pending;
+    m.players[i].balance = 0.36;
+    for _ in 0..5 {
+        m.tick += 1;
+        m.advance_drives(UP * 4.);
+        assert!(matches!(m.drives[i].recovery, Recovery::Free));
+        assert_eq!(m.players[i].balance, 0.36);
+    }
+    m.players[i].toes[1].y = FLOOR;
+    m.tick += 1;
+    m.advance_drives(UP * 4.);
+    let Recovery::Falling { dir: lean } = m.drives[i].recovery else {
+        panic!("expected loss of support")
+    };
+    assert!(lean.dot(dir) > 0.90);
+    assert!(m.recovery[i] > m.tick);
+    let s = m.data.mechanics.active.unwrap();
+    assert_eq!(
+        (s.impact_landings, s.single_foot_landings, s.falls, s.steps),
+        (1, 1, 1, 0)
+    );
+}

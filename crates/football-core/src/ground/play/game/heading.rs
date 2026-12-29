@@ -1,6 +1,9 @@
 //! The swept contact fixes the point on the skull before any aiming assistance.
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
+mod neck;
+mod plan;
+mod transfer;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Heading {
@@ -16,6 +19,10 @@ pub struct Heading {
     pub technique: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<transfer::Transfer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neck: Option<neck::Neck>,
 }
 
 impl Heading {
@@ -52,6 +59,8 @@ impl Heading {
             patch: None,
             technique: None,
             normal: None,
+            transfer: None,
+            neck: None,
             alignment,
             timing,
             drive_mps: snap * alignment * timing,
@@ -62,6 +71,9 @@ impl Heading {
     }
 
     pub(super) fn impulse(self, rel: V, n: V) -> V {
+        if let Some(t) = self.transfer {
+            return t.impulse(rel, n, self.effective_mass_kg);
+        }
         header::impulse_with_mass(rel, n, self.effective_mass_kg)
     }
 }
@@ -109,7 +121,10 @@ impl Match {
         let d = self.field.dir(i / self.field.n);
         let cmd = self.pilot[i].unwrap_or_default();
         let mate = i / self.field.n * self.field.n + cmd.mate.min(self.field.n - 1);
-        let target = if cmd.act == Act::Pass && mate != i {
+        let plan = self.heading_plan(i, ball);
+        let target = if let Some((target, _)) = plan {
+            target
+        } else if cmd.act == Act::Pass && mate != i {
             self.players[mate].pos
         } else {
             d * self.field.z
@@ -123,7 +138,13 @@ impl Match {
         let reach = turn.dot(r.face);
         let forward = reach * (if reach < 0. { 0.56 } else { 1. });
         let swing = r.face * forward + lateral * (0.65 * turn.dot(lateral));
-        swing.lerp(-incoming * 0.51, run_on)
+        let base = swing.lerp(-incoming * 0.51, run_on);
+        if self.contact_physics {
+            let controlled = cmd.act == Act::Pass || plan.is_some_and(|(_, snap)| snap < 2.);
+            self.loaded_axis(i, wish, base, run_on, controlled)
+        } else {
+            base
+        }
     }
 
     /// Refine the swept normal and coupled head mass, then add only the
@@ -163,15 +184,28 @@ impl Match {
         let coactivation = self.head_quality(i) * strike.timing;
         let coupling = 0.80 + 0.20 * coactivation;
         let pivot = face * 0.105 + UP * 0.044;
-        let lever2 = pivot.cross(surface).length_squared();
+        let lever = pivot.cross(surface);
+        let mut compliance = lever.length_squared() / 0.12;
+        if self.open_header(i) {
+            // Replace the vertical component of the isotropic inertia.
+            // An off-centre blow twists a relaxed neck more easily than a
+            // braced one. A centred forehead has zero yaw moment arm.
+            let yaw_inertia = 0.045 + 0.045 * coactivation * strike.alignment;
+            compliance += lever.y.powi(2) * (yaw_inertia.recip() - 1. / 0.12);
+        }
         strike.effective_mass_kg =
-            ((strike.effective_mass_kg * coupling).recip() + lever2 / 0.12).recip();
+            ((strike.effective_mass_kg * coupling).recip() + compliance).recip();
         let omega = if dive {
             self.dive_omega(i)
         } else {
             self.drives
                 .get(i)
                 .map_or(V::ZERO, |d| UP.cross(d.neck_rate()))
+        };
+        let omega = if self.realistic_physics {
+            self.header_transfer(i, &mut strike, surface, grazing, dive, omega)
+        } else {
+            omega
         };
         // Subtract the ball radius from the centre-to-centre arm.
         let distance = scale_skull(face, n).length().recip();
@@ -180,7 +214,21 @@ impl Match {
         let contact = speed + skin;
         // Aim once, with no synthetic snap term in the steering solve.
         strike.drive_mps = 0.;
-        let aligned = self.aim_header(i, p, v, surface, contact, Some(strike));
+        let mut control = strike;
+        if self.open_header(i) {
+            // Steering authority falls as the hit moves outside the brow.
+            let eccentric = smooth((lever.y.abs() - 0.018) / 0.070);
+            control.alignment *= 1. - 0.72 * eccentric;
+        }
+        let aligned = self.aim_header(i, p, v, surface, contact, Some(control));
+        let aligned = if let Some(t) = strike.transfer {
+            // A grazing hit retains more of the incoming line. Limit
+            // steering before applying the measured change in brow pitch.
+            let steered = aligned.lerp(surface, 0.65 * t.brush).normalize_or(surface);
+            t.press(steered, face)
+        } else {
+            aligned
+        };
         let hit = if (v - contact).dot(aligned) < 0. {
             aligned
         } else {
@@ -205,6 +253,12 @@ impl Match {
             (self.tick as i64 - a.attempt.meet as i64) as f32 * DT
         } else {
             return 1.;
+        };
+        let phase = if self.contact_physics && self.diving_phase(i).is_none() {
+            self.neck_phase(i, self.sight.0, Some(phase))
+                .unwrap_or(phase)
+        } else {
+            phase
         };
         let error = (phase - (1. - fraction) * DT).abs();
         1. - 0.85 * smooth((error - 0.035) / 0.155)

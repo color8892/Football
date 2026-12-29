@@ -1,6 +1,9 @@
 //! Open-play service. Only the kick is planned. From boot contact onwards
 //! both attackers and defenders must read the actual spinning ball.
 use super::*;
+mod manual;
+#[cfg(test)]
+mod placement;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -136,20 +139,39 @@ impl Match {
         }
     }
 
+    /// Ground projection of the intended meeting point before runner assistance.
+    /// Receiver selection can preview it before a live order is committed.
+    pub(super) fn manual_zone(&self, from: V, player: usize, stick: V, power: f32) -> Option<V> {
+        self.wing_order(from, player, stick, power)
+            .map(|order| order.zone)
+    }
+
     fn full_service(&self, from: V, player: usize, receiver: usize) -> Service {
         let f = self.field;
         let d = f.dir(receiver / f.n);
         let r = self.players[receiver];
         let marked = self.closest(receiver) < 2.4;
-        let kind = self
-            .cross_style
-            .unwrap_or_else(|| self.choose_cross(from, receiver, marked));
-        let profile = kind.profile(marked);
+        let manual = self
+            .live_cross
+            .filter(|&(id, _, _)| id == player)
+            .and_then(|(_, stick, power)| self.wing_order(from, player, stick, power));
+        let (kind, profile, zone) = if let Some(order) = manual {
+            (order.kind, order.profile, Some(order.zone))
+        } else {
+            let kind = self
+                .cross_style
+                .unwrap_or_else(|| self.choose_cross(from, receiver, marked));
+            (kind, kind.profile(marked), None)
+        };
         let depth = f.z - r.pos.dot(d);
         let meet = |t: f32| {
             let lead = (r.vel.dot(d) * t + profile.lead).clamp(-2., (depth - 3.8).max(0.));
             let drift = V::X * (r.vel.x * t * 0.68).clamp(-6., 6.);
-            f.clamp(r.pos + d * lead + drift) + UP * profile.height
+            let run = f.clamp(r.pos + d * lead + drift);
+            // For a manually targeted cross, lead the runner only within
+            // reach of the selected zone. An empty box can still be missed.
+            let at = zone.map_or(run, |spot| spot + (run - spot).clamp_length_max(1.1));
+            at + UP * profile.height
         };
 
         // Update the meeting time as the run changes the distance. Drag

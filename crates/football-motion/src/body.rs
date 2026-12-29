@@ -350,10 +350,18 @@ pub fn follow(replay: &Replay, i: usize, bank: &Bank) -> Vec<Shown> {
             at += rate;
             let over = at >= clip.last as f32;
             at = at.min((clip.range.end - 1) as f32);
-            if over || (f + i).is_multiple_of(EVERY) {
+            let landing = track[f].touchdown;
+            if over || landing.is_some() || (f + i).is_multiple_of(EVERY) {
                 let mut want = way.want(f, strides);
                 let here = &bank.features[at.round() as usize];
                 want[STANCE].copy_from_slice(&here[STANCE]);
+                if let Some(down) = landing {
+                    // Re-enter a stride on the foot that took the load, not
+                    // the stance of the background clip during the jump.
+                    want[24..26].copy_from_slice(&down.map(|b| if b { 0.9 } else { 0. }));
+                    feet = Default::default();
+                    drop = 0.;
+                }
                 // Changing has to be worth it.
                 let stay = if over {
                     f32::MAX

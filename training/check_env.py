@@ -1,5 +1,6 @@
 """Check the eleven-player environment from Python."""
 import json
+import subprocess
 
 import numpy as np
 
@@ -62,3 +63,23 @@ text = football_sim.record(lambda o, m: np.tile(BUILT_IN, (TEAM, 1)).tobytes(), 
 frames = json.loads(text)["frames"]
 assert len(frames) == 301 and len(frames[0]["players"]) == 22, len(frames)
 print("ENV OK: repeatable, equal to ordinary matches, replays recorded")
+
+# Exercise all levels of opponent decisions through the policy and replay paths.
+for mode in ("calibrated", "contact_physics", "match_tuning", "realism_pass", "composure"):
+    flags = {mode: True}
+    for a, b in zip(play(1, 40, **flags), play(3, 40, **flags), strict=True):
+        np.testing.assert_array_equal(a, b)
+    game = json.loads(football_sim.record(
+        lambda *_: np.tile(BUILT_IN, (TEAM, 1)).tobytes(), seconds=30, seed=24,
+        start="kickoff", blue="wide", red="balanced", **flags))
+    assert all(game["options"][k] for k in (mode, "calibrated", "realistic_physics",
+                                            "full_physics", "active_body"))
+    assert ("contact_physics" in game["options"]) == (mode != "calibrated")
+    assert ("match_tuning" in game["options"]) == (mode in ("match_tuning", "realism_pass", "composure"))
+    assert ("realism_pass" in game["options"]) == (mode in ("realism_pass", "composure"))
+    assert ("composure" in game["options"]) == (mode == "composure")
+    cli = json.loads(subprocess.check_output([
+        "target/release/football-cli", "--" + mode.replace("_", "-"), "--match", "11",
+        "--seconds", "30", "--seed", "24", "--blue", "wide", "--red", "balanced"]))
+    assert game["outcome"] == cli, f"{mode} replay differs from native game"
+    print(f"ENV OK: {mode}, parallel controls and CLI parity")

@@ -566,7 +566,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,cross_style=None))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,cross_style=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -581,6 +581,12 @@ impl Pitches {
         decide: bool,
         active_body: bool,
         full_physics: bool,
+        realistic_physics: bool,
+        calibrated: bool,
+        contact_physics: bool,
+        match_tuning: bool,
+        realism_pass: bool,
+        composure: bool,
         cross_style: Option<&str>,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
@@ -595,8 +601,14 @@ impl Pitches {
         // Changes slower than the styles, so that every pairing occurs.
         let starts: Vec<_> = (0..count).map(|i| kinds[i / 4 % kinds.len()]).collect();
         let base = Options {
-            active_body: active_body || full_physics,
+            active_body,
             full_physics,
+            realistic_physics,
+            calibrated,
+            contact_physics,
+            match_tuning,
+            realism_pass,
+            composure,
             cross_style: cross_style
                 .map(CrossStyle::parse)
                 .transpose()
@@ -760,7 +772,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,cross_style=None))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,cross_style=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -773,12 +785,24 @@ fn record(
     seed: u32,
     active_body: bool,
     full_physics: bool,
+    realistic_physics: bool,
+    calibrated: bool,
+    contact_physics: bool,
+    match_tuning: bool,
+    realism_pass: bool,
+    composure: bool,
     cross_style: Option<&str>,
 ) -> PyResult<String> {
     use env::{ACTION, MASK, OBS, TEAM};
     let c = Options {
-        active_body: active_body || full_physics,
+        active_body,
         full_physics,
+        realistic_physics,
+        calibrated,
+        contact_physics,
+        match_tuning,
+        realism_pass,
+        composure,
         cross_style: cross_style
             .map(CrossStyle::parse)
             .transpose()

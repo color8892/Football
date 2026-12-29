@@ -123,6 +123,7 @@ fn replay(n: usize, way: impl Fn(usize) -> (V2, f32)) -> Replay {
                 ],
                 strides,
                 hard: false,
+                touchdown: None,
             }
         })
         .collect();
@@ -459,4 +460,67 @@ fn same_run_different_stature_changes_cadence_but_keeps_the_ball_and_feet() {
         assert!(planted > 100 && still * 10 >= planted * 9);
     }
     assert!(steps[1] > steps[0], "footfalls {steps:?}");
+}
+
+fn landing_case(
+    options: bool,
+    left: [f32; 3],
+    right: [f32; 3],
+    event: Option<&str>,
+    touch: bool,
+) -> Replay {
+    use serde_json::json;
+    let frames: Vec<_>=(0..7).map(|f| {
+        let drives=if (1..=2).contains(&f) {vec![json!({"player":0,"state":"air"})]} else {vec![]};
+        let mut p=[[0.,1.,0.];7];
+        p[3]=left;
+        p[4]=right;
+        json!({"ball":[0.,1.,1.],"strides":[0.],"players":[{"face":[0.,0.,1.],"points":p}],"drives":drives})
+    }).collect();
+    let events: Vec<_> = event
+        .map(|k| json!({"kind":k,"tick":12}))
+        .into_iter()
+        .collect();
+    let contacts = if touch {
+        vec![json!({"tick":12,"player":0,"part":"left_boot"})]
+    } else {
+        vec![]
+    };
+    let bytes=serde_json::to_vec(&json!({"options":{"realistic_physics":options},"pitch":{},"frames":frames,"outcome":{"events":events,"contacts":contacts}})).unwrap();
+    Replay::parse(&bytes).unwrap()
+}
+
+#[test]
+fn landing_uses_first_stable_support_only_once() {
+    for (left, right, stance) in [
+        (0.085, 0.17, [true, false]),
+        (0.14, 0.092, [false, true]),
+        (0.085, 0.085, [true, true]),
+    ] {
+        let r = landing_case(true, [0., left, 0.], [0., right, 0.], None, false);
+        let touches: Vec<_> = r.players[0]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.touchdown.map(|s| (i, s)))
+            .collect();
+        assert_eq!(touches, vec![(3, stance)]);
+    }
+}
+
+#[test]
+fn landing_cannot_leak_into_ordinary_play_or_a_restart() {
+    for (enabled, event, kick) in [
+        (false, None, false),
+        (true, Some("throw_in"), false),
+        (true, None, true),
+    ] {
+        let r = landing_case(enabled, [0., 0.085, 0.], [0., 0.15, 0.], event, kick);
+        assert!(r.players[0].iter().all(|p| p.touchdown.is_none()));
+    }
+}
+
+#[test]
+fn flight_with_no_ground_support_preserves_free_matching() {
+    let r = landing_case(true, [0., 0.11, 0.], [0., 0.14, 0.], None, false);
+    assert!(r.players[0].iter().all(|p| p.touchdown.is_none()));
 }

@@ -12,6 +12,8 @@ pub struct At {
     pub strides: f32,
     /// Stopping hard or turning away with the ball.
     pub hard: bool,
+    /// First stable support after a recorded A98 flight (left, right).
+    pub touchdown: Option<[bool; 2]>,
 }
 pub struct Replay {
     pub players: Vec<Vec<At>>,
@@ -90,6 +92,7 @@ impl Replay {
                     face: [face[0], face[2]],
                     points,
                     strides: number(&strides[i])?,
+                    touchdown: None,
                     hard: matches!(p["phase"].as_str(), Some("check" | "turn")),
                 });
             }
@@ -127,6 +130,59 @@ impl Replay {
                     .push((tick(c)? as usize / 4, player as usize, part));
             }
         }
+        if data["options"]["realistic_physics"] == true {
+            out.mark_landings(frames);
+        }
         Ok(out)
+    }
+
+    // An ordinary sprint has both boots airborne too. Only look after a
+    // jump reported by the simulator, never across a restart or a foot hit.
+    fn mark_landings(&mut self, frames: &[Value]) {
+        // Search up to three frames (100 ms) after the last airborne sample.
+        const WINDOW: u8 = 3;
+        let mut pending = vec![0_u8; self.players.len()];
+        for (f, frame) in frames.iter().enumerate() {
+            if self.cuts[f] {
+                pending.fill(0);
+                continue;
+            }
+            for drive in frame["drives"].as_array().into_iter().flatten() {
+                let Some(idx) = drive["player"].as_u64() else {
+                    continue;
+                };
+                if let Some(delay) = pending.get_mut(idx as usize) {
+                    match drive["state"].as_str() {
+                        Some("air") => *delay = WINDOW + 1,
+                        Some("fall" | "brace" | "rise") => *delay = 0,
+                        _ => (),
+                    }
+                }
+            }
+            for (i, (track, delay)) in self.players.iter_mut().zip(&mut pending).enumerate() {
+                if *delay == 0 {
+                    continue;
+                }
+                *delay -= 1;
+                if *delay == WINDOW || f + 1 == frames.len() || self.cuts[f + 1] {
+                    continue;
+                }
+                if self.touches.iter().any(|&(t, player, part)| {
+                    i == player && (3..=4).contains(&part) && t.abs_diff(f) <= 1
+                }) {
+                    *delay = 0;
+                    continue;
+                }
+                let down = [3, 4].map(|j| {
+                    let [x, y, z] = track[f].points[j];
+                    let [a, b, c] = track[f + 1].points[j];
+                    y.max(b) <= 0.097 && (x - a).hypot(z - c) < 0.025
+                });
+                if down.contains(&true) {
+                    track[f].touchdown = Some(down);
+                    *delay = 0;
+                }
+            }
+        }
     }
 }

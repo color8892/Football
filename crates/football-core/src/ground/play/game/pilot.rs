@@ -130,7 +130,11 @@ impl Match {
         } else {
             push
         };
-        Some((role, r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6))
+        let desired = wish * push + chase + flat(v) * 0.32;
+        let target = self
+            .live_carry(i)
+            .map_or(desired, |carry| carry.steer(desired));
+        Some((role, r.pos + target / 3.6))
     }
     /// A free ball in the air that this player could meet with the head. Then
     /// a shot or a pass can be ordered before having the ball.
@@ -267,7 +271,7 @@ impl Match {
         let f = self.field;
         let team = i / f.n;
         let nearest = self.closest(i);
-        if self.held {
+        let wait = if self.held {
             if self.stalls(team) { 780 } else { 300 }
         } else if i.is_multiple_of(f.n) && nearest < 6. {
             30
@@ -291,7 +295,8 @@ impl Match {
             248
         } else {
             324
-        }
+        };
+        self.release_window(i, wait)
     }
     /// The kick the built-in tactics would choose for the carrier now.
     fn advised_kick(&self, i: usize) -> Option<Plan> {
@@ -308,7 +313,7 @@ impl Match {
                 receiver: Some(i),
             });
         }
-        if let Some(plan) = self.launch(i, p) {
+        if let Some(plan) = self.counter_outlet(i, p) {
             return Some(plan);
         }
         let give = self.wall_pass(i, p).filter(|_| !self.held);
@@ -336,6 +341,11 @@ impl Match {
                     && (plan.kind == "carry" || f.lane(p, plan.target, team, &self.players) < 1.))
         {
             self.clearance(i, p)
+        } else {
+            plan
+        };
+        let plan = if self.calibrated {
+            self.tempo_plan(i, p, plan)
         } else {
             plan
         };

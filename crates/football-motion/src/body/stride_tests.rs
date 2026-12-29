@@ -58,6 +58,7 @@ fn swing_easing_respects_contacts_stance_and_both_sides_of_a_restart() {
             points: [[if i % 2 == 0 { 0. } else { 0.1 }, 0., 0.]; 7],
             strides: 0.,
             hard: false,
+            touchdown: None,
         })
         .collect();
     let mut out: Vec<_> = (0..7)

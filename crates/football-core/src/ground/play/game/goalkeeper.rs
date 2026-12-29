@@ -1,5 +1,8 @@
 use super::*;
 use skills::chance;
+mod claim;
+pub(super) mod handling;
+mod positioning;
 /// Rough place of a rolling ball after some time.
 fn roll(p: V, v: V, t: f32) -> V {
     let speed = flat(v).length();
@@ -24,13 +27,55 @@ impl Match {
     /// behind a team that plays in the other half.
     pub(super) fn post(&self, team: usize, p: V) -> f32 {
         let left = self.field.z + p.dot(self.field.dir(team));
+        if self.match_tuning {
+            // Leave room to retreat on a turnover or long chip.
+            return 1.18 + ((left - 30.) * 0.105).clamp(0., self.field.area() * 0.30);
+        }
         1.25 + ((left - 38.) * 0.2).clamp(0., 11.)
+    }
+    /// On a breakaway, arrive set on the angle the dribbler can create
+    /// during our last braking step. Leave the existing race, shot, cover
+    /// and high-ball decisions alone. A heavy touch can still be smothered.
+    fn set_on_break(&self, i: usize, p: V, v: V) -> (&'static str, V) {
+        let plan = self.guard_goal(i, p, v);
+        if !self.composure || plan.0 != "charge" {
+            return plan;
+        }
+        let f = self.field;
+        let team = i / f.n;
+        let d = f.dir(team);
+        let goal = -d * f.z;
+        let keeper = self.players[i];
+        let carrier = self.owner.or(self.trial.map(|t| t.0)).unwrap_or(self.last);
+        let attacker = self.players[carrier];
+        let ball = flat(p);
+        if carrier / f.n == team || attacker.pos.distance(ball) > 1.05 || self.jump[i].is_some() {
+            return plan;
+        }
+        let gap = ball.distance(keeper.pos);
+        let horizon = ((gap - 1.25) / 16.).clamp(0., 0.24);
+        let next = ball + attacker.vel.clamp_length_max(7.5) * horizon;
+        let depth = (next - goal).dot(d);
+        let approach = (-attacker.vel.dot(d) / 6.).clamp(0., 1.);
+        let step = (depth * (0.28 + 0.07 * approach)).clamp(1.10, 4.15);
+        // Avoid overrunning the block while the attacker is in control.
+        let stop = keeper.vel.dot(d).max(0.).powi(2) / (21. * keeper.balance.max(0.55));
+        let line = (step - stop.min(0.75)).min(depth - 1.25).max(0.65);
+        let rays = [-3.66, 3.66].map(|x| (goal + V::X * x - next).normalize_or(-d));
+        let axis = rays[0] + rays[1];
+        let x = next.x + axis.x * (depth - line) / (-axis.dot(d)).max(0.1);
+        ("charge", goal + d * line + V::X * x.clamp(-3.12, 3.12))
     }
     /// Leave the goal: against a carrier who is through, or for a loose ball
     /// the keeper reaches before every opponent.
     pub(super) fn outing(&self, i: usize, p: V, v: V) -> Option<(&'static str, V)> {
         let f = self.field;
         let team = i / f.n;
+        if self.match_tuning {
+            // plan() consults outing before filtering out outfield players.
+            return (i.is_multiple_of(f.n) && self.pilot[i].is_none())
+                .then(|| self.set_on_break(i, p, v));
+        }
         let d = f.dir(team);
         let r = self.players[i];
         if self.held || self.routine.is_some() || self.owner.is_some_and(|o| o / f.n == team) {
@@ -344,6 +389,12 @@ pub(super) struct HeaderRead {
     guard: V,
 }
 
+impl HeaderRead {
+    pub(super) fn reaction(self, keeper: usize) -> Option<u32> {
+        (self.keeper == keeper).then_some(self.react)
+    }
+}
+
 impl Match {
     pub(super) fn waiting_for_header(&self, i: usize) -> bool {
         self.full_physics
@@ -455,7 +506,11 @@ impl Match {
             keeper: i,
             contact: c.tick,
             react: c.tick + (delay * HZ as f32).round() as u32,
-            set: r.pos + r.vel * 0.14,
+            set: if self.realistic_physics {
+                handling::set_position(r, delay)
+            } else {
+                r.pos + r.vel * 0.14
+            },
             guard,
         });
         self.data.mechanics.full.as_mut().unwrap().header_reads += 1;
@@ -596,5 +651,152 @@ mod tests {
             (V::from_array(saved.ball).distance(V::from_array(saved.center)) - 0.205).abs()
                 < 0.0001
         );
+    }
+
+    #[test]
+    fn realistic_push_waits_for_the_read_and_uses_one_burst() {
+        let mut m = threat(false, 1.);
+        m.realistic_physics = true;
+        let react = m.header_read.unwrap().react;
+        let (p, v) = m.sight;
+        m.tick = react - 1;
+        m.reach(p, v);
+        assert_eq!(m.players[11].vel.x, 0.);
+        m.tick += 1;
+        m.jump[11] = Some(react - 10);
+        m.reach(p, v);
+        assert_eq!(m.players[11].vel.x, 0.);
+        m.jump[11] = None;
+        for _ in 0..6 {
+            m.tick += 1;
+            m.reach(p, v);
+        }
+        assert!(m.players[11].vel.x > 0.);
+        assert_eq!(m.data.mechanics.full.as_ref().unwrap().keeper_pushes, 1);
+        assert_eq!(m.data.fitness[11].burst, 0.85);
+    }
+
+    fn save_contact(offset: f32, speed: f32) -> Match {
+        let mut m = threat(false, 0.);
+        m.realistic_physics = true;
+        let d = m.field.dir(1);
+        m.tick = m.header_read.unwrap().react;
+        for _ in 0..32 {
+            m.reach(m.sight.0, m.sight.1);
+            m.tick += 1;
+        }
+        let old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+        let hand = old[11].points[5];
+        let away = (hand.x - old[11].points[6].x).signum();
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let ball = &mut world.bodies[id];
+        let start =
+            hand + d * ((0.205_f32.powi(2) - offset * offset).sqrt() + 0.04) + V::X * away * offset;
+        ball.set_translation(start - d * (speed * DT), true);
+        ball.set_linvel(-d * speed, true);
+        assert!(m.contacts(ball, start, &old).is_none());
+        assert_eq!(m.data.contacts.last().unwrap().player, 11);
+        assert!(m.data.contacts.last().unwrap().part.ends_with("glove"));
+        m
+    }
+
+    #[test]
+    fn grazing_contact_can_still_cross_the_goal_line() {
+        let mut m = save_contact(0.19, 15.);
+        assert_eq!(m.data.mechanics.full.as_ref().unwrap().keeper_tips, 1);
+        assert!(!m.held && m.owner.is_none() && m.loose);
+        let c = *m.data.contacts.last().unwrap();
+        assert_eq!(c.action, "parry");
+        assert!(V::from_array(c.after).dot(m.field.dir(1)) < -8.);
+        m.tick += 8;
+        assert!(
+            m.pursue(V::from_array(c.ball), V::from_array(c.after))
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(m.data.pursuits.is_empty());
+    }
+
+    #[test]
+    fn an_in_field_spill_starts_one_race_for_both_sides() {
+        let mut m = save_contact(0., 24.);
+        let c = *m.data.contacts.last().unwrap();
+        let p = V::from_array(c.ball);
+        let v = V::from_array(c.after);
+        m.tick += 7;
+        assert!(m.pursue(p, v).iter().all(Option::is_none));
+        m.tick += 1;
+        assert!(
+            m.pursue(V::from_array(c.ball), V::from_array(c.after))
+                .iter()
+                .all(Option::is_some)
+        );
+        m.tick += 1;
+        m.pursue(p, v);
+        assert_eq!(m.data.pursuits.len(), 1);
+        assert_eq!(m.data.pursuits.last().unwrap().cause, "parry");
+    }
+
+    #[test]
+    fn swept_glove_spill_and_catch_have_distinct_possession() {
+        let held = save_contact(0., 9.);
+        assert!(held.held && held.owner == Some(11));
+        let spill = save_contact(0., 24.);
+        assert_eq!(spill.data.mechanics.full.as_ref().unwrap().keeper_spills, 1);
+        assert!(!spill.held && spill.owner.is_none() && spill.loose);
+        assert_eq!(spill.data.contacts.last().unwrap().action, "parry");
+    }
+
+    fn breakaway(x: f32, depth: f32) -> (Match, V) {
+        let mut m = Match::new(Options {
+            size: 11,
+            composure: true,
+            ..Options::default()
+        });
+        m.tick = 300;
+        let d = m.field.dir(1);
+        let ball = d * (depth - m.field.z) + V::X * x + UP * R;
+        m.players[12..22].fill(Runner::new(V::X * 16., d, 0));
+        m.players[11] = Runner::new(d * (1.25 - m.field.z), d, 0);
+        m.players[9] = Runner::new(flat(ball) + d * 0.35, -d, 0);
+        m.owner = Some(9);
+        (m, ball)
+    }
+
+    #[test]
+    fn a_controlled_break_tracks_the_next_angle_and_brakes_before_overrunning() {
+        for side in [-1., 1.] {
+            let (mut m, p) = breakaway(0., 11.);
+            let d = m.field.dir(1);
+            m.players[9].vel = V::X * side * 3. - d * 5.;
+            let (role, at) = m.outing(11, p, V::ZERO).unwrap();
+            assert_eq!(role, "charge");
+            assert!(at.x * side > 0.1);
+            let next = flat(p) + m.players[9].vel * 0.24;
+            let axis = (at - next).normalize();
+            let sides = [-3.66, 3.66].map(|x| (V::X * x - d * m.field.z - next).normalize());
+            assert!((axis.dot(sides[0]) - axis.dot(sides[1])).abs() < 1e-5);
+            m.players[11].vel = d * 4.;
+            let braking = m.outing(11, p, V::ZERO).unwrap().1;
+            assert!((at - braking).dot(d) > 0.5);
+            m.composure = false;
+            assert_eq!(
+                m.outing(11, p, V::ZERO).unwrap(),
+                m.guard_goal(11, p, V::ZERO)
+            );
+        }
+    }
+
+    #[test]
+    fn set_on_a_controlled_dribble_but_still_attack_a_heavy_touch() {
+        let (mut m, p) = breakaway(0., 3.4);
+        let d = m.field.dir(1);
+        let controlled = m.outing(11, p, V::ZERO).unwrap().1;
+        assert!((p - controlled).dot(d) >= 1.25);
+        m.players[9].pos += d;
+        let loose = m.outing(11, p, V::ZERO).unwrap().1;
+        assert!(((p - loose).dot(d) - 0.4).abs() < 1e-5);
+        m.players[12].pos = flat(p) - d;
+        assert_eq!(m.outing(11, p, V::ZERO).unwrap().0, "keeper");
     }
 }

@@ -117,6 +117,11 @@ impl Skeleton {
     pub(super) fn ready(&self) -> bool {
         self.mass > 0.
     }
+    pub(super) fn translate(&mut self, shift: V) {
+        for p in &mut self.points {
+            *p += shift;
+        }
+    }
     pub(super) fn points(&self) -> [V; 16] {
         self.points
     }

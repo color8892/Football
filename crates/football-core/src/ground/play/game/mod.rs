@@ -5,10 +5,12 @@ use swerve::Swerve;
 mod active;
 mod aerial;
 mod air_balance;
+mod ankle;
 mod articulation;
 mod balance;
 mod body;
 mod box_play;
+mod carry_inertia;
 mod combos;
 mod counter;
 mod defence;
@@ -50,7 +52,9 @@ pub use skills::Skill;
 use stage::Halt;
 use stage::Late;
 use touch::{Contact, Keeper};
+pub mod live;
 mod tactics;
+mod tempo;
 use rules::Restart;
 use setpiece::Routine;
 use tactics::Plan;
@@ -66,6 +70,24 @@ pub struct Options {
     /// Dynamic segments, boot traction, advanced crosses and keeper reads.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full_physics: bool,
+    /// Adds dynamic support, duels, contested aerials and keeper reactions to full physics.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub realistic_physics: bool,
+    /// Conservative outlet selection and pass timing on top of A99.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub calibrated: bool,
+    /// Coupled boot, torso, aerial and keeper contacts with live rebound reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub contact_physics: bool,
+    /// Match decisions, execution and positioning calibrated for contact physics.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub match_tuning: bool,
+    /// Refine movement, ball control, shot and glove physics and charging decisions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub realism_pass: bool,
+    /// A155 transitions, officiating, touches and keeper positioning.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub composure: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -107,12 +129,31 @@ impl Stage {
         }
     }
 }
+impl Options {
+    fn physics_modes(mut self) -> Self {
+        self.realism_pass |= self.composure;
+        self.match_tuning |= self.realism_pass;
+        self.contact_physics |= self.match_tuning;
+        self.calibrated |= self.contact_physics;
+        self.realistic_physics |= self.calibrated;
+        self.full_physics |= self.realistic_physics;
+        self.active_body |= self.full_physics;
+        self
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             legacy_physics: false,
             active_body: false,
             full_physics: false,
+            realistic_physics: false,
+            calibrated: false,
+            contact_physics: false,
+            match_tuning: false,
+            realism_pass: false,
+            composure: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -393,6 +434,14 @@ struct Match {
     bodies: Vec<reaction::Body>,
     drives: Vec<active::Drive>,
     full_physics: bool,
+    realistic_physics: bool,
+    calibrated: bool,
+    contact_physics: bool,
+    match_tuning: bool,
+    realism_pass: bool,
+    composure: bool,
+    live_control: bool,
+    live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
     skeletons: Vec<articulation::Skeleton>,
     limb_state: limbs::State,
@@ -457,6 +506,7 @@ struct Match {
     ready: Vec<u32>,
     trial: Option<(usize, u32)>,
     high_ball: Option<high_ball::Claim>,
+    challenge: Option<box_play::Challenge>,
     keepers: [Keeper; 2],
     sway: Vec<air_balance::Sway>,
     held: bool,
@@ -488,6 +538,7 @@ fn turn(face: V, to: V) -> V {
 }
 impl Match {
     fn new(c: Options) -> Self {
+        let c = c.physics_modes();
         let n = c.size;
         let (x, z) = if n == 7 { (21., 32.) } else { (34., 52.5) };
         let field = Pitch {
@@ -516,6 +567,14 @@ impl Match {
             jump: vec![None; 2 * n],
             bodies: Vec::new(),
             full_physics: c.full_physics,
+            realistic_physics: c.realistic_physics,
+            calibrated: c.calibrated,
+            contact_physics: c.contact_physics,
+            match_tuning: c.match_tuning,
+            realism_pass: c.realism_pass,
+            composure: c.composure,
+            live_control: false,
+            live_cross: None,
             cross_style: c.cross_style,
             header_read: None,
             skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
@@ -594,6 +653,7 @@ impl Match {
             },
             trial: None,
             high_ball: None,
+            challenge: None,
             keepers: [Keeper::default(); 2],
             sway: vec![Default::default(); 2 * n],
             held: false,
@@ -768,6 +828,7 @@ impl Match {
         self.strike = None;
         self.held = false;
         self.high_ball = None;
+        self.challenge = None;
         self.keepers = [Keeper::default(); 2];
         self.last = taker;
         self.owner = None;
@@ -820,9 +881,10 @@ impl Match {
             let style = self.styles[team];
             let attack = self.owner.or(self.trial.map(|t| t.0)).unwrap_or(self.last) / f.n == team;
             let depth = p.dot(dir);
-            let press = style == Style::Press
-                || depth < -0.18 * f.z
-                || (style != Style::Counter && depth < 0.08 * f.z);
+            let step_up =
+                style == Style::Press && (!self.realism_pass || self.press_trigger(team, flat(p)));
+            let press =
+                step_up || depth < -0.18 * f.z || (style != Style::Counter && depth < 0.08 * f.z);
             let opposed = !attack && self.owner.is_some();
             // A settled carrier gets a runner on the line and, when closed
             // down, two teammates moving into open passing angles.
@@ -1092,7 +1154,7 @@ impl Match {
                 } else if !attack
                     && !self.held
                     && (press || dist < 5.)
-                    && (hunt[0] == i || style == Style::Press && hunt[1] == i)
+                    && (hunt[0] == i || step_up && hunt[1] == i)
                     && self.winded[i]
                 {
                     // Out of breath: stay goal-side and delay, don't dive in.
@@ -1100,22 +1162,28 @@ impl Match {
                 } else if !attack
                     && !self.held
                     && (press || dist < 5.)
-                    && (hunt[0] == i || style == Style::Press && hunt[1] == i)
+                    && (hunt[0] == i || step_up && hunt[1] == i)
                 {
-                    (
-                        "press",
-                        flat(p + v * 0.16)
-                            - dir
-                                * if style == Style::Press && depth < 0.
+                    if self.realism_pass
+                        && let Some(at) = self.jockey(i, flat(p), hunt[1] == i)
+                    {
+                        ("contain", at)
+                    } else {
+                        (
+                            "press",
+                            flat(p + v * 0.16)
+                                - dir
+                                    * if style == Style::Press && depth < 0.
                                     // Step out to anyone within shooting range.
                                     || depth < -f.z * 0.45
                                     || v.length() > 4.8
-                                {
-                                    0.
-                                } else {
-                                    2.35
-                                },
-                    )
+                                    {
+                                        0.
+                                    } else {
+                                        2.35
+                                    },
+                        )
+                    }
                 } else if let Some(spot) = self.wall_run(i, p) {
                     ("burst", spot)
                 } else if let Some(&(_, role, spot)) =
@@ -1162,7 +1230,16 @@ impl Match {
                     let lane = r.pos.x + (f.anchor(i).x * 0.6 - r.pos.x) * 0.3;
                     ("run", V::X * lane + dir * depth)
                 } else {
-                    let mut spot = f.shape(i, p, attack, style);
+                    let shape = if style == Style::Press && !attack && !step_up {
+                        Style::Balanced
+                    } else {
+                        style
+                    };
+                    let mut spot = f.shape(i, p, attack, shape);
+                    if self.match_tuning && attack && matches!(style, Style::Press | Style::Counter)
+                    {
+                        spot = self.rest_defence(i, p, spot);
+                    }
                     if attack && !self.held {
                         // Nobody waits behind the defence for a dead pass.
                         spot -= dir * (spot.dot(dir) - line + 0.6).max(0.);
@@ -1312,6 +1389,7 @@ impl Match {
                 continue;
             }
             let able = self.can_jump(i, p);
+            let contest_jump = self.challenge_jump(i, p, v);
             let claim = self.intercept_for(i);
             let approach = self.approach_for(i);
             let balance = self.players[i].balance;
@@ -1350,6 +1428,9 @@ impl Match {
                     target = target.clamp_length_max(max * factor);
                 }
                 let acceleration = 10.5 * factor * stability;
+                if self.match_tuning && !coasting && claim.is_none() {
+                    target = self.contain_in_box(i, target, acceleration);
+                }
                 let (target, acceleration) = if self.full_physics && !coasting {
                     self.grip(i, target, acceleration)
                 } else {
@@ -1387,13 +1468,21 @@ impl Match {
             let takeoff = claim.is_some_and(|c| c.lift_off(self.tick)) && self.jump[i].is_none();
             let order = self.pilot[i].map_or(Jump::Reflex, |c| c.jump);
             if match order {
-                Jump::Reflex => takeoff || approach.map_or(reflex, |a| a.jump(self.tick)),
+                Jump::Reflex => {
+                    takeoff
+                        || approach.map_or(contest_jump.unwrap_or(reflex), |a| a.jump(self.tick))
+                }
                 Jump::Stay => false,
                 Jump::Now => able,
             } {
                 self.jump[i] = Some(self.tick);
                 if takeoff {
                     self.data.mechanics.claim_jumps[i / f.n] += 1;
+                } else if contest_jump == Some(true)
+                    && matches!(order, Jump::Reflex)
+                    && approach.is_none()
+                {
+                    self.data.mechanics.full.as_mut().unwrap().challenge_leaps += 1;
                 }
             }
             self.data.fitness[i].step(
@@ -1438,23 +1527,30 @@ impl Match {
                         let taking = self.trial.is_some_and(|t| t.0 == id);
                         let gone =
                             self.owner.is_none() && self.last == id && self.tick < self.since + 48;
-                        if (taking || gone)
-                            && self.late.is_none()
-                            && rules::reckless(other, carrier)
-                            && other.pos.distance(flat(p)) > 0.56
-                        {
-                            hit = Some((i + j - id, id, rules::closing(other, carrier)));
+                        let charge = || {
+                            let first = self.realism_pass
+                                && self.data.contacts.last().is_some_and(|c| {
+                                    c.player == i + j - id && self.tick.saturating_sub(c.tick) <= 24
+                                });
+                            rules::charge(
+                                other,
+                                carrier,
+                                p,
+                                self.realism_pass,
+                                self.owner == Some(id),
+                                first,
+                            )
+                        };
+                        if (taking || gone) && self.late.is_none() && charge() {
+                            hit = Some((i + j - id, id, other, carrier));
                             self.late = Some(Late {
                                 call: f.foul(id / f.n, carrier.pos),
                                 victim: id,
                                 tick: self.tick,
                             });
                         }
-                        if self.owner == Some(id)
-                            && rules::reckless(other, carrier)
-                            && other.pos.distance(flat(p)) > 0.56
-                        {
-                            hit = Some((i + j - id, id, rules::closing(other, carrier)));
+                        if self.owner == Some(id) && charge() {
+                            hit = Some((i + j - id, id, other, carrier));
                             foul = Some(f.foul(id / f.n, carrier.pos));
                             self.victim = Some(id);
                         }
@@ -1467,17 +1563,36 @@ impl Match {
                     }
                 }
                 let incoming = (a.vel, b.vel);
-                let airborne = !self.drives.is_empty()
-                    && [i, j].iter().any(|&k| {
-                        active::lift(
-                            self.drives.get(k),
-                            self.data.fitness[k],
-                            self.jump[k],
-                            self.tick,
-                        ) > 0.
-                    });
-                let collided = if airborne {
+                let height = [i, j].map(|k| {
+                    active::lift(
+                        self.drives.get(k),
+                        self.data.fitness[k],
+                        self.jump[k],
+                        self.tick,
+                    )
+                });
+                let airborne = !self.drives.is_empty() && height.iter().any(|&h| h > 0.);
+                let collided = if (self.live_control || self.contact_physics)
+                    && airborne
+                    && i / f.n != j / f.n
+                    && !i.is_multiple_of(f.n)
+                    && !j.is_multiple_of(f.n)
+                    && height.iter().all(|&h| h > 0.)
+                    && let (Some(t1), Some(t2)) = (self.jump[i], self.jump[j])
+                {
+                    let hit = aerial::duel([(i, a), (j, b)], height, t1.abs_diff(t2));
+                    if hit
+                        && a.vel != incoming.0
+                        && let Some(stats) = &mut self.data.mechanics.full
+                    {
+                        stats.air_duels += 1;
+                    }
+                    hit
+                } else if airborne {
                     active::collide(i, j, a, b)
+                } else if self.realistic_physics && !i.is_multiple_of(f.n) && !j.is_multiple_of(f.n)
+                {
+                    limbs::ground_duel([(i, a), (j, b)], self.owner, p)
                 } else {
                     balance::collide(a, b, self.legacy_physics)
                 };
@@ -1499,8 +1614,8 @@ impl Match {
             }
         }
         self.advance_sway();
-        if let Some((by, victim, speed)) = hit {
-            self.offence(by, victim, speed);
+        if let Some((by, victim, other, carrier)) = hit {
+            self.offence(by, victim, other, carrier);
         } else if let Some((a, b, speed)) = knock
             && foul.is_none()
         {
@@ -1637,10 +1752,24 @@ impl Match {
         self.review(next)
     }
     fn kick(&mut self, ball: &mut RigidBody, i: usize, plan: Plan) {
+        self.kick_contact(ball, i, plan, None);
+    }
+    fn kick_contact(
+        &mut self,
+        ball: &mut RigidBody,
+        i: usize,
+        plan: Plan,
+        hit: Option<ankle::Sweep>,
+    ) {
         let p = ball.translation();
         let f = self.field;
         let team = i / f.n;
         let restart = self.dead.take().map(|s| s.kind);
+        let plan = if self.calibrated && restart.is_none() && self.pilot[i].is_none() {
+            self.release_target(i, flat(p), plan)
+        } else {
+            plan
+        };
         let serve = self.serve(restart, team);
         self.restarted(restart, i);
         self.finish_hold();
@@ -1695,12 +1824,26 @@ impl Match {
         self.data.mechanics.chips[team] += u32::from(chip.is_some());
         let power = 0.78 + 0.22 * self.data.fitness[i].capacity();
         let speed = if chip.is_some() { speed } else { speed * power };
+        let speed =
+            if self.live_control && restart.is_none() && chip.is_none() && plan.kind == "shot" {
+                speed
+                    * match self.pilot[i].map(|c| c.power) {
+                        Some(Power::Soft) => 0.68,
+                        Some(Power::Firm) => 0.91,
+                        Some(Power::Hard) => 1.10,
+                        _ => 1.,
+                    }
+            } else {
+                speed
+            };
         let receiver = plan.receiver.filter(|_| {
             f.n == 11 && plan.kind == "cross" && restart.is_none() && self.routine.is_none()
         });
         let service = receiver
             .filter(|_| {
-                self.pilot[i].is_none() || (self.full_physics && self.cross_style.is_some())
+                self.live_control
+                    || self.pilot[i].is_none()
+                    || (self.full_physics && self.cross_style.is_some())
             })
             .map(|j| self.delivery_plan(p, i, j));
         let (dir, speed, lift) = service.map_or((dir, speed, lift), |cross| {
@@ -1717,6 +1860,15 @@ impl Match {
         });
         let (mut dir, mut speed) = self.noise.kick(dir, speed);
         let mut lift = lift;
+        if self.tune_tempo()
+            && restart.is_none()
+            && self.pilot[i].is_none()
+            && plan.kind == "shot"
+            && chip.is_none()
+        {
+            let foot = hit.map_or(self.players[i].active, |s| s.foot);
+            (dir, speed, lift) = self.shot_execution(i, p, dir, speed, lift, foot);
+        }
         if self.routine.as_ref().is_some_and(|r| r.kind == "direct") && serve.is_some() {
             // Whipped over a wall into a corner: harder than a simple pass.
             for _ in 0..3 {
@@ -1747,37 +1899,66 @@ impl Match {
         if plan.kind == "throw_in" {
             ball.set_translation(flat(p) + UP * 1.94, true);
         }
-        // Effective moving boot. Match the desired normal speed through the
-        // shared finite-mass contact law; keep tangential motion and spin.
-        let incoming = ball.linvel();
-        let normal = (dir * speed + UP * lift).normalize();
-        let gain = (1. + STRIKE.restitution) / (1. + MASS / 7.);
-        let mut boot = normal * (speed.hypot(lift) / gain);
-        if plan.kind == "knock" {
-            // The ball already rolls along with the runner.
-            boot += normal * (normal.dot(incoming) * (1. - 1. / gain));
-        }
-        // Compensate for the tangential velocity already in the carried ball.
-        // A shot is struck through the ball, whatever way it was rolling.
-        let (allow, share) = if plan.kind == "shot" {
-            (5., 0.9)
-        } else {
-            (2.2, 0.68)
-        };
-        let lateral = incoming - normal * normal.dot(incoming);
-        let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
-            - lateral.clamp_length_max(allow) * MASS * share;
-        let impulse = if chip.is_some() {
-            // Scooped from underneath: the run-up does not flatten it.
-            (dir * speed + UP * lift - incoming) * MASS
-        } else {
-            impulse
-        };
-        ball.apply_impulse(impulse, true);
         let spin = service
             .and_then(|cross| cross.spin)
             .unwrap_or(side(dir) * spin);
-        ball.set_angvel(serve.map_or(spin + ball.angvel() * 0.08, |s| s.1), true);
+        if self.contact_physics
+            && restart.is_none()
+            && matches!(
+                plan.kind,
+                "pass" | "long" | "through" | "one_two" | "cutback" | "shot" | "cross"
+            )
+            && let Some(hit) = hit
+        {
+            let request = dir * speed + UP * lift;
+            let (impulse, rotation) = if self.match_tuning
+                && self.pilot[i].is_none()
+                && service.is_some()
+                && self.live_cross.is_none_or(|(id, _, _)| id != i)
+            {
+                self.strike_service(i, hit, ball, request, spin, 28. * power)
+            } else if self.realism_pass
+                && self.tune_tempo()
+                && self.pilot[i].is_none()
+                && plan.kind == "pass"
+                && !i.is_multiple_of(f.n)
+            {
+                self.strike_service(i, hit, ball, request, spin, 18. * power)
+            } else {
+                self.strike_ankle(i, hit, ball, request, spin)
+            };
+            ball.apply_impulse(impulse, true);
+            ball.set_angvel(rotation, true);
+        } else {
+            // Effective moving boot. Match the desired normal speed through the
+            // shared finite-mass contact law; keep tangential motion and spin.
+            let incoming = ball.linvel();
+            let normal = (dir * speed + UP * lift).normalize();
+            let gain = (1. + STRIKE.restitution) / (1. + MASS / 7.);
+            let mut boot = normal * (speed.hypot(lift) / gain);
+            if plan.kind == "knock" {
+                // The ball already rolls along with the runner.
+                boot += normal * (normal.dot(incoming) * (1. - 1. / gain));
+            }
+            // Compensate for the tangential velocity already in the carried ball.
+            // A shot is struck through the ball, whatever way it was rolling.
+            let (allow, share) = if plan.kind == "shot" {
+                (5., 0.9)
+            } else {
+                (2.2, 0.68)
+            };
+            let lateral = incoming - normal * normal.dot(incoming);
+            let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
+                - lateral.clamp_length_max(allow) * MASS * share;
+            let impulse = if chip.is_some() {
+                // Scooped from underneath: the run-up does not flatten it.
+                (dir * speed + UP * lift - incoming) * MASS
+            } else {
+                impulse
+            };
+            ball.apply_impulse(impulse, true);
+            ball.set_angvel(serve.map_or(spin + ball.angvel() * 0.08, |s| s.1), true);
+        }
         if let Some(cross) = service {
             self.record_delivery(cross, ball);
         }
@@ -1974,6 +2155,7 @@ impl Match {
         }
         self.settle_swerve(p);
         if self.pilot[i].is_some()
+            && self.live_carry(i).is_none()
             && let Some(s) = self.ordered_swerve(i)
         {
             self.swerve = Some(s);
@@ -2008,7 +2190,7 @@ impl Match {
             && age >= 24
             && age.is_multiple_of(12)
             && r.pos.distance(flat(p)) < 0.54
-            && let Some(ball) = self.launch(i, flat(p))
+            && let Some(ball) = self.counter_outlet(i, flat(p))
         {
             self.data.mechanics.launches[team] += 1;
             self.strike = Some((i, ball, self.tick));
@@ -2079,6 +2261,9 @@ impl Match {
             {
                 plan = back;
             }
+            if self.calibrated {
+                plan = self.tempo_plan(i, flat(p), plan);
+            }
             let ready = age >= wait
                 || matches!(plan.kind, "pass" | "through")
                     && f.lane(flat(p), plan.target, team, &self.players) > 0.8
@@ -2125,11 +2310,11 @@ struct Sim {
     extended: bool,
 }
 impl Sim {
-    fn new(mut c: Options) -> Result<Self, &'static str> {
+    fn new(c: Options) -> Result<Self, &'static str> {
+        let c = c.physics_modes();
         if c.cross_style.is_some() && (!c.full_physics || c.size != 11) {
             return Err("cross style requires 11-a-side full physics");
         }
-        c.active_body |= c.full_physics;
         if c.legacy_physics && c.active_body {
             return Err("active body requires current physics");
         }
@@ -2363,10 +2548,22 @@ impl Sim {
             players: (0..2 * self.c.size).map(|i| m.pose(i).snapshot()).collect(),
         }
     }
+    // Advantage can leave a card pending when the clock expires. Resolve
+    // it before choosing a winner, extra-time lineup or penalty order.
+    fn close_period(&mut self) {
+        if !self.m.composure || self.m.data.abandoned.is_some() {
+            return;
+        }
+        self.m.show_cards(self.ball().translation());
+        for i in std::mem::take(&mut self.m.notes.leaving) {
+            self.m.leave(i);
+        }
+    }
     /// The match is over: who won? Draws go to penalties if they have to.
     fn settle(&mut self, mut frames: Option<&mut Vec<Sample>>) -> Option<usize> {
         let ahead = |s: [u32; 2]| (s[0] != s[1]).then(|| usize::from(s[1] > s[0]));
         if self.m.data.winner.is_none() {
+            self.close_period();
             let total = |s: &Self| {
                 let (score, first) = (s.m.data.score, s.c.aggregate);
                 ahead([score[0] + first[0], score[1] + first[1]])
@@ -2380,6 +2577,7 @@ impl Sim {
             let mut winner = forfeit(self).or(total(self));
             if winner.is_none() && self.c.stage == Stage::Cup {
                 self.extra_time(frames.as_deref_mut());
+                self.close_period();
                 winner = forfeit(self).or(total(self));
                 if winner.is_some()
                     && let Some(frames) = frames.as_deref_mut()
@@ -2500,3 +2698,6 @@ pub fn excerpt(
 mod law_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod realism_tests;

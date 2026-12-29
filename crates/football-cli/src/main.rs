@@ -1,3 +1,4 @@
+mod live;
 use clap::Parser;
 use football_core::{Cross, evaluate, replay};
 use std::{
@@ -123,8 +124,32 @@ struct Args {
     /// Enable the articulated skeleton, foot grip, crossing and heading model.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     full_physics: bool,
+    /// Include dynamic support, shoulder duels, aerial challenges and glove deflections.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    realistic_physics: bool,
+    /// Add pressure-aware passing and tempo to realistic physics.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    calibrated: bool,
+    /// Use the contact and second-ball model in matches and live play. Implies --calibrated.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    contact_physics: bool,
+    /// Tune AI tempo, crossing, finishing and defending. Implies --contact-physics.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    match_tuning: bool,
+    /// Refine open-play physics, defending and tempo (A139). Implies --match-tuning.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    realism_pass: bool,
+    /// Refine possession, pressing, challenges and saves (A155). Implies --realism-pass.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    composure: bool,
+    /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
+    #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
+    live: bool,
+    /// Begin in possession on the left or right wing (live 11v11).
+    #[arg(long, requires = "live", conflicts_with = "red_starts", value_parser = ["left", "right"])]
+    wing_start: Option<String>,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
-    #[arg(long, requires = "full_physics")]
+    #[arg(long, requires = "size")]
     cross_style: Option<String>,
     /// balanced, press, counter or wide
     #[arg(long, requires = "size")]
@@ -234,8 +259,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options {
             size,
             legacy_physics: args.legacy_physics,
-            active_body: args.active_body || args.full_physics,
+            active_body: args.active_body,
             full_physics: args.full_physics,
+            realistic_physics: args.realistic_physics,
+            calibrated: args.calibrated || args.live,
+            contact_physics: args.contact_physics,
+            match_tuning: args.match_tuning,
+            realism_pass: args.realism_pass,
+            composure: args.composure,
             cross_style: args
                 .cross_style
                 .as_deref()
@@ -255,6 +286,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             aggregate,
             benched: args.benched.iter().fold(0, |mask, i| mask | 1 << i),
         };
+        if args.live {
+            return crate::live::run(options, args.replay, args.wing_start.as_deref());
+        }
         let books = [book.clone(), book];
         let game = match args.from {
             Some(from) => excerpt(options, from, args.length.unwrap_or(120), books)?,

@@ -48,8 +48,8 @@ func _ready():
 	add_child(name)
 	find=LineEdit.new()
 	find.placeholder_text="搜尋"
-	find.position=Vector2(400,11)
-	find.size=Vector2(480,38)
+	find.position=Vector2(315,11)
+	find.size=Vector2(458,38)
 	find.clear_button_enabled=true
 	var field:=UI.plate(Color("#171e24"),19)
 	field.border_color=Color("#38434d")
@@ -62,14 +62,38 @@ func _ready():
 	find.add_theme_stylebox_override("focus",lit)
 	find.text_changed.connect(func(_t): fill())
 	add_child(find)
+	var drill:=Button.new()
+	drill.text="傳中練習"
+	drill.tooltip_text="從邊路帶球，練習傳中與爭頂"
+	UI.dress(drill,UI.RAISED,Color("#3a454f"),19,16)
+	drill.position=Vector2(840,11)
+	drill.size=Vector2(132,38)
+	drill.pressed.connect(func():
+		if job<0 and not sheet.visible:
+			get_tree().change_scene_to_file("res://live_cross.tscn"))
+	add_child(drill)
+	var live:=Button.new()
+	live.name="LiveMatch"
+	live.text="即時對戰"
+	live.tooltip_text="按 Enter 或手把 A 控制藍隊上場比賽"
+	UI.dress(live,UI.LIME,Color("#d8ff66"),19,18)
+	for state in ["font_color","font_hover_color","font_pressed_color","font_focus_color"]:
+		live.add_theme_color_override(state,UI.DARK)
+	live.position=Vector2(988,11)
+	live.size=Vector2(132,38)
+	live.pressed.connect(play_live)
+	add_child(live)
 	var fresh:=Button.new()
-	fresh.text="＋ 新比賽"
-	UI.dress(fresh,UI.LIME,Color("#d8ff66"),19,18)
+	fresh.text="＋ AI 比賽"
+	UI.dress(fresh,UI.RAISED,Color("#3a454f"),19,14)
 	for state in ["font_color","font_hover_color","font_pressed_color"]:
-		fresh.add_theme_color_override(state,UI.DARK)
+		fresh.add_theme_color_override(state,UI.PAPER)
 	fresh.position=Vector2(1136,11)
 	fresh.size=Vector2(116,38)
 	fresh.pressed.connect(func(): sheet.visible=true)
+	fresh.disabled=not FileAccess.file_exists("res://motion.bin")
+	if fresh.disabled:
+		fresh.tooltip_text="用 make motion 準備動作素材後即可生成及觀看回放。"
 	add_child(fresh)
 	var bar:=HBoxContainer.new()
 	bar.position=Vector2(28,66)
@@ -112,10 +136,14 @@ func fill():
 	for m in items:
 		var ok:bool=[true,m.ai,m.corners or m.get("drill",false),m.headed>0,m.seen>0.01][filter]
 		if ok and (word=="" or word in m.title.to_lower() or word in m.path.get_file().to_lower()):
-			grid.add_child(Card.new(m,292.))
+			var replay:=Card.new(m,292.)
+			if not FileAccess.file_exists("res://motion.bin"):
+				replay.disabled=true
+				replay.tooltip_text="回放已保存。用 make motion 準備動作素材後即可播放。"
+			grid.add_child(replay)
 			count+=1
 	empty.visible=count==0
-	empty.text="沒有符合的比賽" if items.size() else "還沒有比賽。按右上角的「＋ 新比賽」踢第一場。"
+	empty.text="沒有符合的比賽" if items.size() else "還沒有回放。按「即時對戰」控制藍隊上場比賽。"
 
 func option(parent:Node,key:String,name:String,options:Array):
 	var line:=HBoxContainer.new()
@@ -241,6 +269,14 @@ func _exit_tree():
 		if id>=0:
 			WorkerThreadPool.wait_for_task_completion(id)
 
+func play_live():
+	if job<0 and not sheet.visible:
+		get_tree().change_scene_to_file("res://live_match.tscn")
+
+func _unhandled_input(event):
+	if event is InputEventJoypadButton and event.pressed and event.button_index==JOY_BUTTON_A:
+		play_live()
+
 func _unhandled_key_input(e):
 	if not e.pressed:
 		return
@@ -250,5 +286,6 @@ func _unhandled_key_input(e):
 				sheet.visible=false
 			elif DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_FULLSCREEN:
 				UI.turn_fullscreen()
+		KEY_ENTER, KEY_KP_ENTER: play_live()
 		KEY_F: UI.turn_fullscreen()
 		KEY_SLASH: find.grab_focus()

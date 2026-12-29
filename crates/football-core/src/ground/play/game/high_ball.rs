@@ -18,6 +18,10 @@ impl Claim {
 }
 
 impl Match {
+    pub(super) fn curls_toward_goal(&self, v: V, defending: V) -> bool {
+        self.composure && v.x.abs() > 4. && self.spin.y * v.cross(-defending).y.signum() > 12.
+    }
+
     fn high_claim(&self, p: V, v: V) -> Option<Claim> {
         let f = self.field;
         let team = 1 - self.last / f.n;
@@ -42,11 +46,24 @@ impl Match {
         let cap = self.data.fitness[i].capacity();
         // 34 ticks between takeoff and the intended glove contact. Try
         // a slightly lower meeting point if the first one is out of reach.
-        for height in [1.86 + 0.46 * cap * cap, 2.03] {
+        let peak = 1.86 + 0.46 * cap * cap;
+        // Read the spin of the actual incoming ball. A cross curling into
+        // the goalmouth may pass outside the keeper's reach at peak height
+        // but cross the runway a fraction later. Sample the descent more
+        // closely before leaving this ball for the centre backs.
+        let heights: &[f32] = if self.curls_toward_goal(v, d) {
+            &[peak, (peak + 2.03) * 0.5, 2.03, 1.86]
+        } else {
+            &[peak, 2.03]
+        };
+        for &height in heights {
             let Some((at, t)) = setpiece::drop_point(p, v, self.spin, height) else {
                 continue;
             };
             let depth = f.z + at.dot(d);
+            if height != peak && height != 2.03 && (depth > 7.5 || at.x.abs() > 5.) {
+                continue;
+            }
             if !(0.46..=2.25).contains(&t)
                 || !(0.72..=10.).contains(&depth)
                 || at.x.abs() > 9.5
@@ -64,6 +81,9 @@ impl Match {
             let build = run.min(((pace - along) / acceleration).max(0.));
             let reach = along * t + acceleration * build * (t - 0.12 - build * 0.5);
             if offset.length() > reach + 0.33 {
+                continue;
+            }
+            if self.match_tuning && !self.claim_window(i, at, t) {
                 continue;
             }
             return Some(Claim {
@@ -100,6 +120,9 @@ impl Match {
             {
                 self.high_ball = None;
             }
+        }
+        if self.realistic_physics {
+            self.read_challenge(p, v);
         }
     }
 

@@ -523,3 +523,244 @@ accept-a91: full-demo
 			XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a91/$$name.json" --check "$$mode"; \
 		done; \
 	done
+
+# A92–A99. Native batch acceptance does not require Godot, a GPU, or local assets.
+.PHONY: realism-build realism-demo view-a99 accept-a99-core accept-a99 accept-a99-full
+A99 ?= catch
+A99_JOBS ?= 4
+REALISM_FILES = $(foreach name,duel catch flick spill crowd,"$(CURDIR)/target/a99/$(name).json")
+REALISM_BANK ?= $(firstword $(wildcard target/motionbricks/transitions.bin target/gait.bin))
+REALISM_PY = PYTHONPATH=training:target/release OPENBLAS_NUM_THREADS=1 python3 -B
+
+realism-build:
+	cargo build --locked --release -p football-cli -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+
+realism-demo: realism-build motion motion-cli
+	$(REALISM_PY) tools/realism_gallery.py
+	@if [ -n "$(REALISM_BANK)" ]; then target/release/football-motion "$(REALISM_BANK)" $(REALISM_FILES); fi
+
+view-a99: realism-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a99/$(A99).json" --full-body $(if $(REALISM_BANK),,--no-poses)
+
+accept-a99-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,realism_tests traction limbs box_play heading goalkeeper,game::$(part)::)
+	python3 -B -m unittest tools.test_analyze_realism tools.test_accept_a99
+	$(REALISM_PY) tools/accept_a99.py --jobs $(A99_JOBS)
+
+accept-a99: accept-a99-core realism-demo
+	cargo test --release --locked -p football-motion --lib
+	@set -e; for mode in --no-poses $(if $(REALISM_BANK),--recorded); do \
+		$(call PHYSICAL_CHECK,check_realism) $(REALISM_FILES) "$$mode"; \
+		$(call PHYSICAL_CHECK,check_full_body) $(REALISM_FILES) "$$mode"; \
+		XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a99/catch.json" --check "$$mode"; \
+	done
+
+accept-a99-full: realism-build
+	$(REALISM_PY) tools/accept_a99.py --full --jobs $(A99_JOBS)
+
+# A100–A107. The live scene can run without a local animation pack.
+.PHONY: live accept-a107-core accept-a107 accept-a107-full
+A107_JOBS ?= 4
+live: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn
+
+accept-a107-core: realism-build
+	cargo test --release --locked -p football-core --lib -- game::live:: game::tempo::
+	python3 -B tools/accept_a107.py
+	python3 -B -m unittest tools.test_compare_tempo
+	$(REALISM_PY) training/check_env.py
+	python3 -B tools/compare_tempo.py --jobs $(A107_JOBS)
+
+accept-a107: accept-a107-core
+	$(call PHYSICAL_CHECK,check_live_input)
+	$(call PHYSICAL_CHECK,check_live_match)
+
+accept-a107-full: build
+	python3 -B tools/compare_tempo.py --full --jobs $(A107_JOBS)
+
+# A108–A115. Start with possession on either wing, no motion bank required.
+.PHONY: live-cross accept-a115-core accept-a115
+WING ?= right
+live-cross: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left) $(if $(filter 1,$(COMPOSURE)),--composure,$(if $(filter 1,$(REALISM)),--realism-pass,$(if $(filter 1,$(TUNED)),--match-tuning)))
+
+accept-a115-core: build
+	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery:: game::carry_inertia:: game::aerial::shoulder::
+	python3 -B tools/accept_a107.py
+	python3 -B tools/accept_a115.py
+	python3 -B tools/check_live_duels.py
+
+accept-a115: accept-a115-core
+	PYTHONPATH=tools python3 -B -c 'from pathlib import Path; from accept_a107 import play; play(11, 12, Path("target/a115/run.json"))'
+	$(call PHYSICAL_CHECK,check_live_input)
+	$(call PHYSICAL_CHECK,check_live_camera) --simple
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a115/run.json"
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a115/run.json" --no-live-motion
+	$(call PHYSICAL_CHECK,check_live_cross) --a115
+	$(call PHYSICAL_CHECK,check_live_match)
+
+# A116–A123. Contact physics and delayed recovery of loose balls.
+.PHONY: live-contact accept-a123-core accept-a123 accept-a123-full
+A123_JOBS ?= 4
+
+live-contact: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --contact-physics
+
+accept-a123-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,ankle traction body heading aerial active goalkeeper box_play live,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B tools/accept_a123.py
+	python3 -B tools/contact_matches.py --jobs $(A123_JOBS)
+
+accept-a123: accept-a123-core
+	$(call PHYSICAL_CHECK,check_contact_feedback) "$(CURDIR)/target/a123/contact.json" "$(CURDIR)/target/a123/duel-37.json"
+	$(call PHYSICAL_CHECK,check_live_cross)
+	$(call PHYSICAL_CHECK,check_live_match) --contact-physics
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a123/duel-37.json"
+
+accept-a123-full: build
+	python3 -B tools/contact_matches.py --full --jobs $(A123_JOBS)
+
+# A124–A131. Keep earlier command lines and replay fixtures available.
+.PHONY: live-tuned accept-a131-core accept-a131 accept-a131-full
+A131_JOBS ?= 4
+live-tuned: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --match-tuning
+
+accept-a131-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,aerial delivery goalkeeper defence noise tempo box_play touch,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B tools/test_accept_a131.py
+	python3 -B tools/check_tuned_live.py
+	python3 -B tools/accept_a131.py --jobs $(A131_JOBS)
+
+accept-a131: accept-a131-core
+	$(call PHYSICAL_CHECK,check_live_match) --match-tuning
+	$(call PHYSICAL_CHECK,check_live_cross) --match-tuning
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a131/duel-37.json"
+
+accept-a131-full: build
+	python3 -B tools/accept_a131.py --full --jobs $(A131_JOBS) $(if $(A131_BASELINE),--baseline "$(A131_BASELINE)")
+
+# A132–A139. Paired audit with independent seeds and optional range checks.
+.PHONY: live-realism accept-a139-core accept-a139 accept-a139-full
+A139_JOBS ?= 4
+live-realism: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --realism-pass
+
+accept-a139-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,goalkeeper defence noise tempo rules touch,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B -m unittest tools.test_accept_a131 tools.test_realism_audit tools.test_accept_a139
+	python3 -B tools/check_tuned_live.py --realism-pass
+	python3 -B tools/accept_a139.py --jobs $(A139_JOBS)
+
+accept-a139: accept-a139-core
+	$(call PHYSICAL_CHECK,check_live_match) --realism-pass
+	$(call PHYSICAL_CHECK,check_live_cross) --realism-pass
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a139/duel-37.json"
+
+accept-a139-full: build
+	python3 -B tools/accept_a139.py --full --jobs $(A139_JOBS) $(if $(filter 1,$(STRICT)),--strict)
+
+# A140–A155. Fresh holdout seeds, transition and discipline audits.
+.PHONY: live-composure accept-a155-core accept-a155 accept-a155-full
+A155_JOBS ?= 4
+live-composure: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --composure
+
+accept-a155-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,goalkeeper defence tempo pilot law_tests rules referee touch heading aerial::intercept high_ball,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B -m unittest tools.test_accept_a131 tools.test_realism_audit tools.test_accept_a139 tools.test_composure_audit tools.test_accept_a155
+	python3 -B tools/check_tuned_live.py --composure
+	python3 -B tools/accept_a155.py --jobs $(A155_JOBS)
+
+accept-a155: accept-a155-core
+	$(call PHYSICAL_CHECK,check_live_match) --composure
+	$(call PHYSICAL_CHECK,check_live_cross) --composure
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a155/duel-37.json"
+
+accept-a155-full: build
+	python3 -B tools/accept_a155.py --full --jobs $(A155_JOBS) $(if $(filter 1,$(STRICT)),--strict)
+
+# A156–A171. All targets run locally. Cloud allocation stays explicit.
+.PHONY: accept-a171 bench-a171 colab-bundle audit-a171
+A171_DIR ?= target/a171
+A171_THREADS ?= 4
+A171_PY = PYTHONPATH=training:target/release:$(A171_DIR)/pydeps OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -B
+A171_FIELD = --only 1,2,3,4,5,6,7,8,9,10
+A171_WEIGHTS = $(A171_DIR)/colab
+
+accept-a171: realism-build
+	$(A171_PY) training/check_env.py
+	$(A171_PY) -m unittest discover -s training -p 'test_*.py'
+	$(A171_PY) training/curriculum.py --smoke --count 32 --threads 2 --device cuda --out $(A171_DIR)/curriculum --format shell
+
+bench-a171: realism-build
+	$(A171_PY) training/throughput.py --device cpu --counts 4,8,16,32 --threads $(A171_THREADS) --steps 32 --warmup 4 --repeats 3 --start header-1 --out $(A171_DIR)/local.json
+
+colab-bundle: realism-build
+	python3 -B training/colab/bundle.py $(A171_DIR)/sim.zip
+
+audit-a171: realism-build
+	$(A171_PY) training/check_policy.py --policy $(A171_WEIGHTS)/flight.pt --before $(A171_WEIGHTS)/base.pt --out $(A171_DIR)/flight-audit.json
+	$(A171_PY) training/check_policy.py --policy $(A171_WEIGHTS)/aerial.pt --before $(A171_WEIGHTS)/flight.pt --out $(A171_DIR)/aerial-audit.json
+	$(A171_PY) training/check_policy.py --policy $(A171_WEIGHTS)/team.pt --before $(A171_WEIGHTS)/aerial.pt --out $(A171_DIR)/team-audit.json
+	@set -e; for stage in base flight aerial team; do \
+		$(A171_PY) training/evaluate_headers.py --policy $(A171_WEIGHTS)/$$stage.pt $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 900001 --device cpu --out $(A171_DIR)/$$stage-headers.json; \
+	done
+	$(A171_PY) training/evaluate_headers.py --policy $(A171_WEIGHTS)/aerial.pt $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 900001 --device cpu --reflex --out $(A171_DIR)/reflex-headers.json
+	$(A171_PY) training/check_selfplay.py --policy $(A171_WEIGHTS)/team.pt --opponent $(A171_WEIGHTS)/aerial.pt $(A171_FIELD) --count 8 --seconds 30 --seed 910001 --threads 2 --out $(A171_DIR)/selfplay.json
+	$(A171_PY) training/policy_replay.py --policy $(A171_WEIGHTS)/aerial.pt --start header-1 $(A171_FIELD) --seed 900001 --seconds 12 --out $(A171_DIR)/replays
+	$(A171_PY) training/export_policy.py --policy $(A171_WEIGHTS)/aerial.pt --out $(A171_DIR)/aerial.onnx
+
+# A171 optional paired local fine-tuning. Reuses the Colab aerial checkpoint.
+.PHONY: receiver-a171
+receiver-a171: realism-build
+	@set -e; for stage in uniform receiver; do \
+		share=0; if [ "$$stage" = receiver ]; then share=0.5; fi; \
+		$(A171_PY) training/train.py imitate --policy $(A171_WEIGHTS)/aerial.pt --start header-1,header-2 --seconds 24 --iterations 30 --seed 40171 --memory 5 --batch 512 --updates 20 --count 32 --steps 64 --threads $(A171_THREADS) --composure --device cpu --receiver-share $$share --out $(A171_DIR)/$$stage.pt >$(A171_DIR)/$$stage.log; \
+		$(A171_PY) training/check_policy.py --policy $(A171_DIR)/$$stage.pt --before $(A171_WEIGHTS)/aerial.pt --out $(A171_DIR)/$$stage-audit.json; \
+	done
+	@set -e; for stage in aerial uniform receiver; do \
+		input=$(A171_DIR)/$$stage.pt; if [ "$$stage" = aerial ]; then input=$(A171_WEIGHTS)/aerial.pt; fi; \
+		$(A171_PY) training/evaluate_headers.py --policy $$input $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 920001 --device cpu --out $(A171_DIR)/$$stage-holdout.json; \
+	done
+	$(A171_PY) training/export_policy.py --policy $(A171_DIR)/receiver.pt --out $(A171_DIR)/receiver.onnx
+
+# A172–A187. Explicitly offline by default, no remote resources allocated.
+.PHONY: accept-a187 collect-a187 fit-a187 rank-a187 recovery-a187
+A187_DIR ?= target/a187
+A187_SOURCE ?= colab
+A187_RANK = $(A187_DIR)/$(A187_SOURCE)/ranking
+A187_PY = $(A171_PY)
+
+accept-a187: realism-build
+	cargo test --release --locked -p football-core --lib game::env::tests
+	$(A187_PY) training/check_env.py
+	$(A187_PY) -m unittest discover -s training -p 'test_*.py'
+
+collect-a187: realism-build
+	$(A187_PY) training/collect_crosses.py --seed 2870000 --out $(A187_DIR)/train
+	$(A187_PY) training/collect_crosses.py --seed 4870000 --fine --out $(A187_DIR)/fine
+	$(A187_PY) training/cross_bundle.py merge $(A187_DIR)
+
+fit-a187:
+	$(A187_PY) training/cross_learner.py $(A187_DIR)/cross.npz $(A187_DIR)/cpu
+
+rank-a187: realism-build
+	$(A187_PY) training/rank_crosses.py $(A187_DIR) --source $(A187_SOURCE)
+	$(A187_PY) training/export_cross.py $(A187_RANK)/best.pt $(A187_DIR)/replays-$(A187_SOURCE)
+	@if test -f $(A171_WEIGHTS)/aerial.pt; then \
+		$(A187_PY) training/compare_receiver.py $(A187_RANK) $(A171_WEIGHTS)/aerial.pt; \
+	fi
+
+recovery-a187: realism-build
+	@mkdir -p $(A187_DIR)
+	@set -e; for name in control second; do \
+		bonus=0; if [ "$$name" = second ]; then bonus=0.25; fi; \
+		$(A187_PY) training/train.py improve --start corner,attack --policy $(A171_WEIGHTS)/team.pt --count 32 --steps 64 --threads 8 --seed 6800000 --seconds 40 --composure --device cpu --near 12 --lr 0.00005 --anchor 0.03 --epochs 2 --warm 2 --batch 1024 --iterations 32 --rewards second_ball=$$bonus,progress=0.1,headed=0.2 --out $(A187_DIR)/$$name.pt >$(A187_DIR)/$$name.log; \
+	done
+	$(A187_PY) training/check_recovery.py $(A187_DIR) --base $(A171_WEIGHTS)/team.pt

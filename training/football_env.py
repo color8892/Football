@@ -18,7 +18,8 @@ POWERS = ["usual", "soft", "firm", "hard"]
 # What a team gets for the things that happened since the last decision.
 REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
            "shots": 0.0, "won": 0.02, "lost": -0.02, "saves": 0.0,
-           "victory": 0.0, "defeat": 0.0, "headed": 0.0, "deliveries": 0.0}
+           "victory": 0.0, "defeat": 0.0, "headed": 0.0, "deliveries": 0.0,
+           "second_ball": 0.0}
 # Only the result counts, however it comes about.
 WINNING = {**dict.fromkeys(REWARDS, 0.0), "victory": 1.0, "defeat": -1.0}
 BUILT_IN = np.array([0, 0, 0, -1, 0, 0, 0], np.float32)
@@ -49,14 +50,19 @@ class FootballEnv:
 
     def __init__(self, count=32, *, seconds=60, start="open", blue="balanced",
                  red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
-                 decide=False, active_body=False, full_physics=False, cross_style=None):
+                 decide=False, active_body=False, full_physics=False, cross_style=None,
+                 realistic_physics=False, calibrated=False, contact_physics=False,
+                 match_tuning=False, realism_pass=False, composure=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
         self.sim = football_sim.Pitches(count, seconds=seconds, start=start, blue=blue, red=red,
                                         both=both, seed=seed, stride=stride, threads=threads,
                                         decide=decide, active_body=active_body,
-                                        full_physics=full_physics, cross_style=cross_style)
+                                        full_physics=full_physics, cross_style=cross_style,
+                                        realistic_physics=realistic_physics, calibrated=calibrated,
+                                        contact_physics=contact_physics, match_tuning=match_tuning,
+                                        realism_pass=realism_pass, composure=composure)
 
     def _step(self, orders):
         obs, mask, expert, signals, done, score = (

@@ -1,4 +1,7 @@
 use super::*;
+mod receive;
+mod settle;
+use goalkeeper::handling::{self, Glove, Handling};
 
 /// Control available at the instant of a deliberate kick or header.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -30,6 +33,10 @@ pub struct Contact {
 pub(super) enum Reach {
     Rest,
     Stand,
+    /// Bring the inner edges of the gloves together to brace a hard, low shot.
+    Brace,
+    /// Relative flight of a descending cross, including the keeper's approach.
+    Cradle(V),
     /// Down at the feet of a carrier.
     Dive,
 }
@@ -38,6 +45,7 @@ pub(super) struct Keeper {
     lean: V,
     hands: [V; 2],
     ready: bool,
+    last_push: Option<u32>,
     pub(super) recover: u32,
 }
 impl Keeper {
@@ -58,7 +66,7 @@ impl Keeper {
         let lean = if active == Reach::Dive {
             // Down on the side with the arms out in front.
             V::X * offset.x.clamp(-0.72, 0.72) + dir * 0.6 - UP * 1.3
-        } else if active == Reach::Stand {
+        } else if matches!(active, Reach::Stand | Reach::Brace | Reach::Cradle(_)) {
             V::X * offset.x.clamp(-0.72, 0.72) + UP * (offset.y - 0.53).clamp(-0.85, 0.08)
         } else {
             V::ZERO
@@ -66,9 +74,22 @@ impl Keeper {
         let pace = if active == Reach::Dive { 5.5 } else { 3.8 };
         self.lean += (lean - self.lean).clamp_length_max(dt * pace);
         let chest = rig.points[1] + self.lean * 0.58;
+        let spread = match active {
+            Reach::Brace => side(dir) * 0.095,
+            Reach::Cradle(relative) => {
+                // A sideways cross otherwise reaches one glove much earlier.
+                // Rotate the palm pair into the plane across the incoming
+                // velocity. Keep left/right order and the same reach limit.
+                let across = side(dir);
+                let flight = relative.normalize_or_zero();
+                let axis = across - flight * flight.dot(across);
+                axis.normalize_or(across) * 0.10
+            }
+            _ => side(dir) * 0.12,
+        };
         for k in 0..2 {
             let shoulder = chest + side(rig.face) * sign(k) * 0.19;
-            let wanted = target + side(dir) * sign(k) * 0.12;
+            let wanted = target + spread * sign(k);
             let current = if self.ready {
                 self.hands[k]
             } else {
@@ -168,11 +189,17 @@ impl Match {
             if i.is_multiple_of(f.n) {
                 let k = &mut self.keepers[team];
                 let base = Rig::runner_pose(*r, "keeper", "set", 0.015);
+                let delay = if self.composure
+                    && reads[team].is_none()
+                    && self.owner.is_none()
+                    && self.pilot[i].is_none()
+                {
+                    handling::reaction(*r, p, v, dir)
+                } else {
+                    16 + (r.vel.length() * 3.) as u32
+                };
                 let active =
-                    // On the move it takes longer to see it and set.
-                    grab[team]
-                        && self.tick >= k.recover
-                        && self.tick >= self.since + 16 + (r.vel.length() * 3.) as u32;
+                    grab[team] && self.tick >= k.recover && self.tick >= self.since + delay;
                 let dive = active
                     && reads[team].is_none()
                     && p.y < 0.5
@@ -208,12 +235,63 @@ impl Match {
                 } else {
                     r.pos + dir * 0.45 + UP * 1.04
                 };
+                if self.realistic_physics
+                    && active
+                    && high.is_none()
+                    && !dive
+                    && self.jump[i].is_none()
+                    && self.pilot[i].is_none()
+                    && self.owner.is_none()
+                    && v.dot(dir) < -2.
+                {
+                    let react = self
+                        .header_read
+                        .and_then(|h| h.reaction(i))
+                        .unwrap_or(self.since + 16);
+                    let eta = ((p - r.pos).dot(dir) - 0.44) / -v.dot(dir);
+                    if let Some(age) = self.tick.checked_sub(react) {
+                        let fit = self.data.fitness[i].capacity();
+                        let push = if self.realism_pass {
+                            handling::save_push(*r, target, eta, fit, age)
+                        } else {
+                            handling::push(*r, target, eta, fit, age)
+                        };
+                        if push != 0. {
+                            r.vel.x += push;
+                            if k.last_push != Some(react) {
+                                k.last_push = Some(react);
+                                self.data.mechanics.full.as_mut().unwrap().keeper_pushes += 1;
+                                self.data.fitness[i].explode();
+                            }
+                        }
+                    }
+                }
                 k.track(
                     base,
                     target,
                     dir,
-                    if dive {
+                    if dive
+                        || (self.realism_pass
+                            && active
+                            && high.is_none()
+                            && reads[team].is_none()
+                            && self.jump[i].is_none()
+                            && self.owner.is_none()
+                            && self.pilot[i].is_none()
+                            && handling::low_dive(*r, p, v, dir, target))
+                    {
                         Reach::Dive
+                    } else if self.match_tuning && high.is_some() && v.y < -1. {
+                        Reach::Cradle(v - r.vel)
+                    } else if self.match_tuning
+                        && active
+                        && high.is_none()
+                        && self.owner.is_none()
+                        && self.pilot[i].is_none()
+                        && v.dot(dir) < -12.
+                        && target.y < 1.45
+                    {
+                        Reach::Brace
                     } else if active {
                         Reach::Stand
                     } else {
@@ -263,6 +341,18 @@ impl Match {
             let aim = flat(p + v * DT) - axis * behind;
             let goal =
                 hip + (aim - hip).clamp_length_max(0.37) + UP * (p.y - 0.025).clamp(FLOOR, 0.22);
+            // A blocked foot must unload before trying to reach again. The
+            // withdrawing toe is still swept by the normal collision pass.
+            let goal = if self.composure
+                && !carry
+                && !receiving
+                && strike.is_none()
+                && self.pilot[i].is_none()
+            {
+                receive::unload(&self.data.contacts, self.tick, i, j, hip, goal)
+            } else {
+                goal
+            };
             // Stab at a dead ball. At normal pace the stance pulls the foot back
             // as fast as it reaches, and two players could block each other.
             let pace = if v.length() < 0.3 { 17. } else { 8.2 };
@@ -427,7 +517,16 @@ impl Match {
                 // A knock spends sprint reserve. Record the state that
                 // produced the kick, before charging for the ensuing run.
                 let execution = self.execution(i, false);
-                self.kick(ball, i, plan);
+                self.kick_contact(
+                    ball,
+                    i,
+                    plan,
+                    Some(ankle::Sweep {
+                        foot: j - 3,
+                        normal: n,
+                        velocity: speed,
+                    }),
+                );
                 let after = ball.linvel();
                 let mut q = p + after * (DT * (1. - first));
                 q.y = q.y.max(R);
@@ -506,7 +605,9 @@ impl Match {
             let action = if down {
                 "block"
             } else if j >= 5 {
-                let k = &mut self.keepers[team];
+                let high = self.contact_physics && p.y >= 1.45;
+                let ready = self.keepers[team].recover <= self.tick;
+                let k = &self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
                 let firm = if central { 24.5 } else { 17. };
@@ -526,8 +627,7 @@ impl Match {
                         && [5, 6]
                             .iter()
                             .all(|&hand| old[i].points[hand].distance(p) < 0.42));
-                let catch =
-                    secure && both && k.recover <= self.tick && pace < firm && low && !crowd;
+                let catch = secure && both && ready && pace < firm && low && !crowd;
                 if v.dot(f.dir(team)) < -1. {
                     let t = (-f.z - p.dot(f.dir(team))) / v.dot(f.dir(team));
                     let goal_line = p + v * t - UP * (4.905 * t * t);
@@ -535,25 +635,114 @@ impl Match {
                         self.data.saves[team] += 1;
                     }
                 }
-                if catch {
+                let handling = self.realistic_physics.then(|| {
+                    let rig = self.pose(i);
+                    let other = 11 - j; // glove indices are 5 and 6
+                    let far = old[i].points[other].lerp(rig.points[other], first);
+                    let glove = Glove {
+                        incoming: v,
+                        hand: speed,
+                        normal: n,
+                        spin: ball.angvel(),
+                        far_distance: far.distance(p),
+                        support: r.balance * self.data.fitness[i].capacity(),
+                    };
+                    if high {
+                        let chest = old[i].points[1].lerp(rig.points[1], first);
+                        let shoulder = chest + side(r.face) * sign(j - 5) * 0.19;
+                        if self.realism_pass {
+                            let far_velocity = (rig.points[other] - old[i].points[other]) / DT;
+                            let claim = if self.composure {
+                                Glove::secure_claim
+                            } else {
+                                Glove::claim
+                            };
+                            claim(
+                                &glove,
+                                center - shoulder,
+                                far - center,
+                                far_velocity,
+                                self.contest(i),
+                                ready,
+                            )
+                        } else {
+                            glove.high(center - shoulder, far - center, self.contest(i), ready)
+                        }
+                    } else if self.composure {
+                        glove.redirect(
+                            catch,
+                            crowd || high_save,
+                            p - r.pos,
+                            f.dir(team),
+                            p.x,
+                            ready,
+                        )
+                    } else if self.realism_pass {
+                        glove.save(catch, crowd || high_save, p - r.pos, f.dir(team))
+                    } else {
+                        glove.handle(catch, crowd || high_save)
+                    }
+                });
+                let k = &mut self.keepers[team];
+                if handling
+                    .as_ref()
+                    .map_or(catch, |h| matches!(h, Handling::Catch))
+                {
                     out = r.vel;
                     self.held = true;
+                    if high {
+                        self.data.mechanics.full.as_mut().unwrap().aerial_catches += 1;
+                    }
                     self.data.mechanics.claim_catches[team] += u32::from(high_save);
                     self.data.mechanics.smothers[team] +=
                         u32::from(old_owner.is_some_and(|o| o / f.n != team));
                     "catch"
-                } else if crowd || high_save {
-                    // Out and away to the side it came down on.
+                } else if handling.as_ref().map_or(crowd || high_save, |h| {
+                    matches!(h, Handling::Punch | Handling::Fist(_))
+                }) {
+                    // Contact mode retains the direction of the glove hit.
                     k.recover = self.tick + 60;
                     let wide = V::X * if p.x < 0. { -0.7 } else { 0.7 };
                     self.data.mechanics.claim_punches[team] += u32::from(high_save);
-                    out = if self.legacy_physics {
+                    out = if let Some(Handling::Fist(velocity)) = handling {
+                        self.data.mechanics.full.as_mut().unwrap().aerial_punches += 1;
+                        velocity
+                    } else if self.legacy_physics {
                         (f.dir(team) + wide).normalize() * 12. + UP * 5.
                     } else {
                         high_ball::punch(v, r, n, f.dir(team), wide.x.signum())
                     };
                     self.data.mechanics.punches[team] += 1;
                     "punch"
+                } else if let Some(rebound) = handling {
+                    let stats = self.data.mechanics.full.as_mut().unwrap();
+                    let (velocity, ticks) = match rebound {
+                        Handling::Spill(v) => {
+                            stats.keeper_spills += 1;
+                            stats.aerial_spills += u32::from(high);
+                            (v, 36)
+                        }
+                        Handling::Tip(v) => {
+                            stats.keeper_tips += 1;
+                            (v, 66)
+                        }
+                        Handling::Parry(v) => (v, 55),
+                        _ => unreachable!(),
+                    };
+                    out = velocity;
+                    k.recover = if self.composure && !high {
+                        let reset = handling::reset_time(r, p, v - velocity, ticks);
+                        k.recover.max(self.tick + reset)
+                    } else {
+                        self.tick + ticks
+                    };
+                    // A loose save can also follow a shot without a service.
+                    self.box_play = Some(box_play::Phase::Loose {
+                        hit: self.tick,
+                        cause: "parry",
+                        read: false,
+                    });
+                    "parry"
                 } else {
                     k.recover = self.tick + 76;
                     let face = f.dir(team);
@@ -612,14 +801,61 @@ impl Match {
                     self.data.mechanics.tired_touches[team] += 1;
                 }
                 // A tired or unsteady ankle absorbs less of the incoming pace.
+                let (desired, limit) = self
+                    .live_carry(i)
+                    .map_or((desired, limit), |carry| carry.touch(v, desired, limit));
                 out = v + (desired - v).clamp_length_max(limit) * quality;
                 if controlling { "dribble" } else { "trap" }
+            } else if self.contact_physics && j == 1 {
+                self.cushion = None;
+                let hit = body::ChestContact {
+                    point: p,
+                    normal: n,
+                    face: old[i].face.lerp(r.face, first).normalize_or(r.face),
+                    torso: speed,
+                    incoming: v,
+                    spin: ball.angvel(),
+                };
+                if let Some(receive) = self.chest_receive(i, hit) {
+                    execution = self.execution(i, false);
+                    out = receive.velocity;
+                    if receive.controlled { "chest" } else { "block" }
+                } else {
+                    "block"
+                }
             } else if self.cushions(i, j, v, p) {
                 out = self.cushioned(i, v);
                 if j == 1 { "chest" } else { "thigh" }
             } else {
                 "block"
             };
+            // A foot pinned in a ricochet cannot generate a second full
+            // swing in a few milliseconds. Keep the sweep, but only transfer
+            // the supported leg motion as the ankle reloads.
+            if self.match_tuning
+                && action == "block"
+                && (3..=4).contains(&j)
+                && let Some(since) = block_age(&self.data.contacts, i, PARTS[j], self.tick)
+            {
+                let ankle = (speed - r.vel).clamp_length_max(45. * since);
+                let surface = v + ball.angvel().cross(arm) - r.vel - ankle;
+                out = v + header::contact_impulse(surface, n, 0.12, 3.) / MASS;
+            }
+            if self.realism_pass && (3..=4).contains(&j) {
+                out = self.settle_boot(
+                    i,
+                    action,
+                    settle::Boot {
+                        point: p,
+                        normal: n,
+                        speed,
+                        incoming: v,
+                        spin: ball.angvel(),
+                        fraction: first,
+                    },
+                    out,
+                );
+            }
             self.headed = match action {
                 "header" => Some(team),
                 // A save or a deflection by the others does not undo a header.
@@ -632,12 +868,27 @@ impl Match {
             out = out.clamp_length_max(35.);
             impulse = (out - v) * MASS;
             let articulated_share = if self.full_physics && self.skeletons[i].ready() {
-                if driven && j < 2 { 0.25 } else { 1. }
+                if self.contact_physics
+                    && driven
+                    && active_header
+                    && let Some(h) = &mut heading
+                {
+                    let neck = self.neck_recoil(i, *h, impulse);
+                    h.neck = Some(neck);
+                    neck.joint_share
+                } else if driven && j < 2 {
+                    0.25
+                } else {
+                    1.
+                }
             } else {
                 0.
             };
             if articulated_share > 0. {
                 self.transmit_ball(i, j, -impulse * articulated_share);
+                if let Some(neck) = heading.as_mut().and_then(|h| h.neck.as_mut()) {
+                    neck.rate_after = self.skull_rate(i).to_array();
+                }
             }
             if driven && j < 2 {
                 self.drives[i].recoil(i, -impulse * (1. - articulated_share), j == 0);
@@ -737,11 +988,103 @@ impl Match {
                 self.trial = None;
                 self.pending = None;
                 self.last = i;
-            } else if self.tick - t >= 22 {
+            } else if self.tick - t >= self.recovery_ticks(i, p, ball.linvel()) {
                 self.acquire(i, ball);
                 self.trial = None;
             }
         }
         None
+    }
+}
+
+/// Consecutive passive contacts only. An intervening kick, save or
+/// controlled touch starts a new contest.
+fn block_age(hits: &[Contact], player: usize, part: &str, now: u32) -> Option<f32> {
+    hits.iter()
+        .rev()
+        .take_while(|c| c.action == "block" && now.saturating_sub(c.tick) <= 6)
+        .find(|c| c.player == player && c.part == part)
+        .map(|c| (now - c.tick) as f32 * DT)
+}
+
+#[cfg(test)]
+mod tuning_tests {
+    use super::*;
+
+    #[test]
+    fn both_gloves_can_meet_a_descending_cross_from_either_wing() {
+        for d in [F, -F] {
+            for flank in [-1., 1.] {
+                let r = Runner::new(V::ZERO, d, 0);
+                let rig = Rig::runner_pose(r, "keeper", "set", 0.015);
+                let target = d * 0.27 + UP * 1.62;
+                let flight = V::X * (flank * 12.) - d * 3. - UP * 8.;
+                let mut k = Keeper::default();
+                for _ in 0..45 {
+                    k.track(rig, target, d, Reach::Cradle(flight), DT);
+                }
+                let spacing = k.hands[0] - k.hands[1];
+                assert!(spacing.dot(side(d)) > 0.);
+                assert!(spacing.dot(flight).abs() < 1e-4);
+                let ball =
+                    target - flight.normalize() * ((R + 0.095).powi(2) - 0.10_f32.powi(2)).sqrt();
+                for palm in k.hands {
+                    assert!((palm.distance(ball) - (R + 0.095)).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_one_passive_boot_in_the_same_scramble_is_reloading() {
+        let a = Contact {
+            tick: 200,
+            fraction: 0.5,
+            player: 4,
+            part: PARTS[3],
+            action: "block",
+            ball: [0.; 3],
+            center: [0.; 3],
+            before: [0.; 3],
+            after: [0.; 3],
+            execution: None,
+            heading: None,
+        };
+        let b = Contact {
+            tick: 201,
+            player: 11,
+            ..a
+        };
+        assert_eq!(block_age(&[a, b], 4, PARTS[3], 202), Some(2. * DT));
+        assert_eq!(block_age(&[a, b], 4, PARTS[4], 202), None);
+        assert_eq!(block_age(&[a, b], 4, PARTS[3], 207), None);
+        let kick = Contact {
+            action: "shot",
+            ..b
+        };
+        assert_eq!(block_age(&[a, kick], 4, PARTS[3], 202), None);
+    }
+
+    #[test]
+    fn bracing_closes_the_gap_between_gloves_without_extending_the_arm() {
+        for d in [F, -F] {
+            let r = Runner::new(V::ZERO, d, 0);
+            let rig = Rig::runner_pose(r, "keeper", "set", 0.015);
+            let target = d * 0.38 + UP * 1.22;
+            let mut k = Keeper::default();
+            for _ in 0..45 {
+                k.track(rig, target, d, Reach::Stand, DT);
+            }
+            let gap = k.hands[0].distance(k.hands[1]);
+            let previous = k.hands;
+            k.track(rig, target, d, Reach::Brace, DT);
+            assert!((gap - 0.24).abs() < 1e-4);
+            assert!((k.hands[0].distance(k.hands[1]) - 0.19).abs() < 1e-4);
+            for (j, old) in previous.iter().enumerate() {
+                let shoulder = rig.points[1] + k.lean * 0.58 + side(d) * sign(j) * 0.19;
+                assert!(k.hands[j].distance(*old) <= DT * 7.8);
+                assert!(k.hands[j].distance(shoulder) <= 0.62001);
+            }
+        }
     }
 }
