@@ -50,7 +50,9 @@ pub use skills::Skill;
 use stage::Halt;
 use stage::Late;
 use touch::{Contact, Keeper};
+pub mod live;
 mod tactics;
+mod tempo;
 use rules::Restart;
 use setpiece::Routine;
 use tactics::Plan;
@@ -69,6 +71,9 @@ pub struct Options {
     /// Adds dynamic support, duels, contested aerials and keeper reactions to full physics.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub realistic_physics: bool,
+    /// Conservative outlet selection and pass timing on top of A99.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub calibrated: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -112,6 +117,7 @@ impl Stage {
 }
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.realistic_physics |= self.calibrated;
         self.full_physics |= self.realistic_physics;
         self.active_body |= self.full_physics;
         self
@@ -125,6 +131,7 @@ impl Default for Options {
             active_body: false,
             full_physics: false,
             realistic_physics: false,
+            calibrated: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -406,6 +413,8 @@ struct Match {
     drives: Vec<active::Drive>,
     full_physics: bool,
     realistic_physics: bool,
+    calibrated: bool,
+    live_control: bool,
     cross_style: Option<CrossStyle>,
     skeletons: Vec<articulation::Skeleton>,
     limb_state: limbs::State,
@@ -532,6 +541,8 @@ impl Match {
             bodies: Vec::new(),
             full_physics: c.full_physics,
             realistic_physics: c.realistic_physics,
+            calibrated: c.calibrated,
+            live_control: false,
             cross_style: c.cross_style,
             header_read: None,
             skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
@@ -1671,6 +1682,11 @@ impl Match {
         let f = self.field;
         let team = i / f.n;
         let restart = self.dead.take().map(|s| s.kind);
+        let plan = if self.calibrated && restart.is_none() && self.pilot[i].is_none() {
+            self.release_target(i, flat(p), plan)
+        } else {
+            plan
+        };
         let serve = self.serve(restart, team);
         self.restarted(restart, i);
         self.finish_hold();
@@ -1725,12 +1741,26 @@ impl Match {
         self.data.mechanics.chips[team] += u32::from(chip.is_some());
         let power = 0.78 + 0.22 * self.data.fitness[i].capacity();
         let speed = if chip.is_some() { speed } else { speed * power };
+        let speed =
+            if self.live_control && restart.is_none() && chip.is_none() && plan.kind == "shot" {
+                speed
+                    * match self.pilot[i].map(|c| c.power) {
+                        Some(Power::Soft) => 0.68,
+                        Some(Power::Firm) => 0.91,
+                        Some(Power::Hard) => 1.10,
+                        _ => 1.,
+                    }
+            } else {
+                speed
+            };
         let receiver = plan.receiver.filter(|_| {
             f.n == 11 && plan.kind == "cross" && restart.is_none() && self.routine.is_none()
         });
         let service = receiver
             .filter(|_| {
-                self.pilot[i].is_none() || (self.full_physics && self.cross_style.is_some())
+                self.live_control
+                    || self.pilot[i].is_none()
+                    || (self.full_physics && self.cross_style.is_some())
             })
             .map(|j| self.delivery_plan(p, i, j));
         let (dir, speed, lift) = service.map_or((dir, speed, lift), |cross| {
@@ -2108,6 +2138,9 @@ impl Match {
                 && let Some(back) = self.back_pass(i, flat(p), plan)
             {
                 plan = back;
+            }
+            if self.calibrated {
+                plan = self.tempo_plan(i, flat(p), plan);
             }
             let ready = age >= wait
                 || matches!(plan.kind, "pass" | "through")

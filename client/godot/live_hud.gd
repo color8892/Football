@@ -1,0 +1,283 @@
+extends CanvasLayer
+
+# The simulator owns the clock, possession and score. Only announcement
+# lifetimes use the client clock, and they stop while the menu is open.
+signal resume_requested
+signal restart_requested
+signal home_requested
+signal pause_requested
+
+const UI = preload("res://ui.gd")
+const INK = Color("#0d1621ee")
+const SOFT_BLUE = Color("#96c7ff")
+const AMBER = Color("#ffc15c")
+const SHORTCUTS = [
+	["移動", "WASD / 方向鍵", "左搖桿 / 十字鍵"],
+	["加速", "Shift", "RT / RB"],
+	["趟球", "E", "按右搖桿"],
+	["跳躍", "Space", "LT"],
+	["切換球員", "Q", "LB"],
+	["暫停", "Esc", "Start"],
+	["傳球", "J", "A"],
+	["射門", "K", "B"],
+	["傳中", "L", "X"],
+	["長傳", "I", "LB + X"],
+	["直塞", "U", "Y"],
+	["回首頁", "Backspace", "Back"],
+]
+const NEWS = {
+	"kickoff": "開球", "halftime": "下半場", "offside": "越位",
+	"corner": "角球", "free_kick": "自由球", "penalty": "十二碼",
+	"yellow": "黃牌", "red": "紅牌", "header": "頭球", "punch": "擊球解圍",
+	"parry": "撲擋", "catch": "接穩", "cross": "傳中", "injury": "受傷",
+}
+
+var strip: Control
+var clock: Label
+var score: Label
+var selected: Label
+var possession: Label
+var stamina: ColorRect
+var charge_fill: ColorRect
+var charge_box: Panel
+var direction: Label
+var notice: Panel
+var headline: Label
+var notice_time := 0.0
+var goal_flash := false
+var last_tick := -1
+var progress: ColorRect
+var modal: ColorRect
+var mode := ""
+var result := ""
+var scoreline := ""
+var hint: Label
+
+func _ready() -> void:
+	layer = 10
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	strip = Control.new()
+	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	strip.theme = UI.theme()
+	add_child(strip)
+	strip.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var board := _panel(strip, Rect2(24, 20, 282, 40), INK)
+	progress = _bar(board, Rect2(8, 38, 0, 2), UI.LIME)
+	clock = _text(board, "", Rect2(0, 0, 80, 40), 18, UI.LIME)
+	_bar(board, Rect2(80, 8, 4, 24), UI.TEAM[0])
+	_text(board, "藍隊", Rect2(84, 0, 56, 40), 16)
+	score = _text(board, "", Rect2(140, 0, 66, 40), 20)
+	_text(board, "紅隊", Rect2(206, 0, 56, 40), 16)
+	_bar(board, Rect2(262, 8, 4, 24), UI.TEAM[1])
+	notice = _panel(strip, Rect2(24, 65, 170, 29), UI.LIME)
+	headline = _text(notice, "", Rect2(0, 0, 170, 29), 14, UI.DARK)
+	notice.hide()
+	var pause := Button.new()
+	pause.text = "暫停  Esc"
+	UI.dress(pause, INK, UI.RAISED, 8)
+	pause.position = Vector2(1140, 20)
+	pause.size = Vector2(116, 36)
+	pause.pressed.connect(pause_requested.emit)
+	strip.add_child(pause)
+
+	var player := _panel(strip, Rect2(24, 638, 230, 60), INK)
+	_bar(player, Rect2(0, 10, 4, 40), UI.TEAM[0])
+	selected = _text(player, "", Rect2(10, 3, 106, 34), 17, SOFT_BLUE)
+	possession = _text(player, "", Rect2(120, 4, 102, 32), 14)
+	_bar(player, Rect2(16, 40, 198, 5), UI.RAISED)
+	stamina = _bar(player, Rect2(16, 40, 198, 5), UI.LIME)
+	charge_box = _panel(strip, Rect2(24, 595, 230, 38), INK)
+	_text(charge_box, "蓄力", Rect2(8, 0, 46, 38), 14)
+	_bar(charge_box, Rect2(60, 16, 154, 6), UI.RAISED)
+	charge_fill = _bar(charge_box, Rect2(60, 16, 0, 6), AMBER)
+	charge_box.hide()
+	var help := _panel(strip, Rect2(784, 658, 472, 40), INK)
+	direction = _text(help, "", Rect2(0, 0, 92, 40), 15, UI.LIME)
+	hint = _text(help, "", Rect2(92, 0, 368, 40), 14)
+	_update_hints()
+	Input.joy_connection_changed.connect(_update_hints.unbind(2))
+	modal = ColorRect.new()
+	modal.color = Color("#06101aa6")
+	modal.theme = UI.theme()
+	add_child(modal)
+	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	modal.hide()
+
+func _update_hints() -> void:
+	if Input.get_connected_joypads().is_empty():
+		hint.text = "J 傳球    K 射門    L 傳中    Space 跳躍    Q 切人"
+	else:
+		hint.text = "A 傳球    B 射門    X 傳中    LT 跳躍    LB 切人"
+
+func _panel(parent: Control, rect: Rect2, color: Color) -> Panel:
+	var item := Panel.new()
+	item.add_theme_stylebox_override("panel", UI.plate(color, 8))
+	item.position = rect.position
+	item.size = rect.size
+	item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(item)
+	return item
+
+func _bar(parent: Control, rect: Rect2, color: Color) -> ColorRect:
+	var item := ColorRect.new()
+	item.color = color
+	item.position = rect.position
+	item.size = rect.size
+	item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(item)
+	return item
+
+func _text(parent: Control, value: String, rect: Rect2, size: int, ink := UI.PAPER) -> Label:
+	var item := UI.words(value, size, ink)
+	item.position = rect.position
+	item.size = rect.size
+	item.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	item.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	parent.add_child(item)
+	return item
+
+func _announce(event: Dictionary) -> void:
+	var kind: String = event.get("kind", "")
+	var goal := kind == "goal"
+	if not goal and (goal_flash or not NEWS.has(kind)):
+		return
+	var team := int(event.get("team", 0))
+	var side: String = "" if kind == "halftime" or team not in [0, 1] else UI.SIDE[team] + "   "
+	var title: String = NEWS.get(kind, "")
+	if goal:
+		title = "頭球進球 +2" if int(event.get("points", 1)) == 2 else "進球"
+	headline.text = side + title
+	goal_flash = goal
+	notice_time = 2.8 if goal else 1.4
+	notice.modulate.a = 1.0
+	notice.show()
+
+func _process(delta: float) -> void:
+	if notice_time > 0.0 and not modal.visible:
+		notice_time = maxf(0.0, notice_time - delta)
+		notice.modulate.a = minf(1.0, notice_time / 0.25)
+		if notice_time == 0.0:
+			notice.hide()
+			goal_flash = false
+
+func present(state: Dictionary, charge: float) -> void:
+	var tick := int(state.tick)
+	var elapsed := int(tick / 120.0)
+	clock.text = UI.clock(elapsed)
+	progress.size.x = 266.0 * clampf(elapsed / maxf(1.0, float(state.seconds)), 0.0, 1.0)
+	var blue := int(state.score[0])
+	var red := int(state.score[1])
+	score.text = "%d – %d" % [blue, red]
+	scoreline = "藍隊    %s    紅隊" % score.text
+	result = "平手" if blue == red else ("藍隊勝利" if blue > red else "紅隊勝利")
+	direction.text = "進攻 ↑" if state.attack_z < 0 else "進攻 ↓"
+	var index := int(state.selected)
+	selected.text = "藍隊  %d 號" % (index + 1)
+	var frame: Dictionary = state.frame
+	var owner = frame.get("owner")
+	var energy: float = frame.energy[index] if index >= 0 and index < frame.energy.size() else 0.0
+	stamina.size.x = 198.0 * clampf(energy, 0.0, 1.0)
+	stamina.color = AMBER if energy < 0.25 else UI.LIME
+	if owner == null or owner < 0:
+		possession.text = "無人持球"
+	elif int(owner) == index:
+		possession.text = "持球中"
+	else:
+		possession.text = "隊友持球" if int(owner) * 2 < frame.energy.size() else "對手持球"
+	charge_box.visible = charge > 0.0
+	charge_fill.size.x = 154.0 * clampf(charge, 0.0, 1.0)
+	if tick < last_tick:
+		notice_time = 0.0
+		goal_flash = false
+		notice.hide()
+	if tick != last_tick:
+		for event in state.get("events", []):
+			_announce(event)
+	last_tick = tick
+	if state.done:
+		status("finished")
+
+func _action(parent: HBoxContainer, caption: String, action: Callable, primary: bool) -> void:
+	var button := UI.chip(caption, false)
+	button.custom_minimum_size = Vector2(158, 42)
+	if primary:
+		UI.dress(button, UI.LIME, Color("#deff86"), 8)
+		for key in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+			button.add_theme_color_override(key, UI.DARK)
+	button.focus_mode = Control.FOCUS_ALL
+	var ring := UI.plate(Color.TRANSPARENT, 8)
+	ring.set_border_width_all(2)
+	ring.border_color = UI.PAPER
+	button.add_theme_stylebox_override("focus", ring)
+	button.pressed.connect(action)
+	parent.add_child(button)
+	if primary:
+		button.grab_focus()
+
+func _shortcuts(card: Panel) -> void:
+	for column in 2:
+		var x := 20 + 322 * column
+		_bar(card, Rect2(x, 108, 314, 28), UI.RAISED)
+		for j in 3:
+			_text(card, ["操作", "鍵盤", "手把"][j], Rect2(x + [0, 82, 198][j], 108, [82, 116, 116][j], 28), 13, UI.SOFT)
+		for row in 6:
+			var pair: Array = SHORTCUTS[column * 6 + row]
+			_text(card, pair[0], Rect2(x, 137 + row*32, 82, 32), 14, SOFT_BLUE)
+			_text(card, pair[1], Rect2(x+82, 137 + row*32, 116, 32), 14)
+			_text(card, pair[2], Rect2(x+198, 137 + row*32, 116, 32), 14)
+
+func status(message: String) -> void:
+	if message == mode:
+		return
+	if message == "loading":
+		last_tick = -1
+		notice_time = 0.0
+		goal_flash = false
+		notice.hide()
+	mode = message
+	for child in modal.get_children():
+		modal.remove_child(child)
+		child.queue_free()
+	modal.visible = not message.is_empty()
+	strip.visible = not modal.visible
+	if not modal.visible:
+		return
+	var paused := mode in ["paused", "暫停", "比賽暫停"]
+	var finished := mode == "finished"
+	var loading := mode == "loading"
+	var height := 456 if paused else (146 if loading else 246)
+	var card := _panel(modal, Rect2(302, (720-height)/2.0, 676, height), UI.PANEL)
+	var title := "無法開始比賽"
+	if paused:
+		title = "暫停   ·   " + clock.text
+	elif finished:
+		title = "終場   ·   " + result
+	elif loading:
+		title = "正在準備比賽…"
+	_text(card, title, Rect2(24, 20, 628, 34), 20, UI.LIME)
+	if paused or finished:
+		_text(card, scoreline, Rect2(24, 54, 628, 44), 28)
+		if paused:
+			_shortcuts(card)
+			_text(card, "按住球路鍵蓄力，放開出球。", Rect2(24, 340, 628, 28), 15, UI.SOFT)
+		else:
+			_text(card, "比賽時間   " + clock.text, Rect2(24, 105, 628, 36), 16, UI.SOFT)
+	elif loading:
+		_text(card, "正在連接本機模擬器", Rect2(24, 68, 628, 38), 16, UI.SOFT)
+		return
+	else:
+		var reason := _text(card, message, Rect2(36, 58, 604, 98), 15)
+		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		reason.max_lines_visible = 4
+		reason.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		reason.tooltip_text = message
+	var actions := HBoxContainer.new()
+	actions.position = Vector2(24, height-68)
+	actions.size = Vector2(628, 42)
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	actions.add_theme_constant_override("separation", 12)
+	card.add_child(actions)
+	if paused:
+		_action(actions, "繼續比賽", resume_requested.emit, true)
+	_action(actions, "再踢一場" if finished else "重新開始", restart_requested.emit, not paused)
+	_action(actions, "回首頁", home_requested.emit, false)

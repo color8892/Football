@@ -1,16 +1,26 @@
 # FootBall
 
-11 對 11 的足球模擬器。物理用 Rust 和 Rapier 3D 以每秒 120 步計算，Godot 4.8 播放比賽，Python 介面用來訓練 AI。
+11 對 11 的足球模擬器。物理用 Rust 和 Rapier 3D 以每秒 120 步計算，Godot 4.8 支援即時操作和回放，Python 介面用來訓練 AI。
 
 ## 開始使用
 
-需要 Rust、Godot 4.8 和 Python 3。動作和人物素材不在版本庫裡，請先把 `Locomotion Pack.zip`、`Soccer Game Pack.zip` 放在根目錄。人物模型 `Ch38_nonPBR.fbx` 可省略，沒有時會顯示簡化人物。
+用 Rust 和 Godot 4.8 直接上場。即時模式不需要動作包，沒有本機人物模型時會使用簡化球員。
+
+```sh
+make live
+```
+
+你控制藍隊，預設踢 120 秒的 11 對 11。WASD 移動，Shift 加速，J 傳球，L 傳中，空白鍵起跳，K 射門或頭球。按住球路鍵蓄力，放開出球。Esc 可暫停並查看鍵盤和手把操作。詳見 [A100～A107 即時對戰和無頭驗收](docs/A100-A107-即時對戰.md)。
+
+### 比賽庫與回放
+
+準備 Python 3，將本機素材 `Locomotion Pack.zip`、`Soccer Game Pack.zip` 放在根目錄。人物模型 `Ch38_nonPBR.fbx` 可省略。
 
 ```sh
 make play
 ```
 
-這會建置程式並打開首頁。首頁列出電腦上的比賽，按「＋ 新比賽」選好雙方戰術就能踢一場。有訓練好的 `target/trial2.pt` 時，藍隊可以選 AI。
+首頁列出電腦上的比賽。按「即時對戰」控制藍隊，或按「＋ AI 比賽」選擇戰術並生成回放。有訓練好的 `target/trial2.pt` 時，藍隊可以選 AI。
 
 也可以用指令產生比賽：
 
@@ -46,6 +56,8 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make accept-a107` | 無頭驗證真人指令、傳中接頭球、AI 環境、Godot 互動和存檔 |
+| `make accept-a107-full` | 30 組 90 分鐘 AI 比賽對照，共 60 場 |
 | `make view-a99` | 爭頂改向後接球，可用 A99=duel、flick、spill、crowd 切換場景 |
 | `make accept-a99-core` | 純無頭快速驗收，無需 Godot 或動作素材 |
 | `make accept-a99` | 加入 Godot 骨架、著地、選幀及接觸對齊檢查 |

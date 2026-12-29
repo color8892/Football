@@ -558,3 +558,23 @@ accept-a99: accept-a99-core realism-demo
 
 accept-a99-full: realism-build
 	$(REALISM_PY) tools/accept_a99.py --full --jobs $(A99_JOBS)
+
+# A100–A107. The live scene can run without a local animation pack.
+.PHONY: live accept-a107-core accept-a107 accept-a107-full
+A107_JOBS ?= 4
+live: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn
+
+accept-a107-core: realism-build
+	cargo test --release --locked -p football-core --lib -- game::live:: game::tempo::
+	python3 -B tools/accept_a107.py
+	python3 -B -m unittest tools.test_compare_tempo
+	$(REALISM_PY) training/check_env.py
+	python3 -B tools/compare_tempo.py --jobs $(A107_JOBS)
+
+accept-a107: accept-a107-core
+	$(call PHYSICAL_CHECK,check_live_input)
+	$(call PHYSICAL_CHECK,check_live_match)
+
+accept-a107-full: build
+	python3 -B tools/compare_tempo.py --full --jobs $(A107_JOBS)

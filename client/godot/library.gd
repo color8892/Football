@@ -56,6 +56,8 @@ static func describe(path:String):
 	var title:String=head.get("title","")
 	if title=="":
 		title="%s vs %s"%["AI" if ai else UI.STYLES[head.options.blue],UI.STYLES[head.options.red]]
+	if file.begins_with("live-"):
+		title="即時對戰 · 藍隊 vs "+UI.STYLES[head.options.red]
 	if corners:
 		title="角球練習：%s"%title
 	if drill:

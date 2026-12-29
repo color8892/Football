@@ -1,3 +1,4 @@
+mod live;
 use clap::Parser;
 use football_core::{Cross, evaluate, replay};
 use std::{
@@ -126,6 +127,12 @@ struct Args {
     /// Include dynamic support, shoulder duels, aerial challenges and glove deflections.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     realistic_physics: bool,
+    /// Add pressure-aware passing and tempo to realistic physics.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    calibrated: bool,
+    /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
+    #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
+    live: bool,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
     #[arg(long, requires = "size")]
     cross_style: Option<String>,
@@ -240,6 +247,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             active_body: args.active_body,
             full_physics: args.full_physics,
             realistic_physics: args.realistic_physics,
+            calibrated: args.calibrated || args.live,
             cross_style: args
                 .cross_style
                 .as_deref()
@@ -259,6 +267,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             aggregate,
             benched: args.benched.iter().fold(0, |mask, i| mask | 1 << i),
         };
+        if args.live {
+            return crate::live::run(options, args.replay);
+        }
         let books = [book.clone(), book];
         let game = match args.from {
             Some(from) => excerpt(options, from, args.length.unwrap_or(120), books)?,

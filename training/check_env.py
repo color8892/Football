@@ -1,5 +1,6 @@
 """Check the eleven-player environment from Python."""
 import json
+import subprocess
 
 import numpy as np
 
@@ -62,3 +63,17 @@ text = football_sim.record(lambda o, m: np.tile(BUILT_IN, (TEAM, 1)).tobytes(), 
 frames = json.loads(text)["frames"]
 assert len(frames) == 301 and len(frames[0]["players"]) == 22, len(frames)
 print("ENV OK: repeatable, equal to ordinary matches, replays recorded")
+
+# The human host uses calibrated opponent decisions. Keep the same physics
+# available to batched policy training and the recorded Python path.
+for a, b in zip(play(1, 40, calibrated=True), play(3, 40, calibrated=True), strict=True):
+    np.testing.assert_array_equal(a, b)
+game = json.loads(football_sim.record(
+    lambda *_: np.tile(BUILT_IN, (TEAM, 1)).tobytes(), seconds=30, seed=24,
+    start="kickoff", blue="wide", red="balanced", calibrated=True))
+assert all(game["options"][k] for k in ("calibrated", "realistic_physics", "full_physics", "active_body"))
+cli = json.loads(subprocess.check_output([
+    "target/release/football-cli", "--calibrated", "--match", "11", "--seconds", "30",
+    "--seed", "24", "--blue", "wide", "--red", "balanced"]))
+assert game["outcome"] == cli, "calibrated replay differs from native game"
+print("A107 ENV OK: calibrated physics, parallel controls and CLI parity")

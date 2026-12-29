@@ -50,7 +50,7 @@ class FootballEnv:
     def __init__(self, count=32, *, seconds=60, start="open", blue="balanced",
                  red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
                  decide=False, active_body=False, full_physics=False, cross_style=None,
-                 realistic_physics=False):
+                 realistic_physics=False, calibrated=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
@@ -58,7 +58,7 @@ class FootballEnv:
                                         both=both, seed=seed, stride=stride, threads=threads,
                                         decide=decide, active_body=active_body,
                                         full_physics=full_physics, cross_style=cross_style,
-                                        realistic_physics=realistic_physics)
+                                        realistic_physics=realistic_physics, calibrated=calibrated)
 
     def _step(self, orders):
         obs, mask, expert, signals, done, score = (

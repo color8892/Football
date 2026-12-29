@@ -267,7 +267,7 @@ impl Match {
         let f = self.field;
         let team = i / f.n;
         let nearest = self.closest(i);
-        if self.held {
+        let wait = if self.held {
             if self.stalls(team) { 780 } else { 300 }
         } else if i.is_multiple_of(f.n) && nearest < 6. {
             30
@@ -291,7 +291,8 @@ impl Match {
             248
         } else {
             324
-        }
+        };
+        self.release_window(i, wait)
     }
     /// The kick the built-in tactics would choose for the carrier now.
     fn advised_kick(&self, i: usize) -> Option<Plan> {
@@ -336,6 +337,11 @@ impl Match {
                     && (plan.kind == "carry" || f.lane(p, plan.target, team, &self.players) < 1.))
         {
             self.clearance(i, p)
+        } else {
+            plan
+        };
+        let plan = if self.calibrated {
+            self.tempo_plan(i, p, plan)
         } else {
             plan
         };
