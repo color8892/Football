@@ -34,6 +34,9 @@ impl Match {
         let pressed = self.closest(i) < 1.65 || self.contest(i) > 0.;
         let attacking = range < 15. && f.z - depth > 0.35 && at.x.abs() < 11.;
         let finish = || {
+            if let Some(point) = self.placed[i] {
+                return (point, 7.);
+            }
             let keeper = self.players[(1 - team) * f.n].pos;
             let corner = if keeper.x > at.x * 0.2 { -1. } else { 1. };
             let width = if pressed { 1.65 } else { 2.35 };

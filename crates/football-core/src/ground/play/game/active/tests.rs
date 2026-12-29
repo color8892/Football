@@ -548,7 +548,7 @@ fn severe_contact_waits_for_support_before_collapse_or_restart() {
 
 #[test]
 fn the_trunk_swings_towards_the_target_only_when_opted_in() {
-    let lean = |flag: u8, x: f32| {
+    let lean = |flag: u16, x: f32| {
         let mut m = Match::new(Options {
             contact_physics: true,
             ..Default::default()

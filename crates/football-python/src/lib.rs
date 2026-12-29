@@ -439,6 +439,7 @@ fn map_plays<T: Send>(
 fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Pitches>()?;
     m.add_function(wrap_pyfunction!(record, m)?)?;
+    m.add_function(wrap_pyfunction!(header_branches, m)?)?;
     m.add_function(wrap_pyfunction!(penalties, m)?)?;
     m.add_function(wrap_pyfunction!(shootout, m)?)?;
     m.add("SIGNALS", env::SIGNALS.to_vec())?;
@@ -599,7 +600,7 @@ impl Pitches {
         match_tuning: bool,
         realism_pass: bool,
         composure: bool,
-        aerial_ai: u8,
+        aerial_ai: u16,
         assist: bool,
         aim: bool,
         cross_style: Option<&str>,
@@ -816,7 +817,7 @@ fn record(
     match_tuning: bool,
     realism_pass: bool,
     composure: bool,
-    aerial_ai: u8,
+    aerial_ai: u16,
     assist: bool,
     aim: bool,
     cross_style: Option<&str>,
@@ -872,6 +873,55 @@ fn record(
         }
     }
     Ok(serde_json::to_string(&e.finish()).expect("plain data"))
+}
+
+/// Headers at goal of one match, or of practice with `start`, each played on
+/// from the same moment for every target. A target is None for the usual
+/// choice or (across, height at the line). Returns JSON.
+#[pyfunction]
+#[pyo3(signature=(targets,*,seconds,blue,red,seed,aerial_ai,start=None,follow=3.,flags=vec![]))]
+#[allow(clippy::too_many_arguments)]
+fn header_branches(
+    py: Python<'_>,
+    targets: Vec<Option<(f32, f32)>>,
+    seconds: u32,
+    blue: &str,
+    red: &str,
+    seed: u32,
+    aerial_ai: u16,
+    start: Option<&str>,
+    follow: f32,
+    flags: Vec<u16>,
+) -> PyResult<String> {
+    use football_core::ground::play::game::branch::{Target, headers};
+    let c = Options {
+        aerial_ai,
+        composure: true,
+        size: env::TEAM,
+        seconds,
+        blue: Style::parse(blue).map_err(PyValueError::new_err)?,
+        red: Style::parse(red).map_err(PyValueError::new_err)?,
+        seed,
+        ..Options::default()
+    };
+    let start = start
+        .map(env::Start::parse)
+        .transpose()
+        .map_err(PyValueError::new_err)?;
+    let targets: Vec<_> = targets
+        .into_iter()
+        .map(|t| t.map_or(Target::Usual, |(x, y)| Target::Point(x, y)))
+        .collect();
+    // Whole behaviours are compared from the delivery instead.
+    let targets = if flags.is_empty() {
+        targets
+    } else {
+        flags.into_iter().map(Target::Flags).collect()
+    };
+    let found = py
+        .detach(|| headers(c, start, &targets, follow))
+        .map_err(PyValueError::new_err)?;
+    Ok(serde_json::to_string(&found).expect("plain data"))
 }
 
 type ShotRow = (f32, f32, f32, bool, i8);

@@ -29,7 +29,7 @@ pub(super) struct Early {
     pub team: usize,
     pub kicked: u32,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Laws {
     /// A restart nobody else has touched yet, and its taker.
     pub fresh: Option<(&'static str, usize)>,

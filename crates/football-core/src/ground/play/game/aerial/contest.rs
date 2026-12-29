@@ -7,25 +7,31 @@
 use super::*;
 
 /// The runner weighs arrival times and the open line to goal.
-pub(in super::super) const FORECAST: u8 = 1;
+pub(in super::super) const FORECAST: u16 = 1;
 /// A step away from the space before attacking it.
-pub(in super::super) const RUNS: u8 = 2;
+pub(in super::super) const RUNS: u16 = 2;
 /// Stand between the marker and the contact.
-pub(in super::super) const BODY: u8 = 4;
+pub(in super::super) const BODY: u16 = 4;
 /// Look again on the last planted step and stay down if it is hopeless.
-pub(in super::super) const TAKEOFF: u8 = 8;
+pub(in super::super) const TAKEOFF: u16 = 8;
 /// Defenders read the runner as well as the ball.
-pub(in super::super) const DEFEND: u8 = 16;
+pub(in super::super) const DEFEND: u16 = 16;
 /// The runner also expects the goalkeeper to come for the ball.
-pub(in super::super) const KEEPER: u8 = 32;
+pub(in super::super) const KEEPER: u16 = 32;
 /// The second defender takes the next runner instead of plain cover.
-pub(in super::super) const SHARE: u8 = 64;
+pub(in super::super) const SHARE: u16 = 64;
 /// The trunk swings towards the target of a header, not only straight ahead.
-pub(in super::super) const TRUNK: u8 = 128;
-/// The parts that held up in paired tests. Runs and shared marking showed
-/// no reliable gain.
-pub const AERIAL_AI: u8 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER;
-pub const AERIAL_AI_ALL: u8 = AERIAL_AI | RUNS | SHARE | TRUNK;
+pub(in super::super) const TRUNK: u16 = 128;
+/// Stand beside the flight of a ball that already runs towards goal, so
+/// that the brow meets the side that turns it there.
+pub(in super::super) const ANGLE: u16 = 256;
+/// Choose the place in the goal for a header at goal in open play.
+pub(in super::super) const PLACE: u16 = 512;
+/// The parts that held up in paired tests. Runs, shared marking and the
+/// trunk swing showed no reliable gain. Placement scores beyond the balance
+/// of a match (A194).
+pub const AERIAL_AI: u16 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER | ANGLE;
+pub const AERIAL_AI_ALL: u16 = AERIAL_AI | RUNS | SHARE | TRUNK | PLACE;
 
 /// Costs are in seconds of delay. Tuned on seeds from 8000000 only.
 const DELAY: f32 = 1.5;
@@ -51,6 +57,35 @@ const TURNS: u8 = 2;
 /// Ball centres above the brow that a planned header may meet.
 fn in_reach(error: f32) -> bool {
     (-0.10..=0.13).contains(&error)
+}
+
+/// Largest angle between the incoming ball and the planned surface normal,
+/// as a cosine. Beyond it a small error of the run misses the ball.
+const GRAZE: f32 = 0.78;
+
+/// Facing and place of the brow for a header that leaves along `wish`: the
+/// surface normal comes from the same impulse as the contact itself.
+/// `rel` is the velocity of the ball seen by a runner moving at `drift`.
+fn glancing_approach(r: Runner, rel: V, drift: V, wish: V) -> (V, V) {
+    let wish = wish.normalize_or(r.face);
+    let incoming = -rel.normalize_or(-wish);
+    let mut n = (wish * 11. - rel).normalize_or(incoming);
+    for _ in 0..12 {
+        let out = rel + drift + header::impulse(rel - n * 2.5, n) / MASS;
+        n = (n + (wish - out.normalize_or(wish)) * 0.5).normalize_or(n);
+    }
+    let along = n.dot(incoming);
+    if along < GRAZE {
+        let across = (n - incoming * along).normalize_or_zero();
+        n = incoming * GRAZE + across * (1. - GRAZE * GRAZE).sqrt();
+    }
+    let side = flat(n).normalize_or(flat(incoming).normalize_or(r.face));
+    let face = if r.face.dot(side) < -0.65 {
+        r.face.lerp(-side, 0.48).normalize_or(r.face)
+    } else {
+        side
+    };
+    (face, flat(n) * 0.20 + face * 0.11)
 }
 
 /// What a body can do about a ball in the air.
@@ -160,7 +195,7 @@ impl Service {
 }
 
 impl Match {
-    pub(in super::super) fn aerial(&self, part: u8) -> bool {
+    pub(in super::super) fn aerial(&self, part: u16) -> bool {
         self.aerial_ai & part != 0
     }
 
@@ -368,7 +403,11 @@ impl Match {
             let drift = ((flat(p) - r.pos) / time).clamp_length_max(body.max);
             // The arc keeps only positions, its direction barely turns here.
             let incoming = flat(drift - v).normalize_or(d);
-            let (face, reach) = header_approach(r, incoming, aim);
+            let (face, reach) = if self.aerial(ANGLE) {
+                glancing_approach(r, v - drift, drift, d * f.z + UP * 0.9 - p)
+            } else {
+                header_approach(r, incoming, aim)
+            };
             let hip = flat(p) - reach;
             let corner = if keeper.x > p.x * 0.2 { -2.7 } else { 2.7 };
             let line = (d * f.z + V::X * corner - flat(p)).normalize_or(d);

@@ -736,15 +736,8 @@ impl Match {
         self.aim_header(i, p, v, n, head, None)
     }
 
-    pub(super) fn aim_header(
-        &self,
-        i: usize,
-        p: V,
-        v: V,
-        n: V,
-        head: V,
-        strike: Option<heading::Heading>,
-    ) -> V {
+    /// Way from the ball to where this header should go, if anywhere.
+    pub(super) fn header_wish(&self, i: usize, p: V) -> Option<V> {
         let f = self.field;
         let team = i / f.n;
         let d = f.dir(team);
@@ -752,7 +745,7 @@ impl Match {
         let order = self.header_order(i);
         let act = order.map_or(Act::Keep, |c| c.act);
         let mate = order.map(|c| team * f.n + c.mate);
-        let wish = if let Some(target) = self.aim_point(i, p) {
+        Some(if let Some(target) = self.aim_point(i, p) {
             target - p
         } else if let Some((target, _)) = self.heading_plan(i, p) {
             target - p
@@ -763,6 +756,9 @@ impl Match {
             let q = self.players[j];
             q.pos + q.vel * 0.4 + UP * 0.3 - p
         } else if act == Act::Shot || f.z - depth < 14. && p.x.abs() < 11. {
+            if let Some(point) = self.placed[i] {
+                return Some(point - p);
+            }
             let keeper = self.players[(1 - team) * f.n].pos;
             let x = if keeper.x > p.x * 0.2 { -2.7 } else { 2.7 };
             d * f.z + V::X * x + UP * 0.8 - p
@@ -770,10 +766,24 @@ impl Match {
             // Clear it high and wide.
             d * 9. + V::X * p.x.signum() * 7. + UP * 5.
         } else {
+            return None;
+        })
+    }
+
+    pub(super) fn aim_header(
+        &self,
+        i: usize,
+        p: V,
+        v: V,
+        n: V,
+        head: V,
+        strike: Option<heading::Heading>,
+    ) -> V {
+        let Some(wish) = self.header_wish(i, p) else {
             return n;
         };
         // Turn the forehead until the ball would leave along the wish.
-        let wish = wish.normalize_or(d);
+        let wish = wish.normalize_or(self.field.dir(i / self.field.n));
         let snap = strike.map_or_else(|| self.head_snap(i, p), |s| s.drive_mps);
         let mut best = (wish * 11. - v).normalize_or(n);
         for _ in 0..12 {

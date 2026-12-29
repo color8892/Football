@@ -11,6 +11,7 @@ mod articulation;
 mod balance;
 mod body;
 mod box_play;
+pub mod branch;
 mod carry_inertia;
 mod combos;
 mod counter;
@@ -93,7 +94,7 @@ pub struct Options {
     /// Reads of contested crosses (A191), one bit per part so that each can be
     /// switched off alone. See `aerial::contest`. Implies composure.
     #[serde(skip_serializing_if = "zero_bits")]
-    pub aerial_ai: u8,
+    pub aerial_ai: u16,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -135,7 +136,7 @@ impl Stage {
         }
     }
 }
-fn zero_bits(bits: &u8) -> bool {
+fn zero_bits(bits: &u16) -> bool {
     *bits == 0
 }
 impl Options {
@@ -227,7 +228,7 @@ impl Pitch {
         if self.n == 7 { 13. } else { 20.16 }
     }
 }
-#[derive(Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct Entry {
     pub tick: u32,
     pub kind: &'static str,
@@ -242,7 +243,7 @@ pub struct Entry {
 /// Points for a headed goal. Every other goal, and a penalty in a shootout,
 /// is worth one.
 pub const HEADED: u32 = 2;
-#[derive(Serialize, Default, PartialEq, Debug)]
+#[derive(Serialize, Default, PartialEq, Debug, Clone)]
 pub struct ResultData {
     /// Points, not goals: a headed goal counts twice.
     pub score: [u32; 2],
@@ -279,7 +280,7 @@ pub struct ResultData {
     pub abandoned: Option<usize>,
 }
 /// What the pressing game produced, per team.
-#[derive(Serialize, Default, PartialEq, Debug)]
+#[derive(Clone, Serialize, Default, PartialEq, Debug)]
 pub struct Mechanics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<active::Stats>,
@@ -436,6 +437,7 @@ pub struct Game {
     pub outcome: ResultData,
     frames: Vec<Sample>,
 }
+#[derive(Clone)]
 struct Match {
     legacy_physics: bool,
     field: Pitch,
@@ -454,7 +456,7 @@ struct Match {
     match_tuning: bool,
     realism_pass: bool,
     composure: bool,
-    aerial_ai: u8,
+    aerial_ai: u16,
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -535,6 +537,8 @@ struct Match {
     assist: Vec<Option<Command>>,
     // Header targets, locked shortly before the contact.
     aims: Vec<Option<Aim>>,
+    // Chosen points for the built-in headers at goal.
+    placed: Vec<Option<V>>,
     // What the built-in tactics want, whether or not anybody listens.
     advice: Vec<Command>,
 
@@ -685,6 +689,7 @@ impl Match {
             pilot: vec![None; 2 * n],
             assist: vec![None; 2 * n],
             aims: vec![None; 2 * n],
+            placed: vec![None; 2 * n],
             advice: vec![Command::default(); 2 * n],
         }
     }
@@ -2337,6 +2342,38 @@ struct Sim {
     extended: bool,
 }
 impl Sim {
+    /// A copy that carries on from this very tick. The two pipelines are
+    /// only workspaces, rebuilt on the next step.
+    fn fork(&self) -> Self {
+        let w = &self.world;
+        Self {
+            c: self.c,
+            m: self.m.clone(),
+            world: PhysicsWorld {
+                gravity: w.gravity,
+                integration_parameters: w.integration_parameters,
+                physics_pipeline: Default::default(),
+                collision_pipeline: Default::default(),
+                islands: w.islands.clone(),
+                broad_phase: w.broad_phase.clone(),
+                narrow_phase: w.narrow_phase.clone(),
+                bodies: w.bodies.clone(),
+                colliders: w.colliders.clone(),
+                impulse_joints: w.impulse_joints.clone(),
+                multibody_joints: w.multibody_joints.clone(),
+                soft_bodies: w.soft_bodies.clone(),
+                ccd_solver: w.ccd_solver.clone(),
+            },
+            id: self.id,
+            old: self.old.clone(),
+            next: self.next,
+            tick: self.tick,
+            half: self.half,
+            end: self.end,
+            regular: self.regular,
+            extended: self.extended,
+        }
+    }
     fn new(c: Options) -> Result<Self, &'static str> {
         let c = c.physics_modes();
         if c.cross_style.is_some() && (!c.full_physics || c.size != 11) {

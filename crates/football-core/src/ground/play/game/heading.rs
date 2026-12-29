@@ -4,6 +4,7 @@ use super::*;
 mod aim;
 pub use aim::Aim;
 mod neck;
+mod place;
 mod plan;
 mod transfer;
 
@@ -39,6 +40,9 @@ pub struct Impact {
     /// Seconds after the planned contact, early if negative.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub late_s: Option<f32>,
+    /// The point the header was meant for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<[f32; 3]>,
 }
 
 impl Heading {
@@ -146,7 +150,7 @@ impl Match {
         } else if cmd.act == Act::Pass && mate != i {
             self.players[mate].pos
         } else {
-            d * self.field.z
+            self.placed[i].unwrap_or(d * self.field.z)
         };
         let wish = flat(target - ball).normalize_or(d);
         let incoming = flat(r.vel - self.sight.1).normalize_or(r.face);

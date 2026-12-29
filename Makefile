@@ -818,3 +818,18 @@ accept-a193: accept-a193-core accept-a192
 
 measure-a193: realism-build
 	$(A171_PY) training/header_audit.py $(A193_DIR)/audit.json
+
+# A194. Stance and target of a header, branched from real matches.
+.PHONY: accept-a194-core accept-a194 measure-a194
+A194_DIR ?= target/a194
+
+accept-a194-core: accept-a193-core
+	cargo test --release --locked -p football-core --lib -- game::branch game::aerial
+	$(A171_PY) -m unittest discover -s training -p 'test_branch_headers.py'
+
+accept-a194: accept-a194-core accept-a193
+
+# About five minutes on 24 cores.
+measure-a194: realism-build
+	$(A171_PY) training/branch_headers.py targets $(A194_DIR)/targets.json
+	$(A171_PY) training/branch_headers.py options $(A194_DIR)/options.json

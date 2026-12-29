@@ -12,7 +12,7 @@ pub(super) fn lift(drive: Option<&Drive>, fitness: Fitness, jump: Option<u32>, t
     flight::height(drive, fitness, jump, tick)
 }
 
-#[derive(Default, Debug, PartialEq, Serialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize)]
 pub struct Stats {
     pub impacts: u32,
     pub airborne_impacts: u32,

@@ -143,10 +143,12 @@ struct Args {
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     composure: bool,
     /// Read contested crosses (A191). Implies --composure. Add 1 forecast,
-    /// 2 decoy runs, 4 body position, 8 takeoff check, 16 defenders. 29 by default.
+    /// 2 decoy runs, 4 body position, 8 takeoff check, 16 defenders, 32 keeper,
+    /// 64 shared marking, 128 trunk swing, 256 glancing stance, 512 placement.
+    /// 317 by default.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics", num_args = 0..=1,
-          default_missing_value = "61", value_parser = clap::value_parser!(u8).range(1..256))]
-    aerial_ai: Option<u8>,
+          default_missing_value = "317", value_parser = clap::value_parser!(u16).range(1..1024))]
+    aerial_ai: Option<u16>,
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,

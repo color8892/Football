@@ -5,7 +5,7 @@ import subprocess
 import numpy as np
 
 import football_sim
-from football_env import ACTION, ACTS, BUILT_IN, MASK, OBS, SIGNALS, TEAM, FootballEnv
+from football_env import ACTION, ACTS, AERIAL_AI, BUILT_IN, MASK, OBS, SIGNALS, TEAM, FootballEnv
 
 
 def play(threads, steps=200, both=True, **kw):
@@ -67,7 +67,7 @@ print("ENV OK: repeatable, equal to ordinary matches, replays recorded")
 # Exercise all levels of opponent decisions through the policy and replay paths.
 for mode in ("calibrated", "contact_physics", "match_tuning", "realism_pass", "composure",
              "aerial_ai"):
-    flags = {mode: 61 if mode == "aerial_ai" else True}
+    flags = {mode: AERIAL_AI if mode == "aerial_ai" else True}
     for a, b in zip(play(1, 40, **flags), play(3, 40, **flags), strict=True):
         np.testing.assert_array_equal(a, b)
     game = json.loads(football_sim.record(
@@ -79,7 +79,7 @@ for mode in ("calibrated", "contact_physics", "match_tuning", "realism_pass", "c
     assert ("match_tuning" in game["options"]) == (mode in ("match_tuning", "realism_pass", "composure", "aerial_ai"))
     assert ("realism_pass" in game["options"]) == (mode in ("realism_pass", "composure", "aerial_ai"))
     assert ("composure" in game["options"]) == (mode in ("composure", "aerial_ai"))
-    assert game["options"].get("aerial_ai", 0) == (61 if mode == "aerial_ai" else 0)
+    assert game["options"].get("aerial_ai", 0) == (AERIAL_AI if mode == "aerial_ai" else 0)
     cli = json.loads(subprocess.check_output([
         "target/release/football-cli", "--" + mode.replace("_", "-"), "--match", "11",
         "--seconds", "30", "--seed", "24", "--blue", "wide", "--red", "balanced"]))
