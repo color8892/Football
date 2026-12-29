@@ -157,3 +157,160 @@ fn braking_keeps_lateral_cover_and_still_requires_ground_traction() {
         assert_eq!(m.contain_in_box(6, wish, 10.), wish);
     }
 }
+
+fn shooting_lane(half: u8, side: f32) -> (Match, V) {
+    let mut m = transition(true, half);
+    m.realism_pass = true;
+    let d = m.field.dir(1);
+    let goal = d * m.field.z;
+    let p = goal - d * 12.;
+    m.players[17] = Runner::new(p, d, 0);
+    m.players[6] = Runner::new(p + V::X * side * 1.2, -d, 0);
+    m.players[2] = Runner::new(p + d * 4. - V::X * side * 1.1, -d, 0);
+    m.players[3] = Runner::new(goal - d * 2. - V::X * side * 1.9, -d, 0);
+    m.players[0] = Runner::new(goal - d * 1.4 + V::X * side * 3., -d, 0);
+    m.sight = (p + UP * R, V::ZERO);
+    (m, p)
+}
+
+#[test]
+fn exposed_goal_keeps_pressure_and_separates_block_from_line_cover() {
+    for half in [0, 1] {
+        for side in [-1., 1.] {
+            let (mut m, p) = shooting_lane(half, side);
+            let d = m.field.dir(1);
+            let start = m.players[2].pos;
+            m.plan(p, V::ZERO);
+            assert_eq!(
+                (m.roles[6], m.roles[2], m.roles[3]),
+                ("press", "mark", "cover")
+            );
+            let block = m.targets[2];
+            let cover = m.targets[3];
+            assert!((block - p).dot(d) > 3.);
+            assert!(cover.x * side < -1.5);
+            assert!((m.field.z - cover.dot(d) - 0.92).abs() < 0.001);
+            assert!((block - p).normalize().dot((cover - p).normalize()) > 0.9999);
+            assert_eq!(start, m.players[2].pos);
+            // The movement integrator still limits how quickly they can close.
+            let _ = m.movement(p, V::ZERO);
+            assert!(m.players[2].pos.distance(start) < 0.003);
+            assert!(m.players[2].vel.distance(V::ZERO) < 0.12);
+        }
+    }
+}
+
+#[test]
+fn covering_player_is_released_when_the_keeper_recovers() {
+    let (mut m, p) = shooting_lane(0, 1.);
+    m.players[0].pos.x = 0.;
+    assert!(m.defend(0, p).cover.is_none());
+    m.keepers[0].recover = m.tick + 12;
+    assert!(m.defend(0, p).cover.is_some());
+    m.tick += 12;
+    assert!(m.defend(0, p).cover.is_none());
+    m.players[0].pos = p + m.field.dir(1) * 4.;
+    assert!(m.defend(0, p).cover.is_some());
+    m.realism_pass = false;
+    let legacy = m.defend(0, p);
+    assert!(legacy.cover.is_none() && legacy.marks[2].is_none());
+}
+
+#[test]
+fn observed_shot_is_screened_only_when_reachable_and_on_target() {
+    let (mut m, p) = shooting_lane(0, 1.);
+    let d = m.field.dir(1);
+    m.owner = None;
+    m.sight.1 = d * 22. + V::X * 3.;
+    m.players[2].pos = p + d * 4. + V::X * 0.7;
+    let (i, at) = m.defend(0, p).marks[2].unwrap();
+    assert_eq!(i, 2);
+    assert!((at - p).normalize().dot(m.sight.1.normalize()) > 0.9999);
+    m.players[2].pos.x = 8.;
+    assert!(m.defend(0, p).marks[2].is_none());
+    m.players[2].pos.x = 0.;
+    m.sight.1 = d * 22. + V::X * 15.;
+    assert!(m.defend(0, p).marks[2].is_none());
+}
+
+#[test]
+fn shot_duties_do_not_override_ordered_players_or_crosses() {
+    let (mut m, p) = shooting_lane(0, 1.);
+    m.pilot[2] = Some(Command::default());
+    m.recovery[3] = m.tick + 12;
+    let a = m.defend(0, p);
+    assert!(
+        [a.cover, a.marks[2]]
+            .into_iter()
+            .flatten()
+            .all(|(i, _)| i != 2 && i != 3)
+    );
+    m.crossing = Some(1.);
+    m.sight.0.y = 2.;
+    let aerial = m.defend(0, p);
+    m.realism_pass = false;
+    let legacy = m.defend(0, p);
+    assert_eq!(
+        (aerial.ball, aerial.cover, aerial.marks),
+        (legacy.ball, legacy.cover, legacy.marks)
+    );
+}
+
+#[test]
+fn a_set_receiver_draws_one_marker_but_loose_touches_trigger_the_press() {
+    for half in [0, 1] {
+        let mut m = transition(true, half);
+        m.realism_pass = true;
+        m.won = None;
+        let d = m.field.dir(0);
+        let p = d * 15.;
+        m.players[17] = Runner::new(p, -d, 0);
+        m.players[6] = Runner::new(p - d * 3., d, 0);
+        assert!(!m.press_trigger(0, p));
+        assert!(m.press_trigger(0, p - d));
+        m.won = Some(m.tick - 20);
+        assert!(m.press_trigger(0, p));
+        m.won = None;
+        let front = m.jockey(6, p, false).unwrap();
+        let cover = m.jockey(6, p, true).unwrap();
+        assert!(cover.distance(front) > 2.);
+        assert!(m.jockey(6, p - d, false).is_none());
+        m.players[17].face = d;
+        assert!(m.press_trigger(0, p));
+        assert!(m.jockey(6, p, false).is_none());
+    }
+}
+
+#[test]
+fn counter_backs_offer_a_short_route_out_of_pressure() {
+    let mut m = transition(true, 0);
+    m.realism_pass = true;
+    let d = m.field.dir(1);
+    let p = -d * 25.;
+    let far = d * 6.;
+    let short = m.rest_defence(13, p, far);
+    assert!((short - p).dot(d) <= 12.);
+    m.realism_pass = false;
+    assert_eq!(m.rest_defence(13, p, far), far);
+}
+
+#[test]
+fn wide_service_draws_a_closer_marker_than_midfield_buildup() {
+    for half in [0, 1] {
+        let mut m = transition(true, half);
+        m.realism_pass = true;
+        m.styles[0] = Style::Balanced;
+        let d = m.field.dir(1);
+        let goal = d * m.field.z;
+        let mut distances = Vec::new();
+        for x in [0., 24., -24.] {
+            let ball = d * 18. + V::X * x;
+            let way = (goal - ball).normalize();
+            m.players[17] = Runner::new(ball, way, 0);
+            m.players[6] = Runner::new(ball + way * 4., -way, 0);
+            distances.push(m.jockey(6, ball, false).unwrap().distance(ball));
+        }
+        assert!(distances[0] > distances[1] + 1.);
+        assert!((distances[1] - distances[2]).abs() < 1e-5);
+    }
+}

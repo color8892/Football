@@ -23,10 +23,12 @@ SEED = 0
 FPS = HZ // STEP
 
 
-def play(path, jump, *, contact=False, power=.9, tuned=False):
+def play(path, jump, *, contact=False, power=.9, tuned=False, realism=False):
     args = [CLI, "--match", "11", "--seconds", str(SECONDS), "--seed", str(SEED),
             "--live", "--wing-start", "right", "--replay", path]
-    if tuned:
+    if realism:
+        args.append("--realism-pass")
+    elif tuned:
         args.append("--match-tuning")
     elif contact:
         args.append("--contact-physics")
@@ -65,7 +67,7 @@ def play(path, jump, *, contact=False, power=.9, tuned=False):
     game = json.loads(path.read_bytes())
     outcome = game["outcome"]
     check(outcome["events"] == host.events, "stream/replay event mismatch")
-    if contact or tuned:
+    if contact or tuned or realism:
         check(host.contacts == outcome["contacts"], "contact stream/replay mismatch")
         check(host.pursuits == outcome.get("pursuits", []), "rebound stream/replay mismatch")
     else:

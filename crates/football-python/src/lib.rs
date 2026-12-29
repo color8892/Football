@@ -566,7 +566,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,cross_style=None))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,cross_style=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -585,6 +585,7 @@ impl Pitches {
         calibrated: bool,
         contact_physics: bool,
         match_tuning: bool,
+        realism_pass: bool,
         cross_style: Option<&str>,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
@@ -605,6 +606,7 @@ impl Pitches {
             calibrated,
             contact_physics,
             match_tuning,
+            realism_pass,
             cross_style: cross_style
                 .map(CrossStyle::parse)
                 .transpose()
@@ -768,7 +770,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,cross_style=None))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,cross_style=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -785,6 +787,7 @@ fn record(
     calibrated: bool,
     contact_physics: bool,
     match_tuning: bool,
+    realism_pass: bool,
     cross_style: Option<&str>,
 ) -> PyResult<String> {
     use env::{ACTION, MASK, OBS, TEAM};
@@ -795,6 +798,7 @@ fn record(
         calibrated,
         contact_physics,
         match_tuning,
+        realism_pass,
         cross_style: cross_style
             .map(CrossStyle::parse)
             .transpose()

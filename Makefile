@@ -583,7 +583,7 @@ accept-a107-full: build
 .PHONY: live-cross accept-a115-core accept-a115
 WING ?= right
 live-cross: build
-	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left) $(if $(filter 1,$(TUNED)),--match-tuning)
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left) $(if $(filter 1,$(REALISM)),--realism-pass,$(if $(filter 1,$(TUNED)),--match-tuning))
 
 accept-a115-core: build
 	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery:: game::carry_inertia:: game::aerial::shoulder::
@@ -642,3 +642,24 @@ accept-a131: accept-a131-core
 
 accept-a131-full: build
 	python3 -B tools/accept_a131.py --full --jobs $(A131_JOBS) $(if $(A131_BASELINE),--baseline "$(A131_BASELINE)")
+
+# A132–A139. Paired audit with independent seeds and optional range checks.
+.PHONY: live-realism accept-a139-core accept-a139 accept-a139-full
+A139_JOBS ?= 4
+live-realism: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --realism-pass
+
+accept-a139-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,goalkeeper defence noise tempo rules touch,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B -m unittest tools.test_accept_a131 tools.test_realism_audit tools.test_accept_a139
+	python3 -B tools/check_tuned_live.py --realism-pass
+	python3 -B tools/accept_a139.py --jobs $(A139_JOBS)
+
+accept-a139: accept-a139-core
+	$(call PHYSICAL_CHECK,check_live_match) --realism-pass
+	$(call PHYSICAL_CHECK,check_live_cross) --realism-pass
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a139/duel-37.json"
+
+accept-a139-full: build
+	python3 -B tools/accept_a139.py --full --jobs $(A139_JOBS) $(if $(filter 1,$(STRICT)),--strict)

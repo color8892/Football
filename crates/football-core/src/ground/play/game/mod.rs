@@ -82,6 +82,9 @@ pub struct Options {
     /// Match decisions, execution and positioning calibrated for contact physics.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub match_tuning: bool,
+    /// Refine movement, ball control, shot and glove physics and charging decisions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub realism_pass: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -125,6 +128,7 @@ impl Stage {
 }
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.match_tuning |= self.realism_pass;
         self.contact_physics |= self.match_tuning;
         self.calibrated |= self.contact_physics;
         self.realistic_physics |= self.calibrated;
@@ -144,6 +148,7 @@ impl Default for Options {
             calibrated: false,
             contact_physics: false,
             match_tuning: false,
+            realism_pass: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -428,6 +433,7 @@ struct Match {
     calibrated: bool,
     contact_physics: bool,
     match_tuning: bool,
+    realism_pass: bool,
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -559,6 +565,7 @@ impl Match {
             calibrated: c.calibrated,
             contact_physics: c.contact_physics,
             match_tuning: c.match_tuning,
+            realism_pass: c.realism_pass,
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,
@@ -867,9 +874,10 @@ impl Match {
             let style = self.styles[team];
             let attack = self.owner.or(self.trial.map(|t| t.0)).unwrap_or(self.last) / f.n == team;
             let depth = p.dot(dir);
-            let press = style == Style::Press
-                || depth < -0.18 * f.z
-                || (style != Style::Counter && depth < 0.08 * f.z);
+            let step_up =
+                style == Style::Press && (!self.realism_pass || self.press_trigger(team, flat(p)));
+            let press =
+                step_up || depth < -0.18 * f.z || (style != Style::Counter && depth < 0.08 * f.z);
             let opposed = !attack && self.owner.is_some();
             // A settled carrier gets a runner on the line and, when closed
             // down, two teammates moving into open passing angles.
@@ -1139,7 +1147,7 @@ impl Match {
                 } else if !attack
                     && !self.held
                     && (press || dist < 5.)
-                    && (hunt[0] == i || style == Style::Press && hunt[1] == i)
+                    && (hunt[0] == i || step_up && hunt[1] == i)
                     && self.winded[i]
                 {
                     // Out of breath: stay goal-side and delay, don't dive in.
@@ -1147,22 +1155,28 @@ impl Match {
                 } else if !attack
                     && !self.held
                     && (press || dist < 5.)
-                    && (hunt[0] == i || style == Style::Press && hunt[1] == i)
+                    && (hunt[0] == i || step_up && hunt[1] == i)
                 {
-                    (
-                        "press",
-                        flat(p + v * 0.16)
-                            - dir
-                                * if style == Style::Press && depth < 0.
+                    if self.realism_pass
+                        && let Some(at) = self.jockey(i, flat(p), hunt[1] == i)
+                    {
+                        ("contain", at)
+                    } else {
+                        (
+                            "press",
+                            flat(p + v * 0.16)
+                                - dir
+                                    * if style == Style::Press && depth < 0.
                                     // Step out to anyone within shooting range.
                                     || depth < -f.z * 0.45
                                     || v.length() > 4.8
-                                {
-                                    0.
-                                } else {
-                                    2.35
-                                },
-                    )
+                                    {
+                                        0.
+                                    } else {
+                                        2.35
+                                    },
+                        )
+                    }
                 } else if let Some(spot) = self.wall_run(i, p) {
                     ("burst", spot)
                 } else if let Some(&(_, role, spot)) =
@@ -1209,7 +1223,12 @@ impl Match {
                     let lane = r.pos.x + (f.anchor(i).x * 0.6 - r.pos.x) * 0.3;
                     ("run", V::X * lane + dir * depth)
                 } else {
-                    let mut spot = f.shape(i, p, attack, style);
+                    let shape = if style == Style::Press && !attack && !step_up {
+                        Style::Balanced
+                    } else {
+                        style
+                    };
+                    let mut spot = f.shape(i, p, attack, shape);
                     if self.match_tuning && attack && matches!(style, Style::Press | Style::Counter)
                     {
                         spot = self.rest_defence(i, p, spot);
@@ -1501,11 +1520,21 @@ impl Match {
                         let taking = self.trial.is_some_and(|t| t.0 == id);
                         let gone =
                             self.owner.is_none() && self.last == id && self.tick < self.since + 48;
-                        if (taking || gone)
-                            && self.late.is_none()
-                            && rules::reckless(other, carrier)
-                            && other.pos.distance(flat(p)) > 0.56
-                        {
+                        let charge = || {
+                            let first = self.realism_pass
+                                && self.data.contacts.last().is_some_and(|c| {
+                                    c.player == i + j - id && self.tick.saturating_sub(c.tick) <= 24
+                                });
+                            rules::charge(
+                                other,
+                                carrier,
+                                p,
+                                self.realism_pass,
+                                self.owner == Some(id),
+                                first,
+                            )
+                        };
+                        if (taking || gone) && self.late.is_none() && charge() {
                             hit = Some((i + j - id, id, rules::closing(other, carrier)));
                             self.late = Some(Late {
                                 call: f.foul(id / f.n, carrier.pos),
@@ -1513,10 +1542,7 @@ impl Match {
                                 tick: self.tick,
                             });
                         }
-                        if self.owner == Some(id)
-                            && rules::reckless(other, carrier)
-                            && other.pos.distance(flat(p)) > 0.56
-                        {
+                        if self.owner == Some(id) && charge() {
                             hit = Some((i + j - id, id, rules::closing(other, carrier)));
                             foul = Some(f.foul(id / f.n, carrier.pos));
                             self.victim = Some(id);
@@ -1884,6 +1910,13 @@ impl Match {
                 && self.live_cross.is_none_or(|(id, _, _)| id != i)
             {
                 self.strike_service(i, hit, ball, request, spin, 28. * power)
+            } else if self.realism_pass
+                && self.tune_tempo()
+                && self.pilot[i].is_none()
+                && plan.kind == "pass"
+                && !i.is_multiple_of(f.n)
+            {
+                self.strike_service(i, hit, ball, request, spin, 18. * power)
             } else {
                 self.strike_ankle(i, hit, ball, request, spin)
             };

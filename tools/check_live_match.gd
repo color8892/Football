@@ -92,7 +92,9 @@ func run():
 	expect(header != null and header.outcome.events[-1].kind=="fulltime","missing completed replay")
 	if header != null:
 		var flags := OS.get_cmdline_user_args()
-		var tuned := flags.has("--match-tuning")
+		var realism := flags.has("--realism-pass")
+		expect(header.options.get("realism_pass", false) == realism, "wrong realism mode")
+		var tuned := realism or flags.has("--match-tuning")
 		expect(header.options.get("match_tuning", false) == tuned, "wrong tuning mode")
 		expect(header.options.get("contact_physics", false) == (tuned or flags.has("--contact-physics")), "wrong contact mode")
 		DirAccess.remove_absolute(game.saved)

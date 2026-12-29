@@ -4,7 +4,7 @@ fn fixture() -> Match {
     let mut m = Match::new(Options {
         size: 11,
         match_tuning: true,
-        seed: 42,
+        seed: 7,
         ..Default::default()
     });
     let p = F * (m.field.z - 12.);
@@ -123,13 +123,13 @@ fn strike(mut m: Match, kind: &'static str, aim: f32) -> (V, V, bool) {
         receiver: None,
     };
     let hit = ankle::Sweep {
-        foot: 0,
+        foot: m.players[1].active,
         normal: F,
         velocity: F * 7.,
     };
     m.kick_contact(ball, 1, plan, Some(hit));
     let (v, w) = (ball.linvel(), ball.angvel());
-    for _ in 0..120 {
+    for _ in 0..240 {
         flight::prepare(&mut world.bodies[id]);
         world.step();
         let p = world.bodies[id].translation();
@@ -201,4 +201,127 @@ fn ankle_and_free_flight_show_more_misses_when_rushed() {
     let rushed = hits(true, true);
     println!("A127 on frame from 12 m /128: clean {clean}, rushed {rushed}, A123 rushed {old}");
     assert!(clean > 90 && rushed > 0 && rushed + 16 < clean && rushed < old);
+}
+
+fn attempt(distance: f32, foot: usize) -> Match {
+    let mut m = fixture();
+    m.realism_pass = true;
+    let p = F * (m.field.z - distance);
+    m.sight.0 = p + UP * R;
+    m.players[1] = Runner::new(p - F * 0.30, F, foot);
+    m
+}
+
+#[test]
+fn preference_is_mirrored_and_survives_half_time_in_both_sizes() {
+    for n in [7, 11] {
+        let mut pitch = Match::new(Options {
+            size: n,
+            realism_pass: true,
+            ..Default::default()
+        })
+        .field;
+        for i in 0..n {
+            let foot = pitch.preferred_boot(i);
+            assert_eq!(pitch.preferred_boot(i + n), foot);
+            pitch.half = 1;
+            assert_eq!(pitch.preferred_boot(i), foot);
+            pitch.half = 0;
+        }
+        assert!((1..n).any(|i| pitch.preferred_boot(i) == 0));
+        assert!((1..n).any(|i| pitch.preferred_boot(i) == 1));
+    }
+}
+
+#[test]
+fn actual_striking_boot_controls_swing_even_on_noise_free_attempts() {
+    let mut m = attempt(20., 0);
+    m.noise = Noise::new(0);
+    let (dir, v, y) = m.shot_execution(1, m.sight.0, F, 26., 3., 1);
+    assert_eq!((dir, v, y), (F, 26., 3.));
+    m.players[1].active = 1;
+    let (d, s, h) = sample(&m);
+    assert_eq!(d, dir);
+    assert!((s / v - 0.89).abs() < 1e-5 && (h / y - s / v).abs() < 1e-5);
+    m.sight.0 += V::X * 0.30;
+    let (_, crossed, _) = sample(&m);
+    assert!(crossed < s);
+    m.players[12].pos = m.players[1].pos + F * 0.5;
+    m.players[1].toes[1].y += 0.2;
+    let (_, pressed, _) = sample(&m);
+    assert!(pressed < crossed && pressed >= v * 0.75);
+}
+
+#[test]
+fn weak_foot_and_range_widen_both_launch_angles() {
+    let spread = |distance, foot| {
+        let mut m = attempt(distance, foot);
+        let (mut yaw, mut pitch) = (0., 0.);
+        for seed in 1..=9 {
+            m.noise = Noise::new(seed);
+            for tick in 120..152 {
+                m.tick = tick;
+                let (d, v, h) = m.shot_execution(1, m.sight.0, F, 26., 3., foot);
+                assert!(v > 0. && v.hypot(h) <= 26_f32.hypot(3.) + 1e-5);
+                yaw += d.x.atan2(d.dot(F)).powi(2);
+                pitch += (h.atan2(v) - 3f32.atan2(26.)).powi(2);
+            }
+        }
+        ((yaw / 288.).sqrt(), (pitch / 288.).sqrt())
+    };
+    let close = spread(8., 1);
+    let far = spread(20., 1);
+    let weak = spread(20., 0);
+    assert!(far.0 > close.0 * 2. && far.1 > close.1 * 2.);
+    assert!(weak.0 > far.0 * 1.3 && weak.1 > far.1 * 1.3);
+    println!("A132 yaw/pitch RMS (rad): 8 m {close:.4?}, 20 m {far:.4?}, weak 20 m {weak:.4?}");
+}
+
+#[test]
+fn finishing_profile_preserves_manual_aim_and_manual_passes() {
+    let run = |new, pilot, kind| {
+        let mut m = attempt(18., 0);
+        m.realism_pass = new;
+        if pilot {
+            m.pilot[1] = Some(Command {
+                act: if kind == "shot" { Act::Shot } else { Act::Pass },
+                ..Default::default()
+            });
+        }
+        strike(m, kind, 2.3)
+    };
+    for (pilot, kind) in [(true, "shot"), (true, "pass")] {
+        assert_eq!(run(true, pilot, kind), run(false, pilot, kind));
+    }
+    assert_ne!(run(true, false, "shot").0, run(false, false, "shot").0);
+}
+
+#[test]
+fn paired_ankle_impulses_and_rapier_flight_from_eighteen_metres() {
+    let trials = |new, foot| {
+        let mut hits = 0;
+        let mut speed = 0.;
+        for seed in 1..=9 {
+            for tick in 120..124 {
+                for aim in [-2.3, 2.3] {
+                    let mut m = attempt(18., foot);
+                    m.realism_pass = new;
+                    m.tick = tick;
+                    m.noise = Noise::new(seed);
+                    let (v, _, on) = strike(m, "shot", aim);
+                    hits += usize::from(on);
+                    speed += v.length();
+                }
+            }
+        }
+        (hits, speed / 72.)
+    };
+    let old = trials(false, 0);
+    let strong = trials(true, 1);
+    let weak = trials(true, 0);
+    println!(
+        "A132 18 m on frame /72, mean m/s: A131 {old:.2?}, strong {strong:.2?}, weak {weak:.2?}"
+    );
+    assert!(old.0 > strong.0 && strong.0 > weak.0 && weak.0 > 0);
+    assert!(strong.1 > weak.1 + 1.);
 }

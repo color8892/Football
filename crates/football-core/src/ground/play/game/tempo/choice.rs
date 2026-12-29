@@ -24,6 +24,27 @@ impl Match {
         {
             return wait.min(84);
         }
+        if self.realism_pass
+            && !closing
+            && self.roles[i] == "shield"
+            && self.field.z - r.pos.dot(self.field.dir(team)) > 21.
+        {
+            // A marker already behind a set body can be held off until
+            // a forward lane opens. An approaching challenge cancels this.
+            return wait + HZ;
+        }
+        if self.realism_pass && wait >= 180 {
+            // Keep advancing until a defender can engage. Re-evaluate on
+            // every touch so this budget shrinks as soon as the press moves.
+            if closing && gap < 2.5 {
+                return wait.min(300);
+            }
+            let speed = r.vel.dot(self.field.dir(team)).max(0.);
+            let space = (gap - 1.8).clamp(0., 5.);
+            let advancing = (space * speed * 24.).min(210.) as u32;
+            let scan = (space * 50.).min(105.) as u32;
+            return wait + advancing + scan;
+        }
         if wait < 180 {
             return if wait == 66 { HZ } else { wait };
         }
@@ -89,6 +110,69 @@ pub(super) struct Possession {
 }
 
 impl Possession {
+    /// Extra value of a pass after the receiver has moved and the opponent
+    /// has had time to turn. A late tackle behind the ball should not count
+    /// as coverage of the entire passing lane.
+    pub(super) fn transfer(&self, m: &Match, j: usize, p: V, target: V, lane: f32) -> Option<f32> {
+        let team = j / m.field.n;
+        let gap = target - p;
+        let distance = gap.length();
+        let dir = gap.normalize_or_zero();
+        let progress = gap.dot(m.field.dir(team));
+        let diagonal = p.x * target.x < 0. && gap.x.abs() > 12. && progress > -4.;
+        let run = progress > 7. && m.players[j].vel.dot(dir) > 1.5;
+        let facing = self.facing.dot(dir);
+        let returning = self.source == Some(j) && progress < 4.;
+        let urgent = self.pressed || self.breaking;
+        if !urgent && !run {
+            // Give a third player time to appear instead of bouncing the
+            // first touch back to its sender or playing blind across goal.
+            if (returning && self.age < 3 * HZ)
+                || (self.age < 2 * HZ && !diagonal && progress < 6.)
+                || (facing < -0.25 && self.age < 3 * HZ)
+            {
+                return None;
+            }
+        }
+        // A runner accelerating through a gap has an advantage over a
+        // defender coming across. A blind return requires more separation.
+        let required = if urgent { 0.45 } else { 0.85 }
+            + if distance > 15. { 0.40 } else { 0. }
+            + if facing < -0.25 { 0.35 } else { 0. };
+        if lane < required && !(self.breaking && run) {
+            return None;
+        }
+        let speed = (6. + 0.55 * distance).min(18.) * 0.81;
+        let mut margin = 5_f32;
+        for k in m.field.ids(1 - team) {
+            let opponent = m.players[k];
+            let offset = opponent.pos - p;
+            let along = offset.dot(dir);
+            if along < 0.5 || along > distance + 4. {
+                continue;
+            }
+            let at = along.min(distance);
+            let time = at / speed + 0.08;
+            let intercept = offset + opponent.vel * time.min(0.48);
+            let on_lane = dir * intercept.dot(dir).clamp(0., distance);
+            let miss = intercept.distance(on_lane) - 2.5 * (time - 0.25).max(0.);
+            margin = margin.min(miss);
+        }
+        if margin < (if urgent { 0.20 } else { 0.75 }) {
+            return None;
+        }
+        // A diagonal is useful when it escapes the pressure line. Reward
+        // width only when the space on the far side is actually open.
+        let switch = if diagonal && margin > 2. && lane > 1.5 {
+            2. + (distance - 13.).max(0.) * 0.3
+        } else {
+            0.
+        };
+        let breakaway = if self.breaking && run { 4. } else { 0. };
+        let blind = (0.15 - facing).max(0.) * 2.;
+        Some(switch + breakaway + margin.min(3.) - blind)
+    }
+
     pub(super) fn new(m: &Match, i: usize, p: V, nearest: f32) -> Self {
         let team = i / m.field.n;
         let r = m.players[i];
@@ -320,5 +404,91 @@ mod tests {
         m.pilot[1] = None;
         m.match_tuning = false;
         assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(2));
+    }
+
+    #[test]
+    fn a_clean_diagonal_can_escape_to_the_other_flank() {
+        let mut m = game();
+        m.tick = m.since + 3 * HZ;
+        let p = V::X * 12.;
+        m.players[1].pos = p;
+        m.players[2].pos = -p;
+        assert_eq!(m.tempo_plan(1, p, outlet()).kind, "carry");
+        m.realism_pass = true;
+        assert_eq!(m.tempo_plan(1, p, outlet()).receiver, Some(2));
+        m.players[12].pos = V::ZERO;
+        assert_eq!(m.tempo_plan(1, p, outlet()).kind, "carry");
+    }
+
+    #[test]
+    fn moving_screen_reaches_the_lane_before_a_slow_pass() {
+        let mut m = game();
+        m.realism_pass = true;
+        m.tick = m.since + 3 * HZ;
+        let d = m.field.dir(0);
+        let choice = Possession::new(&m, 1, V::ZERO, 8.);
+        let target = d * 15.;
+        m.players[12].pos = d * 8. + V::X * 3.;
+        m.players[12].vel = -V::X * 4.;
+        assert!(choice.transfer(&m, 2, V::ZERO, target, 1.5).is_none());
+        m.players[12].vel = V::X * 4.;
+        assert!(choice.transfer(&m, 2, V::ZERO, target, 1.5).is_some());
+    }
+
+    #[test]
+    fn counter_run_and_emergency_pass_can_bypass_settling_time() {
+        let mut m = game();
+        m.realism_pass = true;
+        let d = m.field.dir(0);
+        m.players[12].pos = -V::X * 0.8;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(2));
+        m.players[12].pos = -V::X * 8.;
+        m.styles[0] = Style::Counter;
+        m.won = Some(m.tick - 6);
+        m.players[3].pos = d * 11.;
+        m.players[3].vel = d * 3.;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(3));
+    }
+
+    #[test]
+    fn attacking_the_open_space_is_interrupted_by_an_approaching_defender() {
+        let mut m = game();
+        m.realism_pass = true;
+        let d = m.field.dir(0);
+        m.players[1].vel = d * 3.;
+        let carry = m.patience(1, V::ZERO, false);
+        assert!(carry > 400);
+        m.players[12].pos = d * 4.;
+        m.players[12].vel = -d * 4.;
+        let approaching = m.patience(1, V::ZERO, false);
+        assert!(approaching < carry);
+        m.players[12].pos = d * 2.;
+        let challenge = m.patience(1, V::ZERO, false);
+        assert!(challenge < approaching && challenge <= 300);
+        m.players[12].vel = d * 5.;
+        assert!(m.patience(1, V::ZERO, false) > challenge);
+        m.players[12].pos = d * 0.9;
+        assert!(m.patience(1, V::ZERO, false) <= 72);
+        assert_eq!(m.patience(1, V::ZERO, true), 24);
+    }
+
+    #[test]
+    fn ordinary_pass_correction_does_not_double_compensate_the_boot() {
+        let mut m = game();
+        m.sight.1 = m.field.dir(0) * 3.;
+        let p = V::ZERO;
+        let old = m.release_target(1, p, outlet());
+        m.realism_pass = true;
+        let aimed = m.release_target(1, p, outlet());
+        assert!(aimed.target.z.abs() < old.target.z.abs() && aimed.target.z != 0.);
+        m.pilot[1] = Some(Command::default());
+        assert_eq!(m.release_target(1, p, outlet()).target, outlet().target);
+        m.pilot[1] = None;
+        let cross = Plan {
+            kind: "cross",
+            ..outlet()
+        };
+        assert_eq!(m.tempo_plan(1, p, cross).kind, "cross");
+        assert_eq!(m.release_target(1, p, cross).target, cross.target);
     }
 }

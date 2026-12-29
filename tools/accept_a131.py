@@ -117,7 +117,11 @@ def match(seed, seconds, blue, red, match_tuning):
         "target/release/football-cli", "--match", "11", flag,
         "--seconds", str(seconds), "--seed", str(seed), "--blue", blue, "--red", red,
     ], timeout=300)
-    game = json.loads(raw)
+    return match_result(json.loads(raw), seconds)
+
+
+def match_result(game, seconds):
+    """Shared full-match validation for current and subsequent tuning passes."""
     stats = measure(game, seconds)
     hits = game["contacts"]
     stats["chest_controls"] = sum(c["action"] == "chest" for c in hits)

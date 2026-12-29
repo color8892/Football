@@ -59,7 +59,9 @@ func start() -> void:
 	var args := PackedStringArray(["--live","--match",str(size),"--seconds",str(seconds),
 		"--seed",str(seed_value),"--blue","wide","--red","balanced"])
 	var flags := OS.get_cmdline_user_args()
-	if flags.has("--match-tuning"):
+	if flags.has("--realism-pass"):
+		args.append("--realism-pass")
+	elif flags.has("--match-tuning"):
 		args.append("--match-tuning")
 	elif flags.has("--contact-physics") or (not wing.is_empty() and not flags.has("--a115")):
 		args.append("--contact-physics")

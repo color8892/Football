@@ -98,7 +98,14 @@ impl Match {
                 let target = f.clamp(lead(self.players[j], p));
                 let gap = target - p;
                 let dist = gap.length();
-                if !(3.5..22.).contains(&dist) {
+                // A clear diagonal to the opposite side is worth looking
+                // beyond the usual short outlet radius.
+                let range = if self.realism_pass && choice.is_some() && target.x * p.x < 0. {
+                    26.
+                } else {
+                    22.
+                };
+                if !(3.5..range).contains(&dist) {
                     return None;
                 }
                 let lane = f.lane(p, target, team, &self.players);
@@ -116,7 +123,12 @@ impl Match {
                 }
                 let forward = gap.dot(d);
                 let bias = if let Some(ref timing) = choice {
-                    timing.outlet(j, gap, forward, space, lane)?
+                    let value = timing.outlet(j, gap, forward, space, lane)?;
+                    if self.realism_pass {
+                        value + timing.transfer(self, j, p, target, lane)?
+                    } else {
+                        value
+                    }
                 } else {
                     0.
                 };
@@ -172,7 +184,14 @@ impl Match {
         let lateral = flat(self.sight.1) - way * self.sight.1.dot(way);
         let residual = lateral - lateral.clamp_length_max(2.2) * 0.68;
         let travel = delta.length() / (6. + 0.55 * delta.length()).clamp(7., 18.);
-        let aim = target - residual.clamp_length_max(1.75) * travel;
+        // The contact-aware swing now accounts for the incoming velocity
+        // itself. Only anticipate the residual beyond its limited adjustment.
+        let correction = if self.realism_pass && self.tune_tempo() {
+            0.20
+        } else {
+            1.
+        };
+        let aim = target - residual.clamp_length_max(1.75) * travel * correction;
         plan.target += (aim - plan.target).clamp_length_max(2.6);
         plan
     }

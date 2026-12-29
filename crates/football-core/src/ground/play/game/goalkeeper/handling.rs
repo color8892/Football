@@ -17,6 +17,43 @@ pub(in super::super) fn push(r: Runner, target: V, eta: f32, fit: f32, age: u32)
     if age >= 18 || !(DT..0.55).contains(&eta) {
         return 0.;
     }
+    loaded_push(r, target, eta, fit, 11.5)
+}
+
+/// Low shots leave less time for a step before the trunk goes down. A
+/// planted foot builds force then unloads over a single 200 ms stance.
+pub(in super::super) fn save_push(r: Runner, target: V, eta: f32, fit: f32, age: u32) -> f32 {
+    if target.y >= 1.45 {
+        return push(r, target, eta, fit, age);
+    }
+    if age >= 24 || !(DT..0.55).contains(&eta) {
+        return 0.;
+    }
+    let phase = (age as f32 + 0.5) / 24.;
+    let load = (phase * 5.).min(1.).min((1. - phase) * 4.);
+    let low = (1. - target.y / 1.45).clamp(0., 1.);
+    loaded_push(r, target, eta, fit, (12. + 4. * low) * load)
+}
+
+/// Use the existing speed- and arm-limited diving pose for a low free
+/// shot. Only commit after the ball enters the final approach and can
+/// still be met in front of the keeper. This does not award a touch.
+pub(in super::super) fn low_dive(r: Runner, p: V, v: V, dir: V, target: V) -> bool {
+    let closing = -v.dot(dir);
+    if closing < 4. || target.y > 0.50 {
+        return false;
+    }
+    let eta = ((p - r.pos).dot(dir) - 0.44) / closing;
+    if !(-0.06..=0.38).contains(&eta) || (p - r.pos).dot(dir) <= 0. {
+        return false;
+    }
+    let t = eta.max(0.);
+    let gap = (target.x - r.pos.x - r.vel.x * t).abs();
+    // Side lean, shoulder and arm, plus travel during ground contact.
+    gap <= 1.20 + 0.5 * 14. * r.balance * t * t
+}
+
+fn loaded_push(r: Runner, target: V, eta: f32, fit: f32, acceleration: f32) -> f32 {
     let gap = target.x - r.pos.x;
     // The upper palm cannot simultaneously cover maximum height and width.
     let height = ((target.y - 1.28) / 1.3).clamp(-1., 1.);
@@ -33,7 +70,7 @@ pub(in super::super) fn push(r: Runner, target: V, eta: f32, fit: f32, age: u32)
         .filter(|foot| foot.y <= FLOOR + 0.055)
         .map(|foot| ((r.pos.x - foot.x) * side / 0.15).clamp(0., 1.))
         .fold(0., f32::max);
-    let force = 11.5 * support * r.balance * fit;
+    let force = acceleration * support * r.balance * fit;
     let room = (5.8 * fit - r.vel.x * side).max(0.);
     side * (force * DT).min(shortage / eta).min(room)
 }
@@ -57,6 +94,48 @@ pub(in super::super) enum Handling {
 }
 
 impl Glove {
+    /// Resolve a shot only after a swept glove hit. The existing grip
+    /// calculation still decides catches, spills and fingertip deflections.
+    /// A braced palm can yield and turn a parry away from the keeper's body.
+    pub(in super::super) fn save(
+        &self,
+        can_hold: bool,
+        punch: bool,
+        offset: V,
+        dir: V,
+    ) -> Handling {
+        let contact = self.handle(can_hold, punch);
+        if !matches!(contact, Handling::Parry(_)) || self.incoming.dot(dir) >= -2. {
+            return contact;
+        }
+        let n = self.normal;
+        let hand = self.hand.clamp_length_max(10.);
+        let incident = self.incoming - hand;
+        let closing = -incident.dot(n);
+        let incidence = closing / incident.length().max(0.01);
+        let backing = self.support.clamp(0., 1.);
+        let purchase = ((incidence - 0.54) / 0.36).clamp(0., 1.) * backing;
+        let two_hands = ((0.45 - self.far_distance) / 0.18).clamp(0., 1.);
+        // Wrist compression removes normal rebound. A withdrawing hand
+        // absorbs more, while an unsupported arm folds under a hard shot.
+        let mass = 1.4 + backing * (2.6 + two_hands);
+        let bounce = 0.22 + 0.10 * purchase;
+        let impulse = |axis: V| {
+            let relative = incident + self.spin.cross(-R * axis);
+            header::contact_impulse(relative, axis, bounce, mass)
+        };
+        let passive = impulse(n);
+        // The wrist can angle the pad by at most ~17 degrees. Limit the
+        // extra impulse (N s) separately so faster shots cannot grant the
+        // arm unlimited leverage. Central contact has no preferred side.
+        let side = (offset.x / 0.32).clamp(-1., 1.);
+        let lateral = V::X - n * n.x;
+        let pad = (n + lateral * (0.30 * side * purchase)).normalize_or(n);
+        let turn = (impulse(pad) - passive).clamp_length_max(1.65 * purchase);
+        let velocity = self.incoming + (passive + turn) / MASS;
+        Handling::Parry(velocity.clamp_length_max(self.incoming.length() + hand.length() * 0.65))
+    }
+
     /// Incidence and the support of the other palm at the *impact fraction*
     /// decide whether the hand can trap the shot. Finger edges have less
     /// effective mass and retain most of the incoming tangential speed.
@@ -205,5 +284,153 @@ mod tests {
             panic!()
         };
         assert!(still.z > soft.z && soft.z > 0.);
+    }
+
+    #[test]
+    fn low_push_builds_and_unloads_once_and_requires_the_far_foot() {
+        let mut r = keeper();
+        let target = V::X * 2. + UP * 0.17;
+        let peak = save_push(r, target, 0.3, 1., 9);
+        assert!(peak > push(r, target, 0.3, 1., 9));
+        assert!(save_push(r, target, 0.3, 1., 0) < peak);
+        assert!(save_push(r, target, 0.3, 1., 23) < peak);
+        assert_eq!(save_push(r, target, 0.3, 1., 24), 0.);
+        assert!(save_push(r, target, 0.3, 0.5, 9) < peak);
+        r.toes[1].y += 0.2;
+        assert_eq!(save_push(r, target, 0.3, 1., 9), 0.);
+        assert_eq!(save_push(r, -V::X * 2. + UP * 0.17, 0.3, 1., 9), -peak);
+    }
+
+    #[test]
+    fn dive_needs_a_low_reachable_inbound_trajectory() {
+        let r = keeper();
+        for d in [V::Z, -V::Z] {
+            let target = d * 0.44 + UP * 0.17;
+            let p = target + d * 4.;
+            let v = -d * 20.;
+            assert!(low_dive(r, p, v, d, target));
+            assert!(!low_dive(r, p, -v, d, target));
+            assert!(!low_dive(r, p, v, d, target + UP));
+            assert!(!low_dive(r, p, v, d, target + V::X * 3.));
+            assert!(!low_dive(r, p + d * 6., v, d, target));
+            assert!(!low_dive(r, -p, v, d, target));
+        }
+    }
+
+    fn parry(g: &Glove, x: f32) -> V {
+        let Handling::Parry(v) = g.save(false, false, V::X * x, V::Z) else {
+            panic!("expected a loose parry");
+        };
+        v
+    }
+
+    #[test]
+    fn wrist_turn_is_mirrored_and_has_a_finite_impulse_budget() {
+        let mut g = gloves();
+        for speed in [9., 21., 39.] {
+            g.incoming = -V::Z * speed;
+            let straight = parry(&g, 0.);
+            let right = parry(&g, 0.55);
+            let left = parry(&g, -0.55);
+            assert_eq!(left.x, -right.x);
+            assert!(right.x > 0. && right.z > 0. && straight.x == 0.);
+            assert!((right - straight).length() * MASS <= 1.65001);
+            assert!(right.length() < speed);
+        }
+        g.support = 0.;
+        assert_eq!(parry(&g, 0.55), parry(&g, 0.));
+        assert!(parry(&g, 0.).z < 0.);
+    }
+
+    #[test]
+    fn yielding_wrist_softens_rebound_without_upgrading_a_tip() {
+        let mut g = gloves();
+        let Handling::Parry(old) = g.handle(false, false) else {
+            panic!()
+        };
+        let still = parry(&g, 0.);
+        g.hand.z = -1.;
+        assert!(parry(&g, 0.).z < still.z && still.z < old.z);
+        assert!(matches!(
+            g.save(true, false, V::ZERO, V::Z),
+            Handling::Catch
+        ));
+        g.normal = V::new(0.91, 0., 0.414).normalize();
+        let Handling::Tip(v) = g.save(true, false, V::X, V::Z) else {
+            panic!()
+        };
+        assert!(v.z < -10.);
+    }
+
+    // Send a rolling shot through the real pose and contact loop. The
+    // keeper stands still laterally here to isolate the timed hand reach.
+    fn roller(enabled: bool, x: f32, steps: u32) -> Match {
+        let mut m = Match::new(Options {
+            size: 11,
+            realistic_physics: true,
+            contact_physics: true,
+            match_tuning: true,
+            realism_pass: enabled,
+            ..Options::default()
+        });
+        m.last = 9;
+        let d = m.field.dir(1);
+        let root = -d * (m.field.z - 3.);
+        m.players[11] = Runner::new(root, d, 0);
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let ball = &mut world.bodies[id];
+        let v = -d * 18.;
+        ball.set_linvel(v, true);
+        for frame in 0..steps {
+            m.tick = 120 + frame;
+            let p = root + V::X * x + d * ((steps - frame) as f32 * DT * 18.) + UP * R;
+            let old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+            m.reach(p, v);
+            ball.set_translation(p + v * DT, true);
+            assert!(m.contacts(ball, p, &old).is_none());
+            if !m.data.contacts.is_empty() {
+                break;
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn early_dive_reaches_a_roller_only_on_a_real_swept_glove_hit() {
+        for x in [-0.55, 0.55] {
+            let m = roller(true, x, 48);
+            assert_eq!(m.data.contacts.len(), 1);
+            let hit = m.data.contacts[0];
+            assert!(
+                hit.part.ends_with("glove") && hit.action == "parry",
+                "{hit:?}"
+            );
+            assert!(
+                (V::from_array(hit.ball).distance(V::from_array(hit.center)) - R - 0.095).abs()
+                    < 1e-4
+            );
+            assert!(hit.fraction > 0. && hit.fraction < 1.);
+            assert!(!m.held && m.owner.is_none());
+            // An upright brace can still graze this ball. Dropping
+            // the shoulder brings the glove lower for firmer contact.
+            let brace = roller(false, x, 48);
+            let old = brace.data.contacts[0];
+            assert!(
+                old.part.ends_with("glove") && hit.center[1] < old.center[1],
+                "{hit:?} vs {old:?}"
+            );
+            let dir = m.field.dir(1);
+            let outgoing = V::from_array(hit.after).dot(dir);
+            assert!(
+                outgoing > V::from_array(old.after).dot(dir),
+                "{hit:?} vs {old:?}"
+            );
+            let late = roller(true, x, 8);
+            // At point blank range a boot may still graze the shot,
+            // but the hands must not teleport down in eight ticks.
+            assert!(late.data.contacts.iter().all(|h| h.part.ends_with("boot")));
+            assert!(!late.held);
+            assert!(roller(true, x * 5., 48).data.contacts.is_empty());
+        }
     }
 }

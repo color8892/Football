@@ -8,6 +8,30 @@ const SEPARATION: f32 = R + 0.095;
 
 impl Glove {
     pub(in super::super) fn high(&self, arm: V, palms: V, contest: f32, ready: bool) -> Handling {
+        self.resolve_high(arm, palms, None, contest, ready)
+    }
+
+    /// Both hand velocities come from this tick's sweep. Never move a
+    /// collider to manufacture a contact with a ball beyond either glove.
+    pub(in super::super) fn claim(
+        &self,
+        arm: V,
+        palms: V,
+        other_velocity: V,
+        contest: f32,
+        ready: bool,
+    ) -> Handling {
+        self.resolve_high(arm, palms, Some(other_velocity), contest, ready)
+    }
+
+    fn resolve_high(
+        &self,
+        arm: V,
+        palms: V,
+        other_velocity: Option<V>,
+        contest: f32,
+        ready: bool,
+    ) -> Handling {
         let n = self.normal;
         let hand = self.hand.clamp_length_max(10.);
         let relative = self.incoming - hand;
@@ -38,9 +62,33 @@ impl Glove {
             // Resolve the spin at the second palm as well: spin about the
             // first contact normal is invisible at that point alone.
             let far_n = (n * SEPARATION - palms).normalize_or(n);
-            let far_surface = relative + self.spin.cross(-R * far_n);
-            let load = surface.length().max(far_surface.length());
-            let capacity = (10. + 11. * brace) * (1. - 0.24 * stretch);
+            let limit = (10. + 11. * brace) * (1. - 0.24 * stretch);
+            let (load, capacity) = if let Some(other) = other_velocity {
+                let other = other.clamp_length_max(10.);
+                let far_surface = self.incoming - other + self.spin.cross(-R * far_n);
+                // A centred ball shares its kinetic load across the two
+                // palms. Near the edge one hand has to take the larger load.
+                let centre = (1. - 2. * (between / spacing - 0.5).abs()).clamp(0., 1.);
+                let cover =
+                    centre * (1. - ((self.far_distance - SEPARATION) / 0.03).clamp(0., 1.) * 0.65);
+                let peak = surface.length_squared().max(far_surface.length_squared());
+                let shared = (surface.length_squared() + far_surface.length_squared()) * 0.5;
+                let load = (peak - cover * (peak - shared)).sqrt();
+                // As the elbows give, the pair can move back with the
+                // incoming ball. A second hand moving away from the first
+                // loses that extra stroke and lets the ball slip through.
+                let opening = (other - hand).dot(palms / spacing).max(0.);
+                // A spinning ball can roll through a static grip. Opposite
+                // surface velocities consume some of the available friction.
+                let shear = ((surface - far_surface).length_squared() / 100.).min(1.);
+                let together = (1. - opening / 3.).clamp(0., 1.) * (1. - 0.60 * shear);
+                let stroke = (0.55 - 0.24 * stretch) * cover * together * brace;
+                let capacity = limit * (1. + stroke).sqrt() * (0.75 + 0.25 * together);
+                (load, capacity)
+            } else {
+                let far_surface = relative + self.spin.cross(-R * far_n);
+                (surface.length().max(far_surface.length()), limit)
+            };
             if brace >= 0.42 && load <= capacity {
                 return Handling::Catch;
             }
@@ -73,6 +121,56 @@ mod tests {
             support: 1.,
         };
         (glove, palms)
+    }
+
+    #[test]
+    fn coupled_palms_absorb_together_but_opening_the_far_hand_spills() {
+        let (g, palms) = two_hands(23.);
+        let arm = V::Z * 0.4;
+        assert!(matches!(g.high(arm, palms, 0., true), Handling::Spill(_)));
+        assert!(matches!(
+            g.claim(arm, palms, V::ZERO, 0., true),
+            Handling::Catch
+        ));
+        assert!(matches!(
+            g.claim(arm, palms, V::X * 3., 0., true),
+            Handling::Spill(_)
+        ));
+        assert!(matches!(
+            g.claim(arm, palms, V::ZERO, 0.75, true),
+            Handling::Fist(_)
+        ));
+        assert!(matches!(
+            g.claim(arm, palms, V::ZERO, 0., false),
+            Handling::Tip(_)
+        ));
+    }
+
+    #[test]
+    fn following_the_flight_with_both_hands_cannot_cancel_imbalance_or_spin() {
+        let (mut g, palms) = two_hands(27.);
+        let arm = V::Z * 0.4;
+        let withdraw = -V::Z * 4.;
+        g.hand = withdraw;
+        assert!(matches!(
+            g.claim(arm, palms, withdraw, 0., true),
+            Handling::Catch
+        ));
+        assert!(matches!(
+            g.claim(arm, palms, -withdraw, 0., true),
+            Handling::Spill(_)
+        ));
+        g.spin = g.normal * 90.;
+        assert!(matches!(
+            g.claim(arm, palms, withdraw, 0., true),
+            Handling::Spill(_)
+        ));
+        g.spin = V::ZERO;
+        g.support = 0.3;
+        assert!(matches!(
+            g.claim(arm, palms, withdraw, 0., true),
+            Handling::Spill(_)
+        ));
     }
 
     #[test]
@@ -151,8 +249,13 @@ mod tests {
     // A cross moves through the actual two glove spheres within a physics
     // step. Change the lateral error, relative pace or contact history only.
     fn crossing(x: f32, speed: f32, bump: bool, enhanced: bool) -> Match {
+        crossing_mode(x, speed, bump, enhanced, false)
+    }
+
+    fn crossing_mode(x: f32, speed: f32, bump: bool, enhanced: bool, realism_pass: bool) -> Match {
         let mut m = Match::new(Options {
             size: 11,
+            realism_pass,
             realistic_physics: true,
             contact_physics: enhanced,
             ..Options::default()
@@ -198,6 +301,33 @@ mod tests {
             assert!(hit.fraction > 0. && hit.fraction < 1.);
         }
         m
+    }
+
+    #[test]
+    fn realism_claim_requires_a_sweep_and_two_supported_palms() {
+        let previous = crossing_mode(0., 22., false, true, false);
+        let live = crossing_mode(0., 22., false, true, true);
+        let before = &previous.data.contacts[0];
+        let after = &live.data.contacts[0];
+        assert_eq!(before.ball, after.ball);
+        assert_eq!(before.fraction, after.fraction);
+        assert_eq!((before.action, after.action), ("parry", "catch"));
+        for (x, bump, expected) in [
+            (0., false, Some("catch")),
+            (0., true, Some("parry")),
+            (0.12, false, Some("punch")),
+            (0.36, false, None),
+        ] {
+            let m = crossing_mode(x, 14., bump, true, true);
+            let hit = m.data.contacts.first();
+            assert_eq!(hit.map(|c| c.action), expected);
+            assert_eq!(m.held, expected == Some("catch"));
+            assert_eq!(m.owner.is_some(), m.held);
+            if bump {
+                assert!(m.loose);
+                assert_eq!(m.data.mechanics.full.unwrap().aerial_spills, 1);
+            }
+        }
     }
 
     #[test]

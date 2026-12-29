@@ -1,4 +1,5 @@
 use super::*;
+mod settle;
 use goalkeeper::handling::{self, Glove, Handling};
 
 /// Control available at the instant of a deliberate kick or header.
@@ -243,7 +244,11 @@ impl Match {
                     let eta = ((p - r.pos).dot(dir) - 0.44) / -v.dot(dir);
                     if let Some(age) = self.tick.checked_sub(react) {
                         let fit = self.data.fitness[i].capacity();
-                        let push = handling::push(*r, target, eta, fit, age);
+                        let push = if self.realism_pass {
+                            handling::save_push(*r, target, eta, fit, age)
+                        } else {
+                            handling::push(*r, target, eta, fit, age)
+                        };
                         if push != 0. {
                             r.vel.x += push;
                             if k.last_push != Some(react) {
@@ -258,7 +263,16 @@ impl Match {
                     base,
                     target,
                     dir,
-                    if dive {
+                    if dive
+                        || (self.realism_pass
+                            && active
+                            && high.is_none()
+                            && reads[team].is_none()
+                            && self.jump[i].is_none()
+                            && self.owner.is_none()
+                            && self.pilot[i].is_none()
+                            && handling::low_dive(*r, p, v, dir, target))
+                    {
                         Reach::Dive
                     } else if self.match_tuning && high.is_some() && v.y < -1. {
                         Reach::Cradle(v - r.vel)
@@ -617,7 +631,20 @@ impl Match {
                     if high {
                         let chest = old[i].points[1].lerp(rig.points[1], first);
                         let shoulder = chest + side(r.face) * sign(j - 5) * 0.19;
-                        glove.high(center - shoulder, far - center, self.contest(i), ready)
+                        if self.realism_pass {
+                            let far_velocity = (rig.points[other] - old[i].points[other]) / DT;
+                            glove.claim(
+                                center - shoulder,
+                                far - center,
+                                far_velocity,
+                                self.contest(i),
+                                ready,
+                            )
+                        } else {
+                            glove.high(center - shoulder, far - center, self.contest(i), ready)
+                        }
+                    } else if self.realism_pass {
+                        glove.save(catch, crowd || high_save, p - r.pos, f.dir(team))
                     } else {
                         glove.handle(catch, crowd || high_save)
                     }
@@ -774,6 +801,21 @@ impl Match {
                 let ankle = (speed - r.vel).clamp_length_max(45. * since);
                 let surface = v + ball.angvel().cross(arm) - r.vel - ankle;
                 out = v + header::contact_impulse(surface, n, 0.12, 3.) / MASS;
+            }
+            if self.realism_pass && (3..=4).contains(&j) {
+                out = self.settle_boot(
+                    i,
+                    action,
+                    settle::Boot {
+                        point: p,
+                        normal: n,
+                        speed,
+                        incoming: v,
+                        spin: ball.angvel(),
+                        fraction: first,
+                    },
+                    out,
+                );
             }
             self.headed = match action {
                 "header" => Some(team),

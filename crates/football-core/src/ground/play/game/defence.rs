@@ -1,4 +1,5 @@
 use super::*;
+mod shot_line;
 /// Pressure and marking assignments in open play.
 #[derive(Default)]
 pub(super) struct Defence {
@@ -127,6 +128,17 @@ impl Match {
             return spot;
         }
         if self.styles[team] == Style::Counter {
+            // Keep a short, staggered outlet between the press and the
+            // front line. Do not sprint everyone beyond the next pass.
+            if self.realism_pass
+                && self.owner.is_some_and(|o| o / f.n == team && o % f.n != 0)
+                && p.dot(dir) < 0.
+                && base.dot(dir) < -0.12 * f.z
+            {
+                let depth = (spot - p).dot(dir);
+                let support = if base.dot(dir) < -0.45 * f.z { 2. } else { 12. };
+                return f.clamp(spot - dir * (depth - support).max(0.));
+            }
             // When a high press traps the keeper, clear the central kick
             // corridor and stagger the pivot behind the first line of press.
             // Only unassigned supporting runs are changed, never the kick.
@@ -215,6 +227,9 @@ impl Match {
                 .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
         }
         let goal = dir * f.z;
+        if self.realism_pass {
+            self.guard_shot(team, ball, carrier, out);
+        }
         let mut taken = [None; 2];
         for k in 0..2 {
             let threat = f
@@ -256,6 +271,7 @@ impl Match {
             out.marks[k] = free
                 .clone()
                 .filter(|&i| Some(i) != out.ball)
+                .filter(|&i| out.cover.is_none_or(|(j, _)| j != i))
                 .filter(|&i| out.marks.iter().flatten().all(|m| m.0 != i))
                 .min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
                 .map(|i| (i, spot));
@@ -280,6 +296,27 @@ impl Match {
         let Some(other) = self
             .owner
             .or(self.trial.map(|c| c.0))
+            .or_else(|| {
+                // Follow through on the braking step after the pass. The
+                // previous carrier is still in the path of the challenge.
+                (self.realism_pass
+                    && self.tick.saturating_sub(self.since) < 48
+                    && self.data.contacts.last().is_some_and(|c| {
+                        c.player == self.last
+                            && c.tick == self.since
+                            && matches!(
+                                c.action,
+                                "pass"
+                                    | "shot"
+                                    | "cutback"
+                                    | "cross"
+                                    | "through"
+                                    | "long"
+                                    | "one_two"
+                            )
+                    }))
+                .then_some(self.last)
+            })
             .filter(|o| o / f.n != team)
         else {
             return wish;
@@ -307,5 +344,78 @@ impl Match {
         // the attacker is coming towards them.
         let brake = (closing - safe).min(wish.dot(toward)).max(0.);
         wish - toward * brake
+    }
+}
+
+impl Match {
+    /// Close the shooting lane at a controlled distance. A second presser
+    /// screens the return lane instead of trying to make the same tackle.
+    pub(super) fn jockey(&self, i: usize, ball: V, second: bool) -> Option<V> {
+        let carrier = self.players[self.owner?];
+        let f = self.field;
+        let team = i / f.n;
+        let d = f.dir(team);
+        let goal = -d * f.z;
+        let inside = (goal - ball).normalize_or(-d);
+        let toward = (self.players[i].pos - ball).normalize_or(inside);
+        let depth = f.z + ball.dot(d);
+        if second {
+            let lane = if self.players[i].pos.x < ball.x {
+                -1.
+            } else {
+                1.
+            };
+            return Some(f.clamp(ball + inside * 2.1 + V::X * lane * 2.4));
+        }
+        // Keep chasing an exposed ball, a runner who has passed us or a
+        // receiver turning away. Do not stand off an imminent shot.
+        if (ball - carrier.pos).length() > 0.62
+            || toward.dot(inside) < 0.25
+            || carrier.face.dot(inside) < 0.25
+            || self.strike.is_some()
+        {
+            return None;
+        }
+        let cushion = if depth < f.area() + 3. {
+            0.78
+        } else if f.flank(1 - team, ball).is_some() {
+            // The midfield cushion would let a winger serve unopposed.
+            // Close the angle from inside while still allowing a cutback.
+            1.40
+        } else if self.styles[team] == Style::Press && self.press_trigger(team, ball) {
+            1.15
+        } else {
+            // Give ground to a controlled carry in midfield until there
+            // is cover. Keep closing the lane rather than chasing a toe.
+            (2.20 + 0.08 * (depth - f.area() - 3.)).clamp(2.2, 3.6)
+        };
+        Some(f.clamp(ball + inside * cushion + carrier.vel * 0.18))
+    }
+}
+
+impl Match {
+    /// Commit the second presser on a bad touch, a backed-up receiver or
+    /// a nearby turnover. Otherwise hold the block and close with one player.
+    pub(super) fn press_trigger(&self, team: usize, ball: V) -> bool {
+        let f = self.field;
+        let d = f.dir(team);
+        if ball.dot(d) < 0. || ball.x.abs() > f.x - 5. {
+            return true;
+        }
+        if self
+            .won
+            .is_some_and(|tick| self.tick.saturating_sub(tick) < 3 * HZ)
+            && f.ids(team)
+                .skip(1)
+                .any(|j| (self.players[j].pos - ball).length_squared() < 36.)
+        {
+            return true;
+        }
+        if let Some(o) = self.owner.or(self.trial.map(|c| c.0)) {
+            let r = self.players[o];
+            r.face.dot(d) > 0.25 || ball.distance(r.pos) > 0.65
+        } else {
+            self.pending.is_none()
+        }
     }
 }
