@@ -564,7 +564,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -577,6 +577,7 @@ impl Pitches {
         stride: u32,
         threads: usize,
         decide: bool,
+        active_body: bool,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
             return Err(PyValueError::new_err(
@@ -590,6 +591,7 @@ impl Pitches {
         // Changes slower than the styles, so that every pairing occurs.
         let starts: Vec<_> = (0..count).map(|i| kinds[i / 4 % kinds.len()]).collect();
         let base = Options {
+            active_body,
             size: env::TEAM,
             seconds,
             decide,
@@ -749,7 +751,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -760,9 +762,11 @@ fn record(
     red: &str,
     both: bool,
     seed: u32,
+    active_body: bool,
 ) -> PyResult<String> {
     use env::{ACTION, MASK, OBS, TEAM};
     let c = Options {
+        active_body,
         size: TEAM,
         seconds,
         blue: Style::parse(blue).map_err(PyValueError::new_err)?,

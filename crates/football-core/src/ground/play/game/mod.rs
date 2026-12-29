@@ -2,6 +2,7 @@
 use super::*;
 use sprint::RUSH;
 use swerve::Swerve;
+mod active;
 mod aerial;
 mod air_balance;
 mod balance;
@@ -54,6 +55,9 @@ pub use tactics::Style;
 pub struct Options {
     /// Compatibility with the original, fixed-seed animation fixtures.
     pub legacy_physics: bool,
+    /// Opt in to articulated body drives in both recorded and unrecorded games.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub active_body: bool,
     pub size: usize,
     pub seconds: u32,
     pub blue: Style,
@@ -96,6 +100,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             legacy_physics: false,
+            active_body: false,
             size: 7,
             seconds: 60,
             blue: Style::Wide,
@@ -208,6 +213,8 @@ pub struct ResultData {
 /// What the pressing game produced, per team.
 #[derive(Serialize, Default, PartialEq, Debug)]
 pub struct Mechanics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<active::Stats>,
     /// Crossings below 70% stability, per side.
     pub stumbles: [u32; 2],
     /// Players whose upper body was displaced in an aerial challenge.
@@ -347,6 +354,8 @@ pub struct Sample {
     strides: Vec<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reactions: Vec<reaction::Reaction>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    drives: Vec<active::SampleDrive>,
 }
 #[derive(Serialize)]
 pub struct Game {
@@ -365,6 +374,7 @@ struct Match {
     jump: Vec<Option<u32>>,
     // Allocated only while recording a replay.
     bodies: Vec<reaction::Body>,
+    drives: Vec<active::Drive>,
     dive: Option<dive::Dive>,
     approach: Option<aerial::Approach>,
     recovery: Vec<u32>,
@@ -482,6 +492,11 @@ impl Match {
             targets: vec![V::ZERO; 2 * n],
             jump: vec![None; 2 * n],
             bodies: Vec::new(),
+            drives: if c.active_body {
+                vec![Default::default(); 2 * n]
+            } else {
+                Vec::new()
+            },
             dive: None,
             approach: None,
             recovery: vec![0; 2 * n],
@@ -540,6 +555,10 @@ impl Match {
             loose: false,
             headed: None,
             data: ResultData {
+                mechanics: Mechanics {
+                    active: c.active_body.then(active::Stats::default),
+                    ..Default::default()
+                },
                 fitness: vec![Fitness::default(); 2 * n],
                 ..Default::default()
             },
@@ -576,6 +595,7 @@ impl Match {
         self.dive = None;
         self.approach = None;
         self.bodies.fill(Default::default());
+        self.reset_drives();
         let f = self.field;
         let spot = flat(s.spot);
         let dir = f.dir(s.team);
@@ -1252,6 +1272,14 @@ impl Match {
             let max = self.careful(i, self.pace(i, usual) * self.skills[i].pace);
             let factor = self.data.fitness[i].capacity();
             let look = self.watches(i, p);
+            if self.drives.get(i).is_some_and(active::Drive::down) {
+                let r = &mut self.players[i];
+                r.steer(V::ZERO, 13.);
+                self.roles[i] = "recover";
+                self.sprint[i] = false;
+                self.data.fitness[i].step(r.vel.length(), 0., false);
+                continue;
+            }
             let able = self.can_jump(i, p);
             let claim = self.intercept_for(i);
             let approach = self.approach_for(i);
@@ -1266,6 +1294,11 @@ impl Match {
             if let Some(a) = approach {
                 a.steer(self, 7.35 * factor * self.skills[i].pace, factor);
             }
+            let coasting = if i.is_multiple_of(f.n) {
+                self.jump[i].is_some() && !self.legacy_physics
+            } else {
+                !self.drives.is_empty() && self.jump_height(i) > 0.
+            };
             let r = &mut self.players[i];
             let delta = self.targets[i] - r.pos;
             let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
@@ -1279,7 +1312,7 @@ impl Match {
                     let left = (c.meet.saturating_sub(self.tick) as f32 * DT).max(0.2);
                     target = (c.base - r.pos) / left;
                 }
-                if i.is_multiple_of(f.n) && self.jump[i].is_some() && !self.legacy_physics {
+                if coasting {
                     target = r.vel;
                 } else {
                     target = target.clamp_length_max(max * factor);
@@ -1393,10 +1426,22 @@ impl Match {
                     }
                 }
                 let incoming = (a.vel, b.vel);
-                if balance::collide(a, b, self.legacy_physics) {
+                let airborne = !self.drives.is_empty()
+                    && [i, j]
+                        .iter()
+                        .any(|&k| self.data.fitness[k].lift(self.jump[k], self.tick) > 0.);
+                let collided = if airborne {
+                    active::collide(i, j, a, b)
+                } else {
+                    balance::collide(a, b, self.legacy_physics)
+                };
+                if collided {
                     let opponent = i / f.n != j / f.n;
                     let changes = [(i, a.vel - incoming.0), (j, b.vel - incoming.1)];
                     for (id, dv) in changes {
+                        if !self.drives.is_empty() && !id.is_multiple_of(f.n) {
+                            self.body_impact(id, i + j - id, dv);
+                        }
                         if opponent && !self.bodies.is_empty() {
                             self.bodies[id].impact(id, i + j - id, dv);
                         }
@@ -1418,6 +1463,7 @@ impl Match {
         for r in &mut self.players {
             r.run_feet(p.y < 0.5 && flat(p).distance(r.pos) < 1.2);
         }
+        self.advance_drives(p);
         self.sweep(p);
         self.reach(p, v);
         // A volley can be selected and hit in one tick, before the header
@@ -1447,7 +1493,13 @@ impl Match {
             self.keepers[i / self.field.n].apply(&mut rig);
         }
         if let Some(a) = self.approach_for(i) {
-            a.pose(self.tick, r, self.field.dir(i / self.field.n), &mut rig);
+            if !self.drives.is_empty() && a.attempt.choice == aerial::Choice::Stand {
+                if self.tick + 38 >= a.attempt.meet {
+                    rig.phase = "stand_header";
+                }
+            } else {
+                a.pose(self.tick, r, self.field.dir(i / self.field.n), &mut rig);
+            }
         }
         if let Some(start) = self.jump[i] {
             let t = (self.tick - start) as f32 * DT;
@@ -1455,10 +1507,16 @@ impl Match {
             for pt in &mut rig.points {
                 *pt += UP * h;
             }
-            rig.points[0] += self.field.dir(i / self.field.n) * header::nod(t - 0.30, 0.85);
+            if self.drives.is_empty() || i.is_multiple_of(self.field.n) {
+                rig.points[0] += self.field.dir(i / self.field.n) * header::nod(t - 0.30, 0.85);
+            }
             rig.phase = if t < 0.31 { "rise" } else { "descend" };
         }
-        self.sway[i].apply(&mut rig);
+        if let Some(body) = self.drives.get(i) {
+            body.apply(&mut rig);
+        } else {
+            self.sway[i].apply(&mut rig);
+        }
         rig
     }
     fn capture(&self, poses: &mut [Rig]) {
@@ -2000,6 +2058,9 @@ struct Sim {
 }
 impl Sim {
     fn new(c: Options) -> Result<Self, &'static str> {
+        if c.legacy_physics && c.active_body {
+            return Err("active body requires current physics");
+        }
         if !matches!(c.size, 7 | 11) || !(4..=5400).contains(&c.seconds) {
             return Err("match size 7 or 11; seconds 4..5400");
         }
@@ -2222,6 +2283,7 @@ impl Sim {
             energy: m.data.fitness.iter().map(|a| a.energy).collect(),
             strides: m.players.iter().map(Runner::strides).collect(),
             reactions: m.reactions(),
+            drives: m.drive_samples(),
             players: (0..2 * self.c.size).map(|i| m.pose(i).snapshot()).collect(),
         }
     }

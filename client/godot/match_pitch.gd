@@ -134,7 +134,9 @@ func _ready():
 			var seen:=Library.seen(source)
 			if seen>0.03 and seen<0.97:
 				cursor=seen*last()
-		if args.has("--box-runs"):
+		if args.has("--live-body"):
+			gallery=plan.live.gallery(plan)
+		elif args.has("--box-runs"):
 			box_view=preload("res://box_view.gd").new()
 			add_child(box_view)
 			box_view.setup(data)
@@ -830,6 +832,13 @@ func place_camera():
 				camera.look_at(body)
 				return
 			var face:=xyz(data.frames[int(showing.move.at)].players[showing.player].face)
+			if showing.move.has("drive"):
+				var down:=1.-smoothstep(0.24,0.86,body.y)
+				body.y=1.12-0.55*down
+				camera.fov=30.
+				camera.position=body+face.rotated(Vector3.UP,1.2)*5.8+Vector3.UP*(1.12+down*0.94)
+				camera.look_at(body)
+				return
 			if showing.move.has("stride"):
 				body.y=0.96
 				camera.fov=29.
@@ -944,7 +953,11 @@ func update_pose():
 		hud.score.text="%d - %d"%[spots[0],spots[1]]
 	if not showing.is_empty():
 		var label:String=showing.move.clip
-		if showing.move.has("stride"):
+		if showing.move.has("drive"):
+			var live:Dictionary=plan.live.tracks[showing.player].get(int(cursor),{})
+			if not live.is_empty():
+				label+="   支撐 %d%%   軀幹 %.1f°   下沉 %.1f cm"%[roundi(live.support*100.),rad_to_deg(xyz(live.tilt).length()),live.compression_m*100.]
+		elif showing.move.has("stride"):
 			var profile=plan.motion[showing.player]
 			label+="  %d 號   %d cm   %d kg   %.1f m/s"%[showing.player%plan.count+1,roundi(profile.height*100.),roundi(profile.mass),plan.gaits[showing.player][int(cursor)][1]]
 		elif showing.move.has("air_landing"):

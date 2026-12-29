@@ -72,6 +72,8 @@ var offsets:Dictionary={}
 var carried:Array=[]
 # Every contact of a player: frame to bitset of body parts.
 var pins:Array=[]
+const Live=preload("res://live_body.gd")
+var live:Live
 # Recorded running matched to this replay, or null.
 var recorded:
 	set(value):
@@ -136,6 +138,7 @@ func ball_at(frame:int,u:float)->Vector3:
 	return marker_at(a,b,frame,u) if impacts.has(frame) else a.lerp(b,u)
 
 func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary,poses=null):
+	live=Live.new(data)
 	recorded=poses
 	library=bank
 	frames=data.frames
@@ -155,7 +158,7 @@ func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary,poses=null):
 		# replay marker. On a frame boundary they can be different.
 		for key in [f,int(c.tick/4)]:
 			pins[id][key]=pins[id].get(key,0) | (1<<part)
-		if (c.action in STRIKES or part in [3,4]) and at>f and f>=0:
+		if (live.enabled or c.action in STRIKES or part in [3,4]) and at>f and f>=0:
 			if not impacts.has(f):
 				impacts[f]=[]
 			impacts[f].append({"t":at-f,"ball":vec(c.ball),"center":vec(c.center),"id":id,"part":part})
@@ -168,7 +171,11 @@ func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary,poses=null):
 		gaits.append(gait(i))
 	motion=Language.build(self,data.outcome.events)
 	duels=DuelPose.build(self)
-	air_landings=Aerial.Landing.build(self)
+	if live.enabled:
+		for i in motion.size():
+			air_landings.append({})
+	else:
+		air_landings=Aerial.Landing.build(self)
 	warps=Warp.build(self,data.outcome.contacts)
 	prepare_stride()
 

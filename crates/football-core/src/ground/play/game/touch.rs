@@ -108,10 +108,13 @@ impl Match {
             }
             let h = self.data.fitness[i].lift(self.jump[i], self.tick);
             for (j, toe) in r.toes.iter_mut().enumerate() {
-                let delta = *toe + UP * h - p;
+                // Yield the same surface that the sweep tested. Store the
+                // correction back in runner coordinates, before the step.
+                let offset = self.drives.get(i).map_or(V::ZERO, |d| d.foot_offset(j));
+                let delta = *toe + offset + UP * h - p;
                 if delta.length_squared() < (R + TOE).powi(2) {
                     let dir = flat(delta).normalize_or(side(r.face) * sign(j));
-                    *toe = flat(p)
+                    *toe = flat(p - offset)
                         + dir * ((R + TOE + 0.0001).powi(2) - delta.y * delta.y).sqrt()
                         + UP * toe.y;
                 }
@@ -262,8 +265,9 @@ impl Match {
         let mut first = 2.;
         let mut hit = None;
         for (i, prev) in old.iter().enumerate() {
+            let down = self.drives.get(i).is_some_and(active::Drive::down);
             if flat(start).distance_squared(self.players[i].pos) > 4.
-                || self.tick < self.recovery[i]
+                || (self.tick < self.recovery[i] && !down)
             {
                 continue;
             }
@@ -276,7 +280,7 @@ impl Match {
             let rig = self.pose(i);
             let gloves = self.gloved(i, start);
             // Arms of outfield players count only when they give a foul away.
-            let arms = !gloves && self.handles_foul(i, start);
+            let arms = !down && !gloves && self.handles_foul(i, start);
             for j in 0..if gloves || arms { 7 } else { 5 } {
                 let motion = rig.points[j] - prev.points[j];
                 // A lingering overlap after a block is not another strike.
@@ -343,14 +347,17 @@ impl Match {
                     matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual
                 });
             let diving = self.approach_for(i).is_some_and(aerial::Approach::diving);
-            let active_header = j == 0 && (p.y > 1.45 || ordered_dive || diving);
-            let heading = (j == 0 && !self.legacy_physics).then(|| {
+            let down = self.drives.get(i).is_some_and(active::Drive::down);
+            let active_header = !down && j == 0 && (p.y > 1.45 || ordered_dive || diving);
+            let driven =
+                !self.drives.is_empty() && !i.is_multiple_of(f.n) && !diving && self.dive.is_none();
+            let mut heading = (!down && j == 0 && !self.legacy_physics).then(|| {
                 let face = old[i].face.lerp(r.face, first).normalize_or(r.face);
                 heading::Heading::measure(
                     face,
                     n,
                     v - speed,
-                    if active_header {
+                    if active_header && !driven {
                         self.head_snap(i, p)
                     } else {
                         0.
@@ -364,7 +371,13 @@ impl Match {
                 self.data.mechanics.contested_headers[team] += u32::from(self.contest(i) > 0.);
                 if let Some(strike) = heading {
                     n = self.aim_header(i, p, v, n, speed, heading);
-                    speed += n * strike.drive_mps;
+                    if driven {
+                        // The swept head velocity already contains the motor.
+                        // Record its contribution without adding it a second time.
+                        heading.as_mut().unwrap().drive_mps = self.drives[i].neck_speed(n);
+                    } else {
+                        speed += n * strike.drive_mps;
+                    }
                 } else {
                     n = self.head_towards(i, p, v, n, speed);
                     speed += n * self.head_snap(i, p);
@@ -428,7 +441,7 @@ impl Match {
             }
             let mut impulse = if let Some(strike) = heading {
                 strike.impulse(rel, n)
-            } else if j == 0 {
+            } else if !down && j == 0 {
                 header::impulse(rel, n)
             } else {
                 header::contact_impulse(rel, n, if j >= 5 { 0.32 } else { 0.24 }, 8.)
@@ -457,7 +470,9 @@ impl Match {
             ) || controlling
                 || self.pending == Some(i);
             let crowd = j >= 5 && self.crowded(i, p);
-            let action = if j >= 5 {
+            let action = if down {
+                "block"
+            } else if j >= 5 {
                 let k = &mut self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
@@ -583,6 +598,10 @@ impl Match {
             }
             out = out.clamp_length_max(35.);
             impulse = (out - v) * MASS;
+            if driven && j < 2 {
+                self.drives[i].recoil(i, -impulse, j == 0);
+                self.data.mechanics.active.get_or_insert_default().recoils += 1;
+            }
             let mut q = p + out * (DT * (1. - first));
             if q.y < R {
                 q.y = R;
@@ -659,7 +678,7 @@ impl Match {
                 self.loose = true;
                 self.deflected(action);
                 let mask = f.offside(team, p, &self.players) & !(1 << i);
-                self.offside = if j == 0 {
+                self.offside = if j == 0 && !down {
                     mask
                 } else {
                     // A block or save refreshes the toucher's own side. It does

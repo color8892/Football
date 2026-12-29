@@ -120,6 +120,7 @@ impl Match {
         for r in &mut self.players {
             r.run_feet(false);
         }
+        self.advance_drives(ball.translation());
         // The keepers straighten up again.
         for (team, k) in self.keepers.iter_mut().enumerate() {
             let r = self.players[team * f.n];

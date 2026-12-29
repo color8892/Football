@@ -469,3 +469,28 @@ accept-a67: stride-demo
 
 view-a67: accept-a67
 	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a68/bricks.json" --stride
+
+# A69–75. Physics runs in Rust, including when no frames are recorded.
+.PHONY: active-demo view-a75 accept-a75
+A75 ?= h15
+ACTIVE_FILES = $(foreach name,fall cross h15,"$(CURDIR)/target/a75/$(name).json")
+active-demo: build motion motion-cli
+	cargo build --release --locked -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+	PYTHONPATH=training:target/release python3 tools/accept_active.py --generate
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(ACTIVE_FILES)
+
+view-a75: active-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a75/$(A75).json" $(if $(filter cross,$(A75)),--delivery,--live-body)
+
+accept-a75: active-demo
+	cargo test --release --locked -p football-core --lib game::active::
+	PYTHONPATH=training:target/release python3 tools/accept_active.py
+	@set -e; for mode in --no-poses --recorded; do \
+		if [ "$$mode" = --recorded ] && [ ! -f target/gait.bin ]; then echo "Run make gait for recorded checks."; continue; fi; \
+		$(call PHYSICAL_CHECK,check_live_body) $(ACTIVE_FILES) "$$mode"; \
+		$(call PHYSICAL_CHECK,check_movement_gallery) "$(CURDIR)/target/a75/h15.json" --live-body "$$mode"; \
+		for path in $(ACTIVE_FILES); do \
+			XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$$path" --check "$$mode"; \
+		done; \
+	done

@@ -76,7 +76,9 @@ impl Match {
         // of the jump animation after the player has actually landed.
         if dv >= 0.25 && self.jump_height(i) > 0. {
             let brace = self.brace(i);
-            self.sway[i].impact(change, lateral, brace, self.skills[i].grit);
+            if self.drives.is_empty() {
+                self.sway[i].impact(change, lateral, brace, self.skills[i].grit);
+            }
             self.data.mechanics.aerial_impacts[team] += 1;
         }
         let plant = support(r, self.jump[i].is_some());

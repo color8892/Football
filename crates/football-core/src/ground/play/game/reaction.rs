@@ -124,7 +124,10 @@ impl Body {
 
 impl Match {
     pub(super) fn record_reactions(&mut self) {
-        self.bodies = vec![Body::default(); self.players.len()];
+        // The live solver already wrote the complete reaction into the rig.
+        if self.drives.is_empty() {
+            self.bodies = vec![Body::default(); self.players.len()];
+        }
     }
 
     pub(super) fn advance_bodies(&mut self) {
