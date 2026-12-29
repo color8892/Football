@@ -21,14 +21,15 @@ LEVELS = ("header-3", "header-4")
 VARIANTS = {"a155": (0, None), "attack_only": (13, None), "defend_only": (16, None),
             "full": (29, None), "no_body": (25, None), "no_takeoff": (21, None),
             "with_runs": (31, None), "keeper": (61, None), "shared": (125, None),
-            "defend_shared": (80, None), "option67": (0, 67), "option67_defended": (16, 67)}
+            "defend_shared": (80, None), "trunk": (189, None), "option67": (0, 67), "option67_defended": (16, 67)}
 PRIMARY = ("full", "defend_only")
 PAIRS = (PRIMARY, ("full", "a155"), ("attack_only", "a155"), ("defend_only", "a155"),
          ("full", "no_body"), ("full", "no_takeoff"), ("with_runs", "full"),
          ("defend_only", "option67_defended"), ("keeper", "full"), ("shared", "keeper"),
-         ("shared", "defend_shared"), ("keeper", "defend_only"))
+         ("shared", "defend_shared"), ("keeper", "defend_only"),
+         ("trunk", "keeper"))
 # Used while choosing the parameters, or published with earlier results.
-SPENT = ((7100000, 7300000), (7600000, 8001000), (8200000, 8202000), (8300000, 8301000))
+SPENT = ((7100000, 7300000), (7600000, 8001000), (8200000, 8202000), (8300000, 8301000), (8600000, 8602000))
 
 
 def counts(name, level, args):
@@ -60,7 +61,7 @@ def interval(a, b, draws=5000):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path)
-    p.add_argument("--seed", type=int, default=8600000)
+    p.add_argument("--seed", type=int, default=8800000)
     p.add_argument("--count", type=int, default=960)
     p.add_argument("--seconds", type=int, default=20)
     p.add_argument("--threads", type=int, default=5)

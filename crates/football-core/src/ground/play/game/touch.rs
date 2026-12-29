@@ -908,7 +908,18 @@ impl Match {
                 "trap" | "dribble" => UP.cross(flat(out)) / R * 0.78,
                 _ => ball.angvel() + arm.cross(impulse) / flight::INERTIA,
             };
+            let turning = ball.angvel();
             ball.set_angvel(spin.clamp_length_max(95.), true);
+            if self.aerial_ai != 0
+                && let Some(h) = heading.as_mut()
+            {
+                h.impact = Some(heading::Impact {
+                    skin: speed.to_array(),
+                    spin_before: turning.to_array(),
+                    spin_after: ball.angvel().to_array(),
+                    late_s: self.header_clock(i).map(|t| t - (1. - first) * DT),
+                });
+            }
             self.data.contacts.push(Contact {
                 tick: self.tick,
                 fraction: first,

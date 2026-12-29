@@ -20,6 +20,7 @@ fn ground() -> Input {
         can_fall: true,
         full: false,
         axis: F,
+        swing: F,
     }
 }
 
@@ -543,4 +544,47 @@ fn severe_contact_waits_for_support_before_collapse_or_restart() {
         (s.impact_landings, s.single_foot_landings, s.falls, s.steps),
         (1, 1, 1, 0)
     );
+}
+
+#[test]
+fn the_trunk_swings_towards_the_target_only_when_opted_in() {
+    let lean = |flag: u8, x: f32| {
+        let mut m = Match::new(Options {
+            contact_physics: true,
+            ..Default::default()
+        });
+        m.aerial_ai = flag;
+        m.field.half = 0;
+        let d = m.field.dir(0);
+        m.players[6] = Runner::new(d * (m.field.z - 5.), d, 0);
+        m.jump[6] = Some(64);
+        m.pilot[6] = Some(Command {
+            power: Power::Hard,
+            aim: Aim::new(x, 0.),
+            ..Default::default()
+        });
+        let p = m.players[6].pos + UP * 2.;
+        m.sight = (p, -d * 12.);
+        let mut side = 0_f32;
+        let mut most = 0_f32;
+        for tick in 64..100 {
+            m.tick = tick;
+            m.lock_aims();
+            m.advance_drives(p);
+            let q = m.drives[6].trunk.q;
+            side += q.x * d.z;
+            most = most.max(q.length());
+        }
+        (side, most)
+    };
+    let (l, r) = (lean(128, -1.), lean(128, 1.));
+    assert!(
+        (l.0 + r.0).abs() < 0.02 && (l.0 - r.0).abs() > 0.01,
+        "{l:?} {r:?}"
+    );
+    for x in [-1., 1.] {
+        assert!(lean(0, x).0.abs() < (l.0 - r.0).abs() * 0.1);
+        // No more swing than straight ahead.
+        assert!((lean(128, x).1 - lean(0, x).1).abs() < 0.02);
+    }
 }

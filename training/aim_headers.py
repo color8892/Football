@@ -28,10 +28,10 @@ def orders(aim, lead=()):
 
 def first_header(job):
     """Direction of the first header by the intended receiver, or None."""
-    name, level, seed = job
+    name, level, seed, ai = job
     order = orders(AIMS[name]).tobytes()
     text = football_sim.record(lambda *_: order, seconds=6, start=level, blue="balanced",
-                               red="balanced", seed=seed, aerial_ai=AERIAL_AI, assist=True, aim=True)
+                               red="balanced", seed=seed, aerial_ai=ai, assist=True, aim=True)
     game = json.loads(text)["outcome"]
     service = next(iter(game.get("services", [])), None)
     if service is None:
@@ -50,10 +50,10 @@ def first_header(job):
 
 def goals(job):
     """Goals and attempts as in the official evaluation."""
-    name, level, seed, count, threads = job
+    name, level, seed, count, threads, ai = job
     order = orders(AIMS[name], (count, 1))
     cfg = SimpleNamespace(count=count, seed=seed, threads=threads, device="cpu", seconds=20,
-                          only=list(range(1, 11)), aerial_ai=AERIAL_AI,
+                          only=list(range(1, 11)), aerial_ai=ai,
                           env=dict(assist=True, aim=True))
     rows, _ = run(cfg, level, None, controller=lambda *_: order)
     return name, level, np.array([[r["headed_goals"], r["attempts"]] for r in rows])
@@ -65,14 +65,15 @@ def main():
     p.add_argument("--seed", type=int, default=8030000)
     p.add_argument("--count", type=int, default=480)
     p.add_argument("--levels", default="header-1,header-3,header-4")
+    p.add_argument("--aerial-ai", type=int, default=AERIAL_AI)
     p.add_argument("--workers", type=int, default=20)
     args = p.parse_args()
     levels = args.levels.split(",")
     with ProcessPoolExecutor(args.workers) as pool:
-        rows = list(pool.map(first_header, [(n, l, args.seed + s) for l in levels for n in AIMS
+        rows = list(pool.map(first_header, [(n, l, args.seed + s, args.aerial_ai) for l in levels for n in AIMS
                                             for s in range(args.count)], chunksize=16))
     with ProcessPoolExecutor(max(1, args.workers // 4)) as pool:
-        counted = list(pool.map(goals, [(n, l, args.seed, args.count, 4) for l in levels for n in AIMS]))
+        counted = list(pool.map(goals, [(n, l, args.seed, args.count, 4, args.aerial_ai) for l in levels for n in AIMS]))
     report = {}
     for level in levels:
         hit = {n: {s: r for m, l, s, r in rows if m == n and l == level and r} for n in AIMS}

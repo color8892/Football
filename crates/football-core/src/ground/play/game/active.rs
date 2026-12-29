@@ -149,6 +149,8 @@ struct Input {
     can_fall: bool,
     full: bool,
     axis: V,
+    /// Direction of the trunk in the swing.
+    swing: V,
 }
 
 impl Drive {
@@ -349,7 +351,7 @@ impl Drive {
             let send = smooth((t + 0.065) / 0.05) * (1. - smooth((t - 0.04) / 0.14));
             let pulse = (send - load) * cmd.power;
             neck += cmd.axis * (0.27 * pulse);
-            lean += r.face * (0.10 * pulse);
+            lean += cmd.swing * (0.10 * pulse);
         }
         self.turn();
         let old_v = self.trunk.v;
@@ -620,9 +622,19 @@ impl Match {
             }
             let r = self.players[i];
             let support = if air { 0. } else { self.brace(i) };
+            let axis = if self.full_physics && phase.is_some() {
+                self.neck_axis(i, ball)
+            } else {
+                r.face
+            };
             let cmd = Input {
                 runner: r,
                 support,
+                swing: if self.aerial(aerial::contest::TRUNK) {
+                    axis.normalize_or(r.face)
+                } else {
+                    r.face
+                },
                 airborne: air,
                 descent: self.jump[i].map_or(0., |start| {
                     (9.81 * (self.tick - start) as f32 * DT
@@ -637,11 +649,7 @@ impl Match {
                 } else {
                     0.
                 },
-                axis: if self.full_physics && phase.is_some() {
-                    self.neck_axis(i, ball)
-                } else {
-                    r.face
-                },
+                axis,
                 full: self.full_physics,
                 can_fall: !stopped
                     && self.owner != Some(i)

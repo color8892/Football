@@ -42,7 +42,7 @@ class HeaderTargets(unittest.TestCase):
         seeds = range(500, 520)
         side, lift = [], []
         for s in seeds:
-            hit = {n: first_header((n, "header-1", s))[3] for n in ("left", "right", "low", "high")}
+            hit = {n: first_header((n, "header-1", s, AERIAL_AI))[3] for n in ("left", "right", "low", "high")}
             if all(hit.values()):
                 self.assertLess(np.linalg.norm(np.subtract(hit["left"]["head"], hit["right"]["head"])), .05)
                 side.append(hit["right"]["side"] - hit["left"]["side"])

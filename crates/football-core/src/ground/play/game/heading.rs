@@ -25,6 +25,20 @@ pub struct Heading {
     pub transfer: Option<transfer::Transfer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neck: Option<neck::Neck>,
+    /// What went into and came out of the collision, with `aerial_ai` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact: Option<Impact>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Impact {
+    /// Velocity of the skin at the contact.
+    pub skin: [f32; 3],
+    pub spin_before: [f32; 3],
+    pub spin_after: [f32; 3],
+    /// Seconds after the planned contact, early if negative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late_s: Option<f32>,
 }
 
 impl Heading {
@@ -63,6 +77,7 @@ impl Heading {
             normal: None,
             transfer: None,
             neck: None,
+            impact: None,
             alignment,
             timing,
             drive_mps: snap * alignment * timing,

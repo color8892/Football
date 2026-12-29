@@ -31,7 +31,7 @@ impl Aim {
 
 impl Match {
     /// Seconds from the expected contact of a header under way.
-    fn header_clock(&self, i: usize) -> Option<f32> {
+    pub(in super::super) fn header_clock(&self, i: usize) -> Option<f32> {
         if let Some(start) = self.jump[i] {
             return Some((self.tick - start) as f32 * DT - 0.30);
         }
@@ -132,6 +132,43 @@ mod tests {
         assert!(seen >= 6, "{seen}");
         let n = seen as f32;
         assert!(side / n > 0.05 && lift / n > 0.02, "{side} {lift} {n}");
+    }
+
+    #[test]
+    fn the_impact_record_shows_no_energy_from_nowhere() {
+        let mut seen = 0;
+        for (seed, power) in [(1, Power::Soft), (2, Power::Firm), (3, Power::Hard)] {
+            let c = Options {
+                size: TEAM,
+                seconds: 12,
+                seed,
+                aerial_ai: 189,
+                ..Default::default()
+            };
+            let mut e = Env::new(c, Start::Header(3), false).unwrap();
+            let order = Command {
+                power,
+                ..Default::default()
+            };
+            while !e.done() {
+                e.assist(&[Some(order); 2 * TEAM]);
+            }
+            for c in e.finish().outcome.contacts {
+                if c.action != "header" {
+                    continue;
+                }
+                let hit = c.heading.unwrap().impact.unwrap();
+                // Seen from the forehead, which only receives the ball.
+                let energy = |v: [f32; 3], w: [f32; 3]| {
+                    let v = V::from_array(v) - V::from_array(hit.skin);
+                    MASS * v.length_squared() + flight::INERTIA * V::from_array(w).length_squared()
+                };
+                let before = energy(c.before, hit.spin_before);
+                assert!(energy(c.after, hit.spin_after) <= before * 1.001);
+                seen += 1;
+            }
+        }
+        assert!(seen > 3, "{seen}");
     }
 
     #[test]

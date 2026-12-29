@@ -769,7 +769,7 @@ recovery-a187: realism-build
 .PHONY: accept-a191 diagnose-a191 holdout-a191 accept-a191-full
 A191_DIR ?= target/a191
 A191_JOBS ?= 4
-A191_SEED ?= 8200000
+A191_SEED ?= 8800000
 
 accept-a191: realism-build
 	cargo test --release --locked -p football-core --lib -- $(foreach part,aerial box_play heading pilot env::tests,game::$(part))
@@ -805,3 +805,16 @@ accept-a192: accept-a192-core
 
 measure-a192: realism-build
 	$(A171_PY) training/aim_headers.py $(A195_DIR)/aims.json --seed 8700000
+
+# A193. Neck, trunk and power of a header, grouped by zone and timing.
+.PHONY: accept-a193-core accept-a193 measure-a193
+A193_DIR ?= target/a193
+
+accept-a193-core: accept-a192-core
+	cargo test --release --locked -p football-core --lib -- game::active
+	$(A171_PY) -m unittest discover -s training -p 'test_header_audit.py'
+
+accept-a193: accept-a193-core accept-a192
+
+measure-a193: realism-build
+	$(A171_PY) training/header_audit.py $(A193_DIR)/audit.json

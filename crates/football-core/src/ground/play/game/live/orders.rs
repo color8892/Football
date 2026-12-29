@@ -134,9 +134,9 @@ impl Orders {
             .then_some((i, k.aim, k.charge))
     }
 
-    /// A header with a target and a centred stick keeps the run and the timing
-    /// of the built-in approach. Full control would cancel both.
-    pub(super) fn aimed_header(
+    /// A header ordered with a centred stick keeps the run and the timing of
+    /// the built-in approach. Full control would cancel both.
+    pub(super) fn header_at_goal(
         &self,
         m: &Match,
         i: usize,
@@ -144,7 +144,7 @@ impl Orders {
         input: Input,
     ) -> Option<Command> {
         command
-            .filter(|c| c.aim.is_some() && c.act == Act::Shot)
+            .filter(|c| c.act == Act::Shot)
             .filter(|_| m.owner != Some(i) && stick(input.x, input.z) == V::ZERO)
             .map(|c| Command {
                 across: 0.,
@@ -346,13 +346,26 @@ mod tests {
             let next = orders.command(&m, ball, 1, later).unwrap();
             assert_eq!((next.aim, next.across), (cmd.aim, side));
             // Only a centred stick leaves the run to the built-in approach.
-            assert!(orders.aimed_header(&m, 1, Some(next), later).is_none());
-            let kept = orders.aimed_header(&m, 1, Some(next), Input::default());
+            assert!(orders.header_at_goal(&m, 1, Some(next), later).is_none());
+            let kept = orders.header_at_goal(&m, 1, Some(next), Input::default());
             let kept = kept.unwrap();
             assert_eq!((kept.across, kept.ahead, kept.aim), (0., 0., cmd.aim));
-            // The old input has no target.
-            let plain = Orders::default().command(&m, ball, 1, press(Act::Shot));
+            // Without a target the usual choice remains, also from the run.
+            let mut orders = Orders::default();
+            let plain = orders.command(&m, ball, 1, press(Act::Shot));
             assert_eq!(plain.unwrap().aim, None);
+            assert!(
+                orders
+                    .header_at_goal(&m, 1, plain, Input::default())
+                    .is_some()
+            );
+            // With the ball at the feet it is an ordinary shot.
+            m.owner = Some(1);
+            assert!(
+                orders
+                    .header_at_goal(&m, 1, plain, Input::default())
+                    .is_none()
+            );
         }
     }
 

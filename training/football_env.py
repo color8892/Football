@@ -22,8 +22,8 @@ REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
            "second_ball": 0.0}
 # Only the result counts, however it comes about.
 WINNING = {**dict.fromkeys(REWARDS, 0.0), "victory": 1.0, "defeat": -1.0}
-# Parts of `aerial_ai`. Decoy runs and shared marking are left out of the recommended set.
-AERIAL = dict(forecast=1, runs=2, body=4, takeoff=8, defend=16, keeper=32, share=64)
+# Parts of `aerial_ai`. Decoy runs, shared marking and the trunk swing are left out of the recommended set.
+AERIAL = dict(forecast=1, runs=2, body=4, takeoff=8, defend=16, keeper=32, share=64, trunk=128)
 AERIAL_AI = 61
 NEUTRAL = np.zeros(ACTION, np.float32)
 BUILT_IN = np.array([0, 0, 0, -1, 0, 0, 0], np.float32)

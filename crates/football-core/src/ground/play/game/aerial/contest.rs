@@ -20,10 +20,12 @@ pub(in super::super) const DEFEND: u8 = 16;
 pub(in super::super) const KEEPER: u8 = 32;
 /// The second defender takes the next runner instead of plain cover.
 pub(in super::super) const SHARE: u8 = 64;
+/// The trunk swings towards the target of a header, not only straight ahead.
+pub(in super::super) const TRUNK: u8 = 128;
 /// The parts that held up in paired tests. Runs and shared marking showed
 /// no reliable gain.
 pub const AERIAL_AI: u8 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER;
-pub const AERIAL_AI_ALL: u8 = AERIAL_AI | RUNS | SHARE;
+pub const AERIAL_AI_ALL: u8 = AERIAL_AI | RUNS | SHARE | TRUNK;
 
 /// Costs are in seconds of delay. Tuned on seeds from 8000000 only.
 const DELAY: f32 = 1.5;
