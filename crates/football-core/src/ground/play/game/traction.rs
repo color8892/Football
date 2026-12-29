@@ -2,6 +2,8 @@
 //! the ground owns a planted boot, and an actual ball action takes priority.
 use super::*;
 
+mod footing;
+
 const G: f32 = 9.81;
 const CONTACT: f32 = FLOOR + 0.012;
 
@@ -14,6 +16,8 @@ pub(super) struct Feet {
     capture: V,
     // Downward velocity to absorb after a jump (m/s), not running flight.
     landing: f32,
+    // The boot chosen by the ball sweep can differ from the intended boot.
+    footprints: [Option<footing::Footprint>; 2],
 }
 
 /// Approximate mass-weighted centre relative to the moving pelvis. Use the
@@ -194,6 +198,35 @@ impl Feet {
 }
 
 impl Match {
+    /// Quality for the intended kicking foot, before a contact is selected.
+    pub(super) fn plant_quality(&self, i: usize, way: V) -> f32 {
+        self.plant_quality_for(i, way, self.players[i].active)
+    }
+
+    /// At the sweep, use the opposite boot to the one that actually struck.
+    pub(super) fn plant_quality_for(&self, i: usize, way: V, kicking_foot: usize) -> f32 {
+        if !self.contact_physics {
+            return 1.;
+        }
+        if self.field.gone(i) || self.jump_height(i) > 0. || self.drives[i].down() {
+            return 0.;
+        }
+        let leg = 1 - kicking_foot;
+        let r = self.players[i];
+        if r.cooldown > 0. && r.active == leg {
+            return 0.;
+        }
+        let toe = self.pose(i).points[3 + leg];
+        self.feet[i].quality(
+            r,
+            way,
+            toe,
+            self.feet[i].footprints[leg],
+            &self.skeletons[i],
+            self.tick,
+        )
+    }
+
     pub(super) fn grip(&mut self, i: usize, target: V, accel: f32) -> (V, f32) {
         if !self.full_physics || i.is_multiple_of(self.field.n) || self.approach_for(i).is_some() {
             return (target, accel);
@@ -264,6 +297,9 @@ impl Match {
             });
             let feet = &mut self.feet[i];
             let (plants, catches) = feet.place(r, free);
+            if self.contact_physics {
+                feet.record_support(*r, &self.drives[i], self.tick);
+            }
             if self.realistic_physics && feet.landing > 0. {
                 // Absorb vertical momentum over several supported steps.
                 // A boot released for ball control still bears weight when

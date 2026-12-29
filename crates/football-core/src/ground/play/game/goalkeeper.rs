@@ -1,5 +1,6 @@
 use super::*;
 use skills::chance;
+mod claim;
 pub(super) mod handling;
 /// Rough place of a rolling ball after some time.
 fn roll(p: V, v: V, t: f32) -> V {

@@ -456,7 +456,16 @@ impl Match {
                 // A knock spends sprint reserve. Record the state that
                 // produced the kick, before charging for the ensuing run.
                 let execution = self.execution(i, false);
-                self.kick(ball, i, plan);
+                self.kick_contact(
+                    ball,
+                    i,
+                    plan,
+                    Some(ankle::Sweep {
+                        foot: j - 3,
+                        normal: n,
+                        velocity: speed,
+                    }),
+                );
                 let after = ball.linvel();
                 let mut q = p + after * (DT * (1. - first));
                 q.y = q.y.max(R);
@@ -535,19 +544,9 @@ impl Match {
             let action = if down {
                 "block"
             } else if j >= 5 {
-                let handling = self.realistic_physics.then(|| {
-                    let other = 11 - j;
-                    let far = old[i].points[other].lerp(self.pose(i).points[other], first);
-                    Glove {
-                        incoming: v,
-                        hand: speed,
-                        normal: n,
-                        spin: ball.angvel(),
-                        far_distance: far.distance(p),
-                        support: r.balance * self.data.fitness[i].capacity(),
-                    }
-                });
-                let k = &mut self.keepers[team];
+                let high = self.contact_physics && p.y >= 1.45;
+                let ready = self.keepers[team].recover <= self.tick;
+                let k = &self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
                 let firm = if central { 24.5 } else { 17. };
@@ -567,8 +566,7 @@ impl Match {
                         && [5, 6]
                             .iter()
                             .all(|&hand| old[i].points[hand].distance(p) < 0.42));
-                let catch =
-                    secure && both && k.recover <= self.tick && pace < firm && low && !crowd;
+                let catch = secure && both && ready && pace < firm && low && !crowd;
                 if v.dot(f.dir(team)) < -1. {
                     let t = (-f.z - p.dot(f.dir(team))) / v.dot(f.dir(team));
                     let goal_line = p + v * t - UP * (4.905 * t * t);
@@ -576,26 +574,51 @@ impl Match {
                         self.data.saves[team] += 1;
                     }
                 }
-                let handling = handling.map(|g| g.handle(catch, crowd || high_save));
+                let handling = self.realistic_physics.then(|| {
+                    let rig = self.pose(i);
+                    let other = 11 - j; // glove indices are 5 and 6
+                    let far = old[i].points[other].lerp(rig.points[other], first);
+                    let glove = Glove {
+                        incoming: v,
+                        hand: speed,
+                        normal: n,
+                        spin: ball.angvel(),
+                        far_distance: far.distance(p),
+                        support: r.balance * self.data.fitness[i].capacity(),
+                    };
+                    if high {
+                        let chest = old[i].points[1].lerp(rig.points[1], first);
+                        let shoulder = chest + side(r.face) * sign(j - 5) * 0.19;
+                        glove.high(center - shoulder, far - center, self.contest(i), ready)
+                    } else {
+                        glove.handle(catch, crowd || high_save)
+                    }
+                });
+                let k = &mut self.keepers[team];
                 if handling
                     .as_ref()
                     .map_or(catch, |h| matches!(h, Handling::Catch))
                 {
                     out = r.vel;
                     self.held = true;
+                    if high {
+                        self.data.mechanics.full.as_mut().unwrap().aerial_catches += 1;
+                    }
                     self.data.mechanics.claim_catches[team] += u32::from(high_save);
                     self.data.mechanics.smothers[team] +=
                         u32::from(old_owner.is_some_and(|o| o / f.n != team));
                     "catch"
-                } else if handling
-                    .as_ref()
-                    .map_or(crowd || high_save, |h| matches!(h, Handling::Punch))
-                {
-                    // Out and away to the side it came down on.
+                } else if handling.as_ref().map_or(crowd || high_save, |h| {
+                    matches!(h, Handling::Punch | Handling::Fist(_))
+                }) {
+                    // Contact mode retains the direction of the glove hit.
                     k.recover = self.tick + 60;
                     let wide = V::X * if p.x < 0. { -0.7 } else { 0.7 };
                     self.data.mechanics.claim_punches[team] += u32::from(high_save);
-                    out = if self.legacy_physics {
+                    out = if let Some(Handling::Fist(velocity)) = handling {
+                        self.data.mechanics.full.as_mut().unwrap().aerial_punches += 1;
+                        velocity
+                    } else if self.legacy_physics {
                         (f.dir(team) + wide).normalize() * 12. + UP * 5.
                     } else {
                         high_ball::punch(v, r, n, f.dir(team), wide.x.signum())
@@ -607,6 +630,7 @@ impl Match {
                     let (velocity, ticks) = match rebound {
                         Handling::Spill(v) => {
                             stats.keeper_spills += 1;
+                            stats.aerial_spills += u32::from(high);
                             (v, 36)
                         }
                         Handling::Tip(v) => {
@@ -688,6 +712,23 @@ impl Match {
                     .map_or((desired, limit), |carry| carry.touch(v, desired, limit));
                 out = v + (desired - v).clamp_length_max(limit) * quality;
                 if controlling { "dribble" } else { "trap" }
+            } else if self.contact_physics && j == 1 {
+                self.cushion = None;
+                let hit = body::ChestContact {
+                    point: p,
+                    normal: n,
+                    face: old[i].face.lerp(r.face, first).normalize_or(r.face),
+                    torso: speed,
+                    incoming: v,
+                    spin: ball.angvel(),
+                };
+                if let Some(receive) = self.chest_receive(i, hit) {
+                    execution = self.execution(i, false);
+                    out = receive.velocity;
+                    if receive.controlled { "chest" } else { "block" }
+                } else {
+                    "block"
+                }
             } else if self.cushions(i, j, v, p) {
                 out = self.cushioned(i, v);
                 if j == 1 { "chest" } else { "thigh" }
@@ -706,12 +747,27 @@ impl Match {
             out = out.clamp_length_max(35.);
             impulse = (out - v) * MASS;
             let articulated_share = if self.full_physics && self.skeletons[i].ready() {
-                if driven && j < 2 { 0.25 } else { 1. }
+                if self.contact_physics
+                    && driven
+                    && active_header
+                    && let Some(h) = &mut heading
+                {
+                    let neck = self.neck_recoil(i, *h, impulse);
+                    h.neck = Some(neck);
+                    neck.joint_share
+                } else if driven && j < 2 {
+                    0.25
+                } else {
+                    1.
+                }
             } else {
                 0.
             };
             if articulated_share > 0. {
                 self.transmit_ball(i, j, -impulse * articulated_share);
+                if let Some(neck) = heading.as_mut().and_then(|h| h.neck.as_mut()) {
+                    neck.rate_after = self.skull_rate(i).to_array();
+                }
             }
             if driven && j < 2 {
                 self.drives[i].recoil(i, -impulse * (1. - articulated_share), j == 0);

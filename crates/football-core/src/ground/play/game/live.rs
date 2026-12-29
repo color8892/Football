@@ -31,6 +31,10 @@ pub struct State<'a> {
     done: bool,
     frame: &'a Sample,
     events: &'a [Entry],
+    #[serde(skip_serializing_if = "<[Contact]>::is_empty")]
+    contacts: &'a [Contact],
+    #[serde(skip_serializing_if = "<[box_play::Pursuit]>::is_empty")]
+    pursuits: &'a [box_play::Pursuit],
 }
 
 pub struct Session {
@@ -39,6 +43,8 @@ pub struct Session {
     orders: orders::Orders,
     selected: usize,
     event_start: usize,
+    contact_start: usize,
+    pursuit_start: usize,
     record: bool,
     frames: Vec<Sample>,
 }
@@ -77,6 +83,8 @@ impl Session {
             selected,
             frames,
             event_start: 0,
+            contact_start: 0,
+            pursuit_start: 0,
             record,
         })
     }
@@ -94,6 +102,16 @@ impl Session {
             done: self.done(),
             frame: self.frames.last().unwrap(),
             events: &m.data.events[self.event_start..],
+            contacts: if m.contact_physics {
+                &m.data.contacts[self.contact_start..]
+            } else {
+                &[]
+            },
+            pursuits: if m.contact_physics {
+                &m.data.pursuits[self.pursuit_start..]
+            } else {
+                &[]
+            },
         }
     }
 
@@ -113,6 +131,8 @@ impl Session {
         }
         let sim = &mut self.sim;
         self.event_start = sim.m.data.events.len();
+        self.contact_start = sim.m.data.contacts.len();
+        self.pursuit_start = sim.m.data.pursuits.len();
         let p = sim.ball().translation();
         let v = sim.ball().linvel();
         let m = &mut sim.m;

@@ -1,6 +1,7 @@
 //! The swept contact fixes the point on the skull before any aiming assistance.
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
+mod neck;
 mod transfer;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -19,6 +20,8 @@ pub struct Heading {
     pub normal: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer: Option<transfer::Transfer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neck: Option<neck::Neck>,
 }
 
 impl Heading {
@@ -56,6 +59,7 @@ impl Heading {
             technique: None,
             normal: None,
             transfer: None,
+            neck: None,
             alignment,
             timing,
             drive_mps: snap * alignment * timing,
@@ -130,7 +134,12 @@ impl Match {
         let reach = turn.dot(r.face);
         let forward = reach * (if reach < 0. { 0.56 } else { 1. });
         let swing = r.face * forward + lateral * (0.65 * turn.dot(lateral));
-        swing.lerp(-incoming * 0.51, run_on)
+        let base = swing.lerp(-incoming * 0.51, run_on);
+        if self.contact_physics {
+            self.loaded_axis(i, wish, base, run_on)
+        } else {
+            base
+        }
     }
 
     /// Refine the swept normal and coupled head mass, then add only the
@@ -225,6 +234,12 @@ impl Match {
             (self.tick as i64 - a.attempt.meet as i64) as f32 * DT
         } else {
             return 1.;
+        };
+        let phase = if self.contact_physics && self.diving_phase(i).is_none() {
+            self.neck_phase(i, self.sight.0, Some(phase))
+                .unwrap_or(phase)
+        } else {
+            phase
         };
         let error = (phase - (1. - fraction) * DT).abs();
         1. - 0.85 * smooth((error - 0.035) / 0.155)

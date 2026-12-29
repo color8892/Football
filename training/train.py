@@ -121,7 +121,8 @@ def make(args, **kw):
     kw = {"seconds": args.seconds, "start": args.start, "red": args.red, "seed": args.seed,
           "rewards": args.rewards, "active_body": args.active_body,
           "full_physics": args.full_physics, "realistic_physics": args.realistic_physics,
-          "calibrated": args.calibrated, "cross_style": args.cross_style, **kw}
+          "calibrated": args.calibrated, "contact_physics": args.contact_physics,
+          "cross_style": args.cross_style, **kw}
     return FootballEnv(args.count, **kw)
 
 
@@ -484,6 +485,7 @@ def replay(args, policy, device):
                                blue="balanced", red=args.red, seed=args.seed,
                                active_body=args.active_body, full_physics=args.full_physics,
                                realistic_physics=args.realistic_physics, calibrated=args.calibrated,
+                               contact_physics=args.contact_physics,
                                cross_style=args.cross_style)
     # Its name on the front page of the viewer.
     style = {"balanced": "平衡", "press": "高壓逼搶", "counter": "反擊", "wide": "邊路"}[args.red]
@@ -564,12 +566,14 @@ def main():
                     help="enable full physics with support, duels and contested headers")
     ap.add_argument("--calibrated", action="store_true",
                     help="realistic physics with pressure-aware AI passing and finishing")
+    ap.add_argument("--contact-physics", action="store_true",
+                    help="calibrated play with contact physics and second-ball reactions")
     ap.add_argument("--cross-style", choices=["driven", "half", "inswing", "outswing", "lofted"],
                     help="override open play and header-1 to header-4 deliveries in full physics")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
-    if args.cross_style and not (args.full_physics or args.realistic_physics or args.calibrated):
-        ap.error("--cross-style requires --full-physics, --realistic-physics or --calibrated")
+    if args.cross_style and not (args.full_physics or args.realistic_physics or args.calibrated or args.contact_physics):
+        ap.error("--cross-style requires --full-physics, --realistic-physics, --calibrated or --contact-physics")
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     policy = Policy().to(args.device)

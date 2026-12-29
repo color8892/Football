@@ -91,6 +91,7 @@ func run():
 	var header = game.Library.beginning(game.saved)
 	expect(header != null and header.outcome.events[-1].kind=="fulltime","missing completed replay")
 	if header != null:
+		expect(header.options.get("contact_physics", false) == OS.get_cmdline_user_args().has("--contact-physics"), "wrong contact mode")
 		DirAccess.remove_absolute(game.saved)
 	print("LIVE MATCH steps=",steps," tick=",previous," peak_m=",peak," errors=",errors)
 	game.queue_free()

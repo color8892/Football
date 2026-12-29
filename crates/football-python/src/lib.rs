@@ -566,7 +566,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,cross_style=None))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,cross_style=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -583,6 +583,7 @@ impl Pitches {
         full_physics: bool,
         realistic_physics: bool,
         calibrated: bool,
+        contact_physics: bool,
         cross_style: Option<&str>,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
@@ -601,6 +602,7 @@ impl Pitches {
             full_physics,
             realistic_physics,
             calibrated,
+            contact_physics,
             cross_style: cross_style
                 .map(CrossStyle::parse)
                 .transpose()
@@ -764,7 +766,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,cross_style=None))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,cross_style=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -779,6 +781,7 @@ fn record(
     full_physics: bool,
     realistic_physics: bool,
     calibrated: bool,
+    contact_physics: bool,
     cross_style: Option<&str>,
 ) -> PyResult<String> {
     use env::{ACTION, MASK, OBS, TEAM};
@@ -787,6 +790,7 @@ fn record(
         full_physics,
         realistic_physics,
         calibrated,
+        contact_physics,
         cross_style: cross_style
             .map(CrossStyle::parse)
             .transpose()

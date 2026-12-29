@@ -597,5 +597,27 @@ accept-a115: accept-a115-core
 	$(call PHYSICAL_CHECK,check_live_camera) --simple
 	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a115/run.json"
 	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a115/run.json" --no-live-motion
-	$(call PHYSICAL_CHECK,check_live_cross)
+	$(call PHYSICAL_CHECK,check_live_cross) --a115
 	$(call PHYSICAL_CHECK,check_live_match)
+
+# A116–A123. Contact physics and delayed recovery of loose balls.
+.PHONY: live-contact accept-a123-core accept-a123 accept-a123-full
+A123_JOBS ?= 4
+
+live-contact: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --contact-physics
+
+accept-a123-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,ankle traction body heading aerial active goalkeeper box_play live,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B tools/accept_a123.py
+	python3 -B tools/contact_matches.py --jobs $(A123_JOBS)
+
+accept-a123: accept-a123-core
+	$(call PHYSICAL_CHECK,check_contact_feedback) "$(CURDIR)/target/a123/contact.json" "$(CURDIR)/target/a123/duel-37.json"
+	$(call PHYSICAL_CHECK,check_live_cross)
+	$(call PHYSICAL_CHECK,check_live_match) --contact-physics
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a123/duel-37.json"
+
+accept-a123-full: build
+	python3 -B tools/contact_matches.py --full --jobs $(A123_JOBS)

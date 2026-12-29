@@ -12,7 +12,7 @@ pub struct Transfer {
 
 // Minimal angular velocity of a link. Subtract the parent velocity first:
 // translating the entire body cannot manufacture angular speed.
-fn swing(arm: V, velocity: V) -> V {
+pub(super) fn swing(arm: V, velocity: V) -> V {
     arm.cross(velocity) / arm.length_squared().max(0.0001)
 }
 

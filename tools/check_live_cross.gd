@@ -85,6 +85,9 @@ func run():
 			break
 	expect(seen and released and game.state.frame.ball[1]>1.,"live input failed to lift cross")
 	expect(game.state.selected==9,"missing control handover")
+	if not OS.get_cmdline_user_args().has("--a115"):
+		expect(game.hud.contact_strip.visible and game.hud.touches.size()==1,"missing or duplicate contact")
+		expect(game.hud.touch_labels[0].text.contains("傳中"),"wrong release label")
 	print("LIVE CROSS tick=",game.state.tick," selected=",game.state.selected," errors=",failures)
 	game.queue_free()
 	await process_frame

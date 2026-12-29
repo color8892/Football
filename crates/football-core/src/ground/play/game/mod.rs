@@ -5,6 +5,7 @@ use swerve::Swerve;
 mod active;
 mod aerial;
 mod air_balance;
+mod ankle;
 mod articulation;
 mod balance;
 mod body;
@@ -75,6 +76,9 @@ pub struct Options {
     /// Conservative outlet selection and pass timing on top of A99.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub calibrated: bool,
+    /// Coupled boot, torso, aerial and keeper contacts with live rebound reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub contact_physics: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -118,6 +122,7 @@ impl Stage {
 }
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.calibrated |= self.contact_physics;
         self.realistic_physics |= self.calibrated;
         self.full_physics |= self.realistic_physics;
         self.active_body |= self.full_physics;
@@ -133,6 +138,7 @@ impl Default for Options {
             full_physics: false,
             realistic_physics: false,
             calibrated: false,
+            contact_physics: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -415,6 +421,7 @@ struct Match {
     full_physics: bool,
     realistic_physics: bool,
     calibrated: bool,
+    contact_physics: bool,
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -544,6 +551,7 @@ impl Match {
             full_physics: c.full_physics,
             realistic_physics: c.realistic_physics,
             calibrated: c.calibrated,
+            contact_physics: c.contact_physics,
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,
@@ -1517,7 +1525,7 @@ impl Match {
                     )
                 });
                 let airborne = !self.drives.is_empty() && height.iter().any(|&h| h > 0.);
-                let collided = if self.live_control
+                let collided = if (self.live_control || self.contact_physics)
                     && airborne
                     && i / f.n != j / f.n
                     && !i.is_multiple_of(f.n)
@@ -1697,6 +1705,15 @@ impl Match {
         self.review(next)
     }
     fn kick(&mut self, ball: &mut RigidBody, i: usize, plan: Plan) {
+        self.kick_contact(ball, i, plan, None);
+    }
+    fn kick_contact(
+        &mut self,
+        ball: &mut RigidBody,
+        i: usize,
+        plan: Plan,
+        hit: Option<ankle::Sweep>,
+    ) {
         let p = ball.translation();
         let f = self.field;
         let team = i / f.n;
@@ -1826,37 +1843,51 @@ impl Match {
         if plan.kind == "throw_in" {
             ball.set_translation(flat(p) + UP * 1.94, true);
         }
-        // Effective moving boot. Match the desired normal speed through the
-        // shared finite-mass contact law; keep tangential motion and spin.
-        let incoming = ball.linvel();
-        let normal = (dir * speed + UP * lift).normalize();
-        let gain = (1. + STRIKE.restitution) / (1. + MASS / 7.);
-        let mut boot = normal * (speed.hypot(lift) / gain);
-        if plan.kind == "knock" {
-            // The ball already rolls along with the runner.
-            boot += normal * (normal.dot(incoming) * (1. - 1. / gain));
-        }
-        // Compensate for the tangential velocity already in the carried ball.
-        // A shot is struck through the ball, whatever way it was rolling.
-        let (allow, share) = if plan.kind == "shot" {
-            (5., 0.9)
-        } else {
-            (2.2, 0.68)
-        };
-        let lateral = incoming - normal * normal.dot(incoming);
-        let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
-            - lateral.clamp_length_max(allow) * MASS * share;
-        let impulse = if chip.is_some() {
-            // Scooped from underneath: the run-up does not flatten it.
-            (dir * speed + UP * lift - incoming) * MASS
-        } else {
-            impulse
-        };
-        ball.apply_impulse(impulse, true);
         let spin = service
             .and_then(|cross| cross.spin)
             .unwrap_or(side(dir) * spin);
-        ball.set_angvel(serve.map_or(spin + ball.angvel() * 0.08, |s| s.1), true);
+        if self.contact_physics
+            && restart.is_none()
+            && matches!(
+                plan.kind,
+                "pass" | "long" | "through" | "one_two" | "cutback" | "shot" | "cross"
+            )
+            && let Some(hit) = hit
+        {
+            let (impulse, rotation) =
+                self.strike_ankle(i, hit, ball, dir * speed + UP * lift, spin);
+            ball.apply_impulse(impulse, true);
+            ball.set_angvel(rotation, true);
+        } else {
+            // Effective moving boot. Match the desired normal speed through the
+            // shared finite-mass contact law; keep tangential motion and spin.
+            let incoming = ball.linvel();
+            let normal = (dir * speed + UP * lift).normalize();
+            let gain = (1. + STRIKE.restitution) / (1. + MASS / 7.);
+            let mut boot = normal * (speed.hypot(lift) / gain);
+            if plan.kind == "knock" {
+                // The ball already rolls along with the runner.
+                boot += normal * (normal.dot(incoming) * (1. - 1. / gain));
+            }
+            // Compensate for the tangential velocity already in the carried ball.
+            // A shot is struck through the ball, whatever way it was rolling.
+            let (allow, share) = if plan.kind == "shot" {
+                (5., 0.9)
+            } else {
+                (2.2, 0.68)
+            };
+            let lateral = incoming - normal * normal.dot(incoming);
+            let impulse = header::contact_impulse(incoming - boot, normal, STRIKE.restitution, 7.)
+                - lateral.clamp_length_max(allow) * MASS * share;
+            let impulse = if chip.is_some() {
+                // Scooped from underneath: the run-up does not flatten it.
+                (dir * speed + UP * lift - incoming) * MASS
+            } else {
+                impulse
+            };
+            ball.apply_impulse(impulse, true);
+            ball.set_angvel(serve.map_or(spin + ball.angvel() * 0.08, |s| s.1), true);
+        }
         if let Some(cross) = service {
             self.record_delivery(cross, ball);
         }

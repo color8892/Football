@@ -64,16 +64,19 @@ frames = json.loads(text)["frames"]
 assert len(frames) == 301 and len(frames[0]["players"]) == 22, len(frames)
 print("ENV OK: repeatable, equal to ordinary matches, replays recorded")
 
-# The human host uses calibrated opponent decisions. Keep the same physics
-# available to batched policy training and the recorded Python path.
-for a, b in zip(play(1, 40, calibrated=True), play(3, 40, calibrated=True), strict=True):
-    np.testing.assert_array_equal(a, b)
-game = json.loads(football_sim.record(
-    lambda *_: np.tile(BUILT_IN, (TEAM, 1)).tobytes(), seconds=30, seed=24,
-    start="kickoff", blue="wide", red="balanced", calibrated=True))
-assert all(game["options"][k] for k in ("calibrated", "realistic_physics", "full_physics", "active_body"))
-cli = json.loads(subprocess.check_output([
-    "target/release/football-cli", "--calibrated", "--match", "11", "--seconds", "30",
-    "--seed", "24", "--blue", "wide", "--red", "balanced"]))
-assert game["outcome"] == cli, "calibrated replay differs from native game"
-print("A107 ENV OK: calibrated physics, parallel controls and CLI parity")
+# Exercise both levels of opponent decisions through the policy and replay paths.
+for mode in ("calibrated", "contact_physics"):
+    flags = {mode: True}
+    for a, b in zip(play(1, 40, **flags), play(3, 40, **flags), strict=True):
+        np.testing.assert_array_equal(a, b)
+    game = json.loads(football_sim.record(
+        lambda *_: np.tile(BUILT_IN, (TEAM, 1)).tobytes(), seconds=30, seed=24,
+        start="kickoff", blue="wide", red="balanced", **flags))
+    assert all(game["options"][k] for k in (mode, "calibrated", "realistic_physics",
+                                            "full_physics", "active_body"))
+    assert ("contact_physics" in game["options"]) == (mode == "contact_physics")
+    cli = json.loads(subprocess.check_output([
+        "target/release/football-cli", "--" + mode.replace("_", "-"), "--match", "11",
+        "--seconds", "30", "--seed", "24", "--blue", "wide", "--red", "balanced"]))
+    assert game["outcome"] == cli, f"{mode} replay differs from native game"
+    print(f"ENV OK: {mode}, parallel controls and CLI parity")

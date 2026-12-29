@@ -50,6 +50,7 @@ pub(in super::super) struct Glove {
 pub(in super::super) enum Handling {
     Catch,
     Punch,
+    Fist(V),
     Tip(V),
     Spill(V),
     Parry(V),

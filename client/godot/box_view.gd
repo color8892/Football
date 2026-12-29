@@ -28,10 +28,10 @@ func setup(data:Dictionary):
 
 func seek(t:float):
 	current={}
+	# The second team may react later. Its snapshot includes both runners.
 	for state in phases:
-		if state.begin<=t and t<state.finish:
+		if state.begin<=t and t<state.finish and (current.is_empty() or state.begin>current.begin):
 			current=state
-			break
 	queue_redraw()
 
 func _draw():

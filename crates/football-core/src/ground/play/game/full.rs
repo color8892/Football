@@ -25,6 +25,13 @@ pub struct Stats {
     pub keeper_spills: u32,
     #[serde(skip_serializing_if = "zero")]
     pub keeper_pushes: u32,
+    /// Glove contacts on high balls only (subset of all glove outcomes).
+    #[serde(skip_serializing_if = "zero")]
+    pub aerial_catches: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub aerial_punches: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub aerial_spills: u32,
 }
 
 fn zero(count: &u32) -> bool {

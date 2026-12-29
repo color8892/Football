@@ -2,6 +2,7 @@
 //! the actual trajectory after boot contact (including spin and kick error).
 use super::*;
 
+mod lane;
 mod shoulder;
 pub(super) use shoulder::duel;
 
@@ -237,8 +238,19 @@ impl Approach {
     }
     pub(super) fn steer(self, m: &mut Match, max: f32, capacity: f32) {
         let i = self.attempt.player;
-        let r = &mut m.players[i];
         let left = self.left(m.tick);
+        let direct = ((self.hip - m.players[i].pos) / (left + DT).max(0.07)).clamp_length_max(max);
+        let pace = if m.contact_physics
+            && self.attempt.choice == Choice::Jump
+            && m.jump[i].is_none()
+            && m.last != i
+            && left > 0.30
+        {
+            m.jump_lane(i, direct, m.sight.0, left).pace
+        } else {
+            direct
+        };
+        let r = &mut m.players[i];
         let face = r.face;
         let air = 0.27 - left;
         if !self.committed && (m.jump[i].is_some() || m.last == i || left <= 0.) {
@@ -254,7 +266,6 @@ impl Approach {
             r.steer(if air < dive::LAND { r.vel } else { V::ZERO }, 9.5);
             r.face = face;
         } else {
-            let pace = ((self.hip - r.pos) / (left + DT).max(0.07)).clamp_length_max(max);
             r.steer(pace, 10.5 * capacity);
             r.face = turn(face, self.face);
         }

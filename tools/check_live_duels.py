@@ -23,9 +23,11 @@ SEED = 0
 FPS = HZ // STEP
 
 
-def play(path, jump):
+def play(path, jump, *, contact=False, power=.9):
     args = [CLI, "--match", "11", "--seconds", str(SECONDS), "--seed", str(SEED),
             "--live", "--wing-start", "right", "--replay", path]
+    if contact:
+        args.append("--contact-physics")
     with Popen(args, stdin=PIPE, stdout=PIPE) as proc:
         guard = Timer(20, proc.kill)
         guard.start()
@@ -35,7 +37,7 @@ def play(path, jump):
                 host.step()
             winger = host.state["selected"]
             check(host.state["frame"]["owner"] == winger, "expected wing possession")
-            host.step(action="cross", x=-1, power=.9)
+            host.step(action="cross", x=-1, power=power)
             for _ in range(6):
                 if any(e["kind"] == "cross" for e in host.events):
                     break
@@ -61,6 +63,11 @@ def play(path, jump):
     game = json.loads(path.read_bytes())
     outcome = game["outcome"]
     check(outcome["events"] == host.events, "stream/replay event mismatch")
+    if contact:
+        check(host.contacts == outcome["contacts"], "contact stream/replay mismatch")
+        check(host.pursuits == outcome.get("pursuits", []), "rebound stream/replay mismatch")
+    else:
+        check(not host.contacts and not host.pursuits, "extended packets in compatibility mode")
     check_numbers(game)
     validate(outcome, SECONDS)
     return game, cross, release // STEP

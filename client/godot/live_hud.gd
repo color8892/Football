@@ -71,6 +71,18 @@ var scoreline := ""
 var hint: Label
 var drill: Panel
 var drill_text: Label
+var contact_strip: Panel
+var touch_labels: Array[Label] = []
+var speed_labels: Array[Label] = []
+var touches: Array[Dictionary] = []
+var practice_text := ""
+var scramble_at := -1
+var runners := ["", ""]
+const TOUCH_NAMES := {
+	"cross": "傳中", "header": "頭球", "shot": "射門", "block": "擋球",
+	"chest": "胸停", "thigh": "腿停", "catch": "摘球", "parry": "撲擋",
+	"punch": "擊出", "trap": "停球", "long": "長傳", "pass": "傳球",
+}
 
 func _ready() -> void:
 	layer = 10
@@ -83,6 +95,12 @@ func _ready() -> void:
 	drill = _panel(strip, Rect2(324, 20, 632, 40), INK)
 	drill_text = _text(drill, "", Rect2(0, 0, 632, 40), 15, UI.LIME)
 	drill.hide()
+	contact_strip = _panel(strip, Rect2(274, 638, 490, 60), INK)
+	for i in 3:
+		var x := 4 + 162 * i
+		touch_labels.append(_text(contact_strip, "", Rect2(x, 4, 158, 24), 15))
+		speed_labels.append(_text(contact_strip, "", Rect2(x, 29, 158, 24), 14))
+	contact_strip.hide()
 	var board := _panel(strip, Rect2(24, 20, 282, 40), INK)
 	progress = _bar(board, Rect2(8, 38, 0, 2), UI.LIME)
 	clock = _text(board, "", Rect2(0, 0, 80, 40), 18, UI.LIME)
@@ -132,7 +150,57 @@ func _ready() -> void:
 func practice(wing: String) -> void:
 	drill.visible = not wing.is_empty()
 	var side := "右路" if wing == "right" else "左路"
-	drill_text.text = side + "    斜前近柱    橫向蓄力遠柱    後拉倒三角    R / 按左搖桿重試    Tab 換邊"
+	practice_text = side + "    斜前近柱    橫向蓄力遠柱    後拉倒三角    R / 按左搖桿重試    Tab 換邊"
+
+	drill_text.text = practice_text
+	touches.clear()
+	contact_strip.hide()
+	scramble_at = -1
+
+static func _kmh(velocity: Array) -> int:
+	return roundi(Vector3(velocity[0], velocity[1], velocity[2]).length() * 3.6)
+
+func _feedback(state: Dictionary, tick: int) -> void:
+	var n := int(state.pitch.n)
+	if not touches.is_empty() and tick - int(touches[-1].tick) > 480:
+		touches.clear()
+		contact_strip.hide()
+	for hit in state.get("contacts", []):
+		if not TOUCH_NAMES.has(hit.action):
+			continue
+		if hit.action == "cross":
+			touches.clear()
+		touches.append(hit)
+		if touches.size() > 3:
+			touches.pop_front()
+		for i in 3:
+			touch_labels[i].visible = i < touches.size()
+			speed_labels[i].visible = i < touches.size()
+			if i >= touches.size():
+				continue
+			var c := touches[i]
+			var id := int(c.player)
+			var side := "藍" if id < n else "紅"
+			touch_labels[i].text = "%s %d   %s" % [side, 1 + id % n, TOUCH_NAMES[c.action]]
+			touch_labels[i].add_theme_color_override("font_color", SOFT_BLUE if id < n else Color("#ffab91"))
+			speed_labels[i].text = "%d → %d km/h" % [_kmh(c.before), _kmh(c.after)]
+		contact_strip.show()
+	# Keep the first observed reaction of each side, even when the other
+	# side appears later in a second snapshot of the same rebound.
+	for read in state.get("pursuits", []):
+		var origin := int(read.tick) - int(read.reaction_ticks)
+		if origin != scramble_at:
+			scramble_at = origin
+			runners = ["", ""]
+		for team in 2:
+			var run = read.runners[team]
+			if run != null and runners[team].is_empty():
+				runners[team] = "%s %d 號  %d ms" % ["藍" if team == 0 else "紅",
+					1 + int(run.player) % n, roundi(read.reaction_ticks * 1000. / 120.)]
+	if scramble_at >= 0 and tick - scramble_at < 300:
+		drill_text.text = "二點球反應    %s     %s     R 重試" % runners
+	else:
+		drill_text.text = practice_text
 
 func _update_hints() -> void:
 	pad_hints = not Input.get_connected_joypads().is_empty()
@@ -259,6 +327,8 @@ func present(state: Dictionary, charge: float) -> void:
 		goal_flash = false
 		notice.hide()
 	if tick != last_tick:
+		if drill.visible:
+			_feedback(state, tick)
 		for event in state.get("events", []):
 			_announce(event)
 	last_tick = tick

@@ -98,9 +98,15 @@ impl Match {
                 return None;
             }
             let prior = self.challenge.is_some_and(|c| c.player == i);
+            let delay = if self.contact_physics {
+                let pace = ((target - r.pos) / (time * 0.86).max(0.29)).clamp_length_max(max);
+                self.jump_lane(i, pace, p, time).delay
+            } else {
+                0.
+            };
             Some((
                 i,
-                (change * 0.65 + distance * 0.35) / max + 0.35 * (1. - r.balance)
+                (change * 0.65 + distance * 0.35) / max + 0.35 * (1. - r.balance) + delay
                     - if prior { 0.15 } else { 0. },
             ))
         };
@@ -137,7 +143,14 @@ impl Match {
             let left = (c.meet.saturating_sub(self.tick) as f32 * DT).max(0.29);
             // Convert desired arrival velocity into the race controller's
             // target. Leave space to brake on long runs.
-            let pace = (c.target - r.pos) / (left * 0.86).max(0.29);
+            let mut pace = (c.target - r.pos) / (left * 0.86).max(0.29);
+            if self.contact_physics && self.jump[i].is_none() {
+                let max = 7.35 * self.data.fitness[i].capacity() * self.skills[i].pace;
+                let lane = self.jump_lane(i, pace.clamp_length_max(max), self.sight.0, left);
+                if lane.delay > 0. {
+                    pace = lane.pace;
+                }
+            }
             return Some(("race", r.pos + pace / 3.6));
         }
         c.cover
@@ -191,6 +204,31 @@ mod tests {
         m.crossed(10, 9, &[9, 13, 14], 2.02);
         m.tick = 18;
         (m, p, v, at)
+    }
+
+    #[test]
+    fn an_unblocked_marker_can_reach_the_service_before_a_screened_teammate() {
+        let (mut m, p, v, _) = setup(1., 0, 1.1);
+        let (_, time) = setpiece::drop_point(p, v, m.spin, 2.02).unwrap();
+        let target = m.pick_challenge(p, v).unwrap().target;
+        let d = m.field.dir(0);
+        m.players[13].pos = target - d * 3.;
+        m.players[13].vel = d * 2.5;
+        m.players[14].pos = target + V::X * 3.25;
+        m.players[14].vel = -V::X * 2.5;
+        m.players[9].pos = target - d * 1.55;
+        m.skills[13].pace = 1.;
+        m.skills[14].pace = 1.;
+        m.sight = (p, v);
+        let base = m.pick_challenge(p, v).unwrap();
+        assert_eq!(base.player, 13);
+        m.contact_physics = true;
+        let routed = m.pick_challenge(p, v).unwrap();
+        assert_eq!(routed.player, 14);
+        m.players[9].vel = d * 3.;
+        let clear = m.pick_challenge(p, v).unwrap();
+        assert_eq!(clear.player, base.player);
+        assert_eq!(clear.meet, m.tick + (time * HZ as f32).round() as u32);
     }
 
     #[test]

@@ -25,6 +25,8 @@ class Controller:
         self.seconds = seconds
         self.digest = sha256()
         self.events = []
+        self.contacts = []
+        self.pursuits = []
         self.score = [0, 0]
         self.read(0)
 
@@ -49,6 +51,10 @@ class Controller:
             check(owner == state["selected"], (tick, owner, state["selected"]))
         check(state["attack_z"] == (-1 if tick < self.seconds * 60 else 1),
               f"wrong attacking direction at {tick}")
+        for key in ("contacts", "pursuits"):
+            for hit in state.get(key, []):
+                check(tick - STEP < hit["tick"] <= tick, ("stale sample", key, tick))
+                getattr(self, key).append(hit)
         for event in state["events"]:
             check(tick - STEP < event["tick"] <= tick, ("stale event", event))
             if event["kind"] == "goal":
@@ -188,6 +194,10 @@ def kick(host, action, power):
     tick = state["tick"]
     for step in range(30):
         state = host.step(action=action, power=power, z=-1) if step == 0 else host.step()
+        for key in ("contacts", "pursuits"):
+            for hit in state.get(key, []):
+                check(tick - STEP < hit["tick"] <= tick, ("stale sample", key, tick))
+                getattr(self, key).append(hit)
         for event in state["events"]:
             if event["player"] == i and event["kind"] == action:
                 return event
