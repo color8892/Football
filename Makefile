@@ -729,3 +729,38 @@ receiver-a171: realism-build
 		$(A171_PY) training/evaluate_headers.py --policy $$input $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 920001 --device cpu --out $(A171_DIR)/$$stage-holdout.json; \
 	done
 	$(A171_PY) training/export_policy.py --policy $(A171_DIR)/receiver.pt --out $(A171_DIR)/receiver.onnx
+
+# A172–A187. Explicitly offline by default, no remote resources allocated.
+.PHONY: accept-a187 collect-a187 fit-a187 rank-a187 recovery-a187
+A187_DIR ?= target/a187
+A187_SOURCE ?= colab
+A187_RANK = $(A187_DIR)/$(A187_SOURCE)/ranking
+A187_PY = $(A171_PY)
+
+accept-a187: realism-build
+	cargo test --release --locked -p football-core --lib game::env::tests
+	$(A187_PY) training/check_env.py
+	$(A187_PY) -m unittest discover -s training -p 'test_*.py'
+
+collect-a187: realism-build
+	$(A187_PY) training/collect_crosses.py --seed 2870000 --out $(A187_DIR)/train
+	$(A187_PY) training/collect_crosses.py --seed 4870000 --fine --out $(A187_DIR)/fine
+	$(A187_PY) training/cross_bundle.py merge $(A187_DIR)
+
+fit-a187:
+	$(A187_PY) training/cross_learner.py $(A187_DIR)/cross.npz $(A187_DIR)/cpu
+
+rank-a187: realism-build
+	$(A187_PY) training/rank_crosses.py $(A187_DIR) --source $(A187_SOURCE)
+	$(A187_PY) training/export_cross.py $(A187_RANK)/best.pt $(A187_DIR)/replays-$(A187_SOURCE)
+	@if test -f $(A171_WEIGHTS)/aerial.pt; then \
+		$(A187_PY) training/compare_receiver.py $(A187_RANK) $(A171_WEIGHTS)/aerial.pt; \
+	fi
+
+recovery-a187: realism-build
+	@mkdir -p $(A187_DIR)
+	@set -e; for name in control second; do \
+		bonus=0; if [ "$$name" = second ]; then bonus=0.25; fi; \
+		$(A187_PY) training/train.py improve --start corner,attack --policy $(A171_WEIGHTS)/team.pt --count 32 --steps 64 --threads 8 --seed 6800000 --seconds 40 --composure --device cpu --near 12 --lr 0.00005 --anchor 0.03 --epochs 2 --warm 2 --batch 1024 --iterations 32 --rewards second_ball=$$bonus,progress=0.1,headed=0.2 --out $(A187_DIR)/$$name.pt >$(A187_DIR)/$$name.log; \
+	done
+	$(A187_PY) training/check_recovery.py $(A187_DIR) --base $(A171_WEIGHTS)/team.pt

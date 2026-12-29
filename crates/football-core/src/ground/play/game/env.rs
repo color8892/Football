@@ -14,7 +14,7 @@ pub const OBS: usize = 165;
 pub const ACTION: usize = 7;
 pub const MASK: usize = Act::ALL.len() + TEAM + Jump::ALL.len() + Power::ALL.len();
 /// Things that happened to a team since the last decision.
-pub const SIGNALS: [&str; 12] = [
+pub const SIGNALS: [&str; 13] = [
     "goals",
     "conceded",
     "progress",
@@ -30,6 +30,8 @@ pub const SIGNALS: [&str; 12] = [
     "headed",
     // Corners and free kicks swung in or played short, or runs at the keeper.
     "deliveries",
+    // Controlled recovery of a loose ball, including saves that spill.
+    "second_ball",
 ];
 
 /// How an episode begins.
@@ -577,6 +579,7 @@ impl Env {
     /// player to the built-in tactics. Returns the signals of both teams.
     pub fn step(&mut self, orders: &[Option<Command>; 2 * TEAM]) -> [[f32; SIGNALS.len()]; 2] {
         let before = self.totals();
+        let first_event = self.sim.m.data.events.len();
         self.sim.m.pilot.copy_from_slice(orders);
         for _ in 0..PERIOD {
             if self.done() || !self.live() || self.try_over() {
@@ -591,6 +594,12 @@ impl Env {
             // Nobody gives orders at a shootout.
             self.sim.m.pilot.fill(None);
             now.winner = self.sim.settle(self.frames.as_mut());
+        }
+        let mut recoveries = [0.; 2];
+        for event in &self.sim.m.data.events[first_event..] {
+            if event.kind == "second_ball" {
+                recoveries[event.team] += 1.;
+            }
         }
         [0, 1].map(|t| {
             let more = |a: [u32; 2], b: [u32; 2], t: usize| (a[t] - b[t]) as f32;
@@ -616,6 +625,7 @@ impl Env {
                 f32::from(before.winner.is_none() && now.winner == Some(1 - t)),
                 more(now.headed, before.headed, t),
                 more(now.deliveries, before.deliveries, t),
+                recoveries[t],
             ]
         })
     }
@@ -778,6 +788,33 @@ mod tests {
         out
     }
     const NOBODY: [Option<Command>; 2 * TEAM] = [None; 2 * TEAM];
+
+    #[test]
+    fn second_ball_signals_count_each_recorded_recovery_once() {
+        let index = SIGNALS.iter().position(|s| *s == "second_ball").unwrap();
+        let mut observed = 0;
+        for seed in 1..=4 {
+            let mut c = options(60, seed);
+            c.composure = true;
+            let mut e = Env::new(c, Start::Corner, false).unwrap();
+            let mut total = [0.; 2];
+            while !e.done() {
+                let step = e.step(&NOBODY);
+                for t in 0..2 {
+                    total[t] += step[t][index];
+                }
+            }
+            let mut expected = [0.; 2];
+            for event in e.finish().outcome.events {
+                if event.kind == "second_ball" {
+                    expected[event.team] += 1.;
+                    observed += 1;
+                }
+            }
+            assert_eq!(total, expected);
+        }
+        assert!(observed > 0);
+    }
 
     #[test]
     fn a_match_without_orders_is_the_ordinary_match() {

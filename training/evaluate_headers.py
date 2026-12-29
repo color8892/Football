@@ -59,7 +59,7 @@ def replay(actions, start, args, first):
                 selected_headers=sum(c["selected"] for c in contacts))
 
 
-def run(args, start, policy):
+def run(args, start, policy, *, controller=None):
     env = FootballEnv(args.count, start=start, seconds=args.seconds, seed=args.seed,
                       threads=args.threads, composure=True)
     obs, mask = env.reset()
@@ -80,7 +80,8 @@ def run(args, start, policy):
         attempts += just_served
         selected += just_served & receiver
         on_selected[just_served] = receiver[just_served]
-        out = orders(policy, obs, mask, args.only, args.device)
+        out = (orders(policy, obs, mask, args.only, args.device) if controller is None
+               else controller(obs, mask))
         if not ended[0]:
             actions.append(out[0].tobytes())
         obs, mask, _, done, info = env.step(out)
