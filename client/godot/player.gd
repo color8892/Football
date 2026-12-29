@@ -467,6 +467,7 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 	var keeper:bool=idx%int(plan.count)==0
 	# Outfield players run on recorded movement where the match was matched to
 	# it. The physics takes over wherever the ball or an opponent is met.
+	var drive:Vector3=plan.live.at(idx,cursor)
 	var recorded:bool=plan.recorded!=null and not keeper
 	free_legs=0.
 	free_trunk=0.
@@ -477,8 +478,8 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 		stand=plan.recorded.pose(f,g,u,idx)
 		var tied:Vector2=plan.recorded.tied(f,g,u,idx)
 		var calm:float=1.-plan.nearness(idx,cursor)
-		free_legs=(1.-tied.x)*calm
-		free_trunk=(1.-tied.y)*calm
+		free_legs=(1.-tied.x)*calm*(1.-drive.y)
+		free_trunk=(1.-tied.y)*calm*(1.-drive.x)
 		var middle:=targets[2]*Vector3(1,0,1)
 		for j in 3:
 			var from:Vector3=[stand[3].lerp(stand[4],0.5),stand[1],stand[0]][j]
@@ -566,6 +567,11 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 		if aerial:
 			held[0]=maxf(held[0],0.56)
 			held[1]=maxf(held[1],0.55)
+	if drive.x>0.:
+		for k in 3:
+			held[k]=maxf(held[k],drive.x)
+		for k in [3,4]:
+			held[k]=maxf(held[k],drive.y)
 	var want:Array[Vector3]=[clip[3].lerp(clip[4],0.5),clip[1],clip[0],Vector3.ZERO,Vector3.ZERO,clip[7],clip[10]]
 	# Show the sternum, then absorb the pace through the shoulders. Keep
 	# the exact contact point and both planted boots on their markers.
@@ -713,6 +719,11 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 				shoulder=arm_pose[2]
 			wrist=arm_pose[0]
 			bend=arm_pose[1]
+		if drive.z>0.:
+			wrist=wrist.lerp(targets[5+j],drive.z)
+			var brace:=(1.-smoothstep(0.16,0.36,targets[2].y))*drive.z
+			bend=bend.lerp(Vector3.UP*0.7+lateral*x*0.55-front*0.3,brace)
+			palms[j]=brace*(1.-smoothstep(0.07,0.14,wrist.y))
 		if not (keeper and (w<=0 and wary>=1. or held[5+j]>=1.)):
 			wrist=shoulder+(wrist-shoulder).limit_length(2.*arm_length-0.005)
 		# When the elbow pole nearly coincides with the wrist axis, a
@@ -725,6 +736,19 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 			var guard:=(1.-smoothstep(0.18,0.42,pole.length()))*(1.-w)
 			bend+=back*maxf(0.,0.21-pole.dot(back))*guard
 		var elbow:=joint(shoulder,wrist,bend,arm_length)
+		if drive.z>0. and elbow.y<0.055:
+			# Rotate around the shoulder-wrist axis to reach the pitch
+			# constraint without stretching either arm segment.
+			var axis:=(wrist-shoulder).normalized()
+			var mid:=(shoulder+wrist)*0.5
+			var up_plane:=Vector3.UP.slide(axis)
+			if up_plane.length_squared()>0.000001:
+				var reach:=elbow.distance_to(mid)
+				var height:=clampf((0.055-mid.y)/up_plane.length(),-reach,reach)
+				var plane_side:=axis.cross(up_plane).normalized()
+				if plane_side.dot(elbow-mid)<0.:
+					plane_side=-plane_side
+				elbow=mid+up_plane.normalized()*height+plane_side*sqrt(maxf(0.,reach*reach-height*height))
 		var arm:=4+3*j
 		link(arm,shoulder,elbow,front)
 		link(arm+1,elbow,wrist,front)

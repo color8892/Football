@@ -122,7 +122,7 @@ static func apply(rig,plan,i:int,t:float,m:Dictionary):
 		if m.part==5+j:
 			solve*=smoothstep(0.,1.5,absf(dt))
 		wrist=wrist.lerp(shoulder+(wrist-shoulder).limit_length(0.579),solve*fade)
-		if m.part==5+j and dt>=0.:
+		if m.part==5+j and t>=floorf(air.at):
 			wrist=(hand.origin-shift).lerp(wrist,release)
 		# A raised scapula supplies the last few centimetres of reach at
 		# full extension without either stretching the arm or moving the ball.

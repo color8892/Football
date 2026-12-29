@@ -117,6 +117,9 @@ struct Args {
     /// Reproduce pre-A49 match seeds used by the old motion galleries.
     #[arg(long, requires = "size")]
     legacy_physics: bool,
+    /// Run articulated outfield contacts, balance and neck drives at 120 Hz.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    active_body: bool,
     /// balanced, press, counter or wide
     #[arg(long, requires = "size")]
     blue: Option<String>,
@@ -225,6 +228,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options {
             size,
             legacy_physics: args.legacy_physics,
+            active_body: args.active_body,
             seconds: args.seconds.unwrap_or(60),
             blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
             red: Style::parse(args.red.as_deref().unwrap_or("press"))?,

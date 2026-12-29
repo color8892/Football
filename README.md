@@ -46,6 +46,8 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make view-a75` | 主動式身體物理特寫，A75=cross 看傳中頭球，A75=fall 看碰撞起身 |
+| `make accept-a75` | 無頭檢查身體碰撞、甩頭、跌倒、AI 並行和 Godot 觸球 |
 | `make view-a68` | 半速觀看起步、衝刺、急停、轉身、側移和傳球，顯示身高、體重及速度 |
 | `make accept-a68` | 無頭檢查選幀、變速過渡、支撐腳、轉髖、個人跑姿與觸球 |
 | `make accept-a67`、`make view-a67` | 使用本機 MotionBricks 模型烘焙六種過渡，另存同場回放 |
@@ -105,6 +107,7 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 
 **動畫**
 
+- [A69～A75 主動式身體物理](docs/A69-A75-主動式身體物理.md) 可用 `--active-body` 開啟，支援 CLI 與 Python 訓練
 - [A61～A68 跑姿與步幅](docs/A61-A68-跑姿與步幅.md) 包含步態對照、接球預備動作和 MotionBricks 選配庫
 - [A57～A60 落地與傳中跑位](docs/A57-A60-落地與傳中跑位.md) 包含門將、追球、撐地、翻滾及二點球戰術圖示
 - [A53～A56 傳中、爭頂與門將出擊](docs/A53-A56-傳中爭頂與門將出擊.md) 包含五組實戰回放與驗收資料

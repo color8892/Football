@@ -15,6 +15,8 @@ func check():
 	var steps:=args.has("--steps")
 	var count:int=game.gallery.size()
 	var valid:bool=count>=2 if body and not landing else count==4
+	if args.has("--live-body"):
+		valid=count==3
 	if args.has("--stride"):
 		valid=count==6
 	if steps or falls:
@@ -39,6 +41,10 @@ func check():
 			game.update_pose()
 			if args.has("--stride") and (not m.has("stride") or not game.hud.flash.text.contains("m/s")):
 				push_error("Missing running profile")
+				quit(1)
+				return
+			if args.has("--live-body") and key=="at" and (not m.has("drive") or not game.hud.flash.text.contains("支撐")):
+				push_error("Missing live support readout")
 				quit(1)
 				return
 			if balance and (not game.hud.flash.text.contains("%") or not game.hud.flash.visible):

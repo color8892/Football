@@ -138,6 +138,7 @@ impl Match {
         self.owner.is_none()
             && !self.held
             && !i.is_multiple_of(self.field.n)
+            && !self.drives.get(i).is_some_and(active::Drive::down)
             && self.dive.map_or(p.y > 1.2, |d| d.can_head(i, self.tick))
             && flat(p).distance(self.players[i].pos) < 8.
     }
