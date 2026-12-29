@@ -18,7 +18,7 @@ impl Style {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Plan {
     pub kind: &'static str,
     pub target: V,
@@ -27,8 +27,10 @@ pub(super) struct Plan {
 impl Pitch {
     pub fn anchor(self, i: usize) -> V {
         let team = i / self.n;
-        let k = i % self.n;
-        let (x, d) = if self.shapes[team] == 321 {
+        let k = self.posts[i] as usize;
+        let (x, d) = if let Some(at) = self.short(team, k, self.lost(team)) {
+            at
+        } else if self.shapes[team] == 321 {
             [
                 (0., -0.94),
                 (-0.6, -0.54),
@@ -88,6 +90,8 @@ impl Pitch {
             1.18
         } else if attacking {
             0.96
+        } else if style == Style::Counter {
+            0.62
         } else {
             0.74
         };
@@ -100,7 +104,18 @@ impl Pitch {
         } else {
             0.05
         };
-        let z = base.dot(d) * 0.76 + depth * 0.72 + push * self.z;
+        let mut z = base.dot(d) * 0.76 + depth * 0.72 + push * self.z;
+        if !attacking && style == Style::Counter {
+            // A narrow, short block: little room between or behind the lines.
+            z = base.dot(d) * 0.5 + depth * 0.72 - 0.2 * self.z;
+            // Hold the box instead of backing onto the goal line: nine metres
+            // for the back line, more for the players in front of it.
+            z = z.max((base.dot(d) + 0.56 * self.z).max(0.) * 0.5 + 9. - self.z);
+            if base.dot(d) > -0.06 * self.z {
+                // The strikers stay up as an outlet.
+                z = z.max(-0.2 * self.z);
+            }
+        }
         let mut target = V::X * (base.x * width + p.x * 0.17) + d * z;
         if attacking
             && depth > self.z - 21.
@@ -119,6 +134,22 @@ impl Pitch {
     /// angle, but every teammate arriving behind the ball is onside.
     pub fn byline(self, team: usize, p: V) -> bool {
         self.z - p.dot(self.dir(team)) < 9. && p.x.abs() > 5.5
+    }
+    /// The corner of the goal the keeper covers least, seen from the ball.
+    pub fn corner(self, team: usize, p: V, keeper: V) -> V {
+        let goal = self.dir(team) * self.z;
+        let post = V::X * if keeper.x > 0. { -1.9 } else { 1.9 };
+        let open = |at: V| {
+            let way = (at - p).normalize_or(self.dir(team));
+            let gap = keeper - p;
+            (gap - way * gap.dot(way)).length()
+        };
+        // The side the keeper leans away from, unless the other is clearly wider.
+        if open(goal - post) > open(goal + post) + 0.3 {
+            goal - post
+        } else {
+            goal + post
+        }
     }
     /// Direction a carrier works the ball: forward, then along the goal line.
     pub fn heading(self, team: usize, p: V) -> V {
@@ -273,7 +304,7 @@ impl Pitch {
         let keeper = players[(1 - team) * self.n].pos;
         let shot = Plan {
             kind: "shot",
-            target: goal + V::X * if keeper.x > 0. { -2.65 } else { 2.65 },
+            target: self.corner(team, p, keeper),
             receiver: None,
         };
         if restart.is_none() && !i.is_multiple_of(self.n) {
@@ -294,8 +325,27 @@ impl Pitch {
                 };
             }
         }
+        // Through on goal: get closer before shooting.
+        let through = restart.is_none()
+            && !i.is_multiple_of(self.n)
+            && (15.0..26.).contains(&left)
+            && p.x.abs() < 14.
+            && keeper.distance(p) > 9.
+            && self.ids(1 - team).skip(1).all(|k| {
+                let gap = players[k].pos - p;
+                gap.length() > 3.5 && (gap.dot(d) < 0.5 || (gap - d * gap.dot(d)).length() > 7.)
+            });
+        if through {
+            return Plan {
+                kind: "carry",
+                target: p + d * 5.,
+                receiver: None,
+            };
+        }
         if restart == Some("penalty")
-            || (left < 18. && p.x.abs() < 11. && !matches!(restart, Some("offside" | "throw")))
+            || (left < 18.
+                && p.x.abs() < 11.
+                && !matches!(restart, Some("offside" | "throw" | "indirect" | "drop")))
         {
             return shot;
         }
@@ -316,6 +366,9 @@ impl Pitch {
             self.offside(team, p, players)
         };
         let line = self.line(team, p, players);
+        // Direct play needs a moment to look up. Under pressure, keep the ball.
+        let direct =
+            style == Style::Counter && self.ids(1 - team).all(|k| players[k].pos.distance(p) > 3.);
         let mut best = None;
         let mut high = f32::NEG_INFINITY;
         for j in self.ids(team) {
@@ -340,7 +393,7 @@ impl Pitch {
             let score = if cross {
                 -b.distance(goal - d * 7.) + space * 0.4
             } else {
-                progress * if style == Style::Counter { 0.89 } else { 0.58 }
+                progress * if direct { 0.89 } else { 0.58 }
                     + open.clamp(-3., 4.) * 2.65
                     + space * 0.65
                     - dist * 0.28

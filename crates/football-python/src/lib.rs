@@ -437,6 +437,12 @@ fn map_plays<T: Send>(
 
 #[pymodule]
 fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Pitches>()?;
+    m.add_function(wrap_pyfunction!(record, m)?)?;
+    m.add_function(wrap_pyfunction!(penalties, m)?)?;
+    m.add_function(wrap_pyfunction!(shootout, m)?)?;
+    m.add("SIGNALS", env::SIGNALS.to_vec())?;
+    m.add("SHAPE", (env::TEAM, env::OBS, env::MASK, env::ACTION))?;
     m.add_function(wrap_pyfunction!(plays, m)?)?;
     m.add_function(wrap_pyfunction!(teams, m)?)?;
     m.add_function(wrap_pyfunction!(matches, m)?)?;
@@ -486,6 +492,7 @@ fn matches(
                     shapes: [bs, rs],
                     red_starts,
                     seed,
+                    ..Options::default()
                 };
                 let result = simulate(options, false)
                     .map_err(PyValueError::new_err)?
@@ -506,4 +513,349 @@ fn matches(
             })
             .collect()
     })
+}
+
+use football_core::ground::play::game::{Act, Command, Jump, Options, Power, Style, env};
+use pyo3::types::PyBytes;
+
+fn numbers(b: &[u8]) -> Vec<f32> {
+    let (all, _) = b.as_chunks();
+    all.iter().map(|x| f32::from_ne_bytes(*x)).collect()
+}
+fn floats<'py>(py: Python<'py>, v: &[f32]) -> Bound<'py, PyBytes> {
+    let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_ne_bytes()).collect();
+    PyBytes::new(py, &bytes)
+}
+/// Several matches side by side. Blue always takes orders, red does when
+/// `both` is set and otherwise plays by the built-in tactics. A finished
+/// match restarts with the next seed.
+#[pyclass]
+struct Pitches {
+    envs: Vec<env::Env>,
+    options: Vec<Options>,
+    starts: Vec<env::Start>,
+    sides: usize,
+    threads: usize,
+}
+struct Row<'a> {
+    env: &'a mut env::Env,
+    start: env::Start,
+    options: &'a mut Options,
+    actions: &'a [f32],
+    obs: &'a mut [f32],
+    mask: &'a mut [f32],
+    expert: &'a mut [f32],
+    signals: &'a mut [f32],
+    done: &'a mut f32,
+    score: &'a mut [f32],
+}
+fn command(a: &[f32]) -> Option<Command> {
+    // A negative act leaves the player to the built-in tactics.
+    (a[3] >= 0.).then(|| Command {
+        across: a[0],
+        ahead: a[1],
+        sprint: a[2] > 0.5,
+        act: Act::ALL[(a[3] as usize).min(Act::ALL.len() - 1)],
+        mate: (a[4].max(0.) as usize).min(env::TEAM - 1),
+        jump: Jump::ALL[(a[5].max(0.) as usize).min(Jump::ALL.len() - 1)],
+        power: Power::ALL[(a[6].max(0.) as usize).min(Power::ALL.len() - 1)],
+    })
+}
+#[pymethods]
+impl Pitches {
+    #[new]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        count: usize,
+        seconds: u32,
+        start: &str,
+        blue: &str,
+        red: &str,
+        both: bool,
+        seed: u32,
+        stride: u32,
+        threads: usize,
+        decide: bool,
+    ) -> PyResult<Self> {
+        if count == 0 || threads == 0 || stride == 0 {
+            return Err(PyValueError::new_err(
+                "count, stride and threads must be positive",
+            ));
+        }
+        let kinds = start
+            .split(',')
+            .map(|x| env::Start::parse(x).map_err(PyValueError::new_err))
+            .collect::<PyResult<Vec<_>>>()?;
+        // Changes slower than the styles, so that every pairing occurs.
+        let starts: Vec<_> = (0..count).map(|i| kinds[i / 4 % kinds.len()]).collect();
+        let base = Options {
+            size: env::TEAM,
+            seconds,
+            decide,
+            ..Options::default()
+        };
+        // One style, or several with commas between, dealt out in turn.
+        let styles = |s: &str| {
+            s.split(',')
+                .map(|x| Style::parse(x).map_err(PyValueError::new_err))
+                .collect::<PyResult<Vec<_>>>()
+        };
+        let (blue, red) = (styles(blue)?, styles(red)?);
+        // Every match walks through seeds of its own.
+        let options: Vec<_> = (0..count as u32)
+            .map(|i| Options {
+                seed: seed.wrapping_add(i * stride),
+                blue: blue[i as usize % blue.len()],
+                red: red[i as usize % red.len()],
+                ..base
+            })
+            .collect();
+        let envs = options
+            .iter()
+            .zip(&starts)
+            .map(|(&c, &start)| env::Env::new(c, start, false).map_err(PyValueError::new_err))
+            .collect::<PyResult<_>>()?;
+        Ok(Self {
+            envs,
+            options,
+            starts,
+            sides: 1 + usize::from(both),
+            threads,
+        })
+    }
+    /// Orders as float32 [match, side, player, (across, ahead, sprint, act,
+    /// mate)]; None only looks. Returns observations, masks, the built-in
+    /// tactics' own orders, signals, done flags and scores as float32 bytes.
+    #[pyo3(signature=(actions=None))]
+    #[allow(clippy::type_complexity)]
+    fn step<'py>(
+        &mut self,
+        py: Python<'py>,
+        actions: Option<&[u8]>,
+    ) -> PyResult<[Bound<'py, PyBytes>; 6]> {
+        use env::{ACTION, MASK, OBS, SIGNALS, TEAM};
+        let (n, sides) = (self.envs.len(), self.sides);
+        let wide = sides * TEAM;
+        let orders: Option<Vec<f32>> = actions.map(numbers);
+        if let Some(a) = &orders {
+            if a.len() != n * wide * ACTION {
+                return Err(PyValueError::new_err("wrong number of orders"));
+            }
+            if a.iter().any(|x| !x.is_finite()) {
+                return Err(PyValueError::new_err("orders must be finite"));
+            }
+        }
+        let looking = orders.is_none();
+        let orders = orders.unwrap_or_else(|| vec![0.; n * wide * ACTION]);
+        let mut obs = vec![0.; n * wide * OBS];
+        let mut mask = vec![0.; n * wide * MASK];
+        let mut expert = vec![0.; n * wide * ACTION];
+        let mut signals = vec![0.; n * sides * SIGNALS.len()];
+        let mut done = vec![0.; n];
+        let mut score = vec![0.; n * 2];
+        let threads = self.threads.min(n);
+        let mut rows: Vec<Row> = Vec::with_capacity(n);
+        let mut o = obs.chunks_mut(wide * OBS);
+        let mut m = mask.chunks_mut(wide * MASK);
+        let mut e = expert.chunks_mut(wide * ACTION);
+        let mut g = signals.chunks_mut(sides * SIGNALS.len());
+        let mut d = done.iter_mut();
+        let mut s = score.chunks_mut(2);
+        let actions = orders.chunks(wide * ACTION);
+        let envs = self.envs.iter_mut().zip(&self.starts);
+        for (((env, &start), options), actions) in envs.zip(&mut self.options).zip(actions) {
+            rows.push(Row {
+                env,
+                start,
+                options,
+                actions,
+                obs: o.next().unwrap(),
+                mask: m.next().unwrap(),
+                expert: e.next().unwrap(),
+                signals: g.next().unwrap(),
+                done: d.next().unwrap(),
+                score: s.next().unwrap(),
+            });
+        }
+        py.detach(|| {
+            let size = n.div_ceil(threads);
+            std::thread::scope(|scope| {
+                for part in rows.chunks_mut(size) {
+                    scope.spawn(move || {
+                        for row in part {
+                            row.run(sides, n as u32, looking);
+                        }
+                    });
+                }
+            });
+        });
+        Ok([
+            floats(py, &obs),
+            floats(py, &mask),
+            floats(py, &expert),
+            floats(py, &signals),
+            floats(py, &done),
+            floats(py, &score),
+        ])
+    }
+}
+impl Row<'_> {
+    fn run(&mut self, sides: usize, count: u32, looking: bool) {
+        use env::{ACTION, MASK, OBS, SIGNALS, TEAM};
+        if !looking {
+            let mut orders = [None; 2 * TEAM];
+            for (o, a) in orders.iter_mut().zip(self.actions.chunks(ACTION)) {
+                *o = command(a);
+            }
+            let signals = self.env.step(&orders);
+            for (out, s) in self.signals.chunks_mut(SIGNALS.len()).zip(signals) {
+                out.copy_from_slice(&s);
+            }
+        }
+        let score = self.env.score();
+        self.score.copy_from_slice(&score.map(|x| x as f32));
+        if self.env.done() {
+            *self.done = 1.;
+            self.options.seed = self.options.seed.wrapping_add(count);
+            *self.env =
+                env::Env::new(*self.options, self.start, false).expect("options were valid");
+        }
+        for side in 0..sides {
+            for (k, c) in self.env.expert(side).into_iter().enumerate() {
+                let at = (side * TEAM + k) * ACTION;
+                self.expert[at..at + ACTION].copy_from_slice(&[
+                    c.across,
+                    c.ahead,
+                    f32::from(c.sprint),
+                    c.act as usize as f32,
+                    c.mate as f32,
+                    c.jump as usize as f32,
+                    c.power as usize as f32,
+                ]);
+            }
+        }
+        for side in 0..sides {
+            for k in 0..TEAM {
+                let at = side * TEAM + k;
+                self.env
+                    .observe(side, k, &mut self.obs[at * OBS..(at + 1) * OBS]);
+                self.env
+                    .mask(side, k, &mut self.mask[at * MASK..(at + 1) * MASK]);
+            }
+        }
+    }
+}
+/// Play one episode with a recorded replay. `policy` gets the observation and
+/// mask bytes and returns the orders, as in `Pitches.step`.
+#[pyfunction]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1))]
+#[allow(clippy::too_many_arguments)]
+fn record(
+    py: Python<'_>,
+    policy: Bound<'_, PyAny>,
+    seconds: u32,
+    start: &str,
+    blue: &str,
+    red: &str,
+    both: bool,
+    seed: u32,
+) -> PyResult<String> {
+    use env::{ACTION, MASK, OBS, TEAM};
+    let c = Options {
+        size: TEAM,
+        seconds,
+        blue: Style::parse(blue).map_err(PyValueError::new_err)?,
+        red: Style::parse(red).map_err(PyValueError::new_err)?,
+        seed,
+        ..Options::default()
+    };
+    let start = env::Start::parse(start).map_err(PyValueError::new_err)?;
+    let mut e = env::Env::new(c, start, true).map_err(PyValueError::new_err)?;
+    let wide = TEAM * (1 + usize::from(both));
+    while !e.done() {
+        let mut obs = vec![0.; wide * OBS];
+        let mut mask = vec![0.; wide * MASK];
+        for i in 0..wide {
+            e.observe(i / TEAM, i % TEAM, &mut obs[i * OBS..(i + 1) * OBS]);
+            e.mask(i / TEAM, i % TEAM, &mut mask[i * MASK..(i + 1) * MASK]);
+        }
+        let bytes: Vec<u8> = policy
+            .call1((floats(py, &obs), floats(py, &mask)))?
+            .extract()?;
+        let a = numbers(&bytes);
+        if a.len() != wide * ACTION || a.iter().any(|x| !x.is_finite()) {
+            return Err(PyValueError::new_err("wrong or non-finite orders"));
+        }
+        let mut orders = [None; 2 * TEAM];
+        for (o, a) in orders.iter_mut().zip(a.chunks(ACTION)) {
+            *o = command(a);
+        }
+        e.step(&orders);
+    }
+    Ok(serde_json::to_string(&e.finish()).expect("plain data"))
+}
+
+type ShotRow = (f32, f32, f32, bool, i8);
+type DiveRow = (f32, u32, bool);
+/// Single penalties as (shot, dive, seed). A shot is (x, y, seconds, look, run), a
+/// dive (x, ticks early, wait); None leaves that side to its habits. Returns
+/// one byte each: 0 wide, 1 saved, 2 goal.
+#[pyfunction]
+#[pyo3(signature=(trials,*,threads=1))]
+fn penalties<'py>(
+    py: Python<'py>,
+    trials: Vec<(Option<ShotRow>, Option<DiveRow>, u32)>,
+    threads: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    use football_core::ground::play::game::penalty::{Dive, Shot, duel};
+    let trials = trials
+        .into_iter()
+        .map(|(shot, dive, seed)| {
+            let shot = shot.map(|(x, y, time, look, run)| Shot {
+                x,
+                y,
+                time,
+                look,
+                run,
+            });
+            let dive = dive.map(|(x, lead, wait)| Dive { x, lead, wait });
+            if shot.is_some_and(|s| !s.valid()) || dive.is_some_and(|d| !d.valid()) {
+                return Err(PyValueError::new_err("impossible shot or dive"));
+            }
+            Ok((shot, dive, seed))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut out = vec![0; trials.len()];
+    let size = trials.len().div_ceil(threads.max(1)).max(1);
+    py.detach(|| {
+        std::thread::scope(|scope| {
+            for (out, trials) in out.chunks_mut(size).zip(trials.chunks(size)) {
+                scope.spawn(move || {
+                    for (out, &(shot, dive, seed)) in out.iter_mut().zip(trials) {
+                        *out = duel(shot, dive, seed) as u8;
+                    }
+                });
+            }
+        });
+    });
+    Ok(PyBytes::new(py, &out))
+}
+/// Penalties in turn with a replay. A side without a book keeps its habits.
+#[pyfunction]
+#[pyo3(signature=(blue,red,*,rounds=5,seed=1))]
+fn shootout(blue: Option<&str>, red: Option<&str>, rounds: u32, seed: u32) -> PyResult<String> {
+    use football_core::ground::play::game::penalty::{self, Book};
+    let read = |text: Option<&str>| {
+        text.map(|t| {
+            serde_json::from_str::<Book>(t)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?
+                .checked()
+                .map_err(PyValueError::new_err)
+        })
+        .transpose()
+    };
+    let game = penalty::shootout([read(blue)?, read(red)?], rounds, seed)
+        .map_err(PyValueError::new_err)?;
+    Ok(serde_json::to_string(&game).expect("plain data"))
 }

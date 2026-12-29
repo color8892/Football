@@ -194,11 +194,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "football-motion"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "football-python"
 version = "0.1.0"
 dependencies = [
  "football-core",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

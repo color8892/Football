@@ -2,7 +2,8 @@
 import math
 
 RADII = {"left_boot": .06, "right_boot": .06, "head": .115, "chest": .19,
-         "hip": .16, "left_glove": .095, "right_glove": .095}
+         "hip": .16, "left_glove": .095, "right_glove": .095,
+         "left_hand": .095, "right_hand": .095}
 
 
 def validate(result, n, seconds):
@@ -16,9 +17,10 @@ def validate(result, n, seconds):
         assert 0 <= c["fraction"] <= 1 and 0 <= c["player"] < n*2
         assert abs(math.dist(c["ball"], c["center"]) - RADII[c["part"]] - .11) < .00012, c
         assert math.hypot(*c["after"]) <= 36
-        if c["action"] in ("parry", "catch"):
+        if c["action"] in ("parry", "catch", "punch"):
             assert c["player"] % n == 0 and c["part"].endswith("glove")
-        if c["action"] in ("pass", "through", "cutback", "long", "cross", "shot", "dribble", "trap"):
+        assert (c["action"] == "handball") == c["part"].endswith("hand"), c
+        if c["action"] in ("pass", "through", "cutback", "one_two", "knock", "long", "cross", "shot", "dribble", "trap"):
             assert c["part"].endswith("boot")
     for a,b in zip(events,events[1:]):
         assert a["tick"] <= b["tick"]

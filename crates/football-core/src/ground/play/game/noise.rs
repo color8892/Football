@@ -4,7 +4,7 @@ use super::*;
 /// stay exactly deterministic. The spreads are game parameters, not measurements.
 #[derive(Clone, Copy)]
 pub(super) struct Noise {
-    seed: u32,
+    pub seed: u32,
     state: u64,
 }
 const ANGLE: f32 = 0.026;
@@ -18,7 +18,7 @@ impl Noise {
         }
     }
     // SplitMix64. No dependency, and identical on every platform.
-    fn uniform(&mut self) -> f32 {
+    pub fn uniform(&mut self) -> f32 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -28,6 +28,22 @@ impl Noise {
     // Sum of uniforms: zero mean, unit variance, bounded at three deviations.
     fn bell(&mut self) -> f32 {
         2. * (0..3).map(|_| self.uniform() - 0.5).sum::<f32>()
+    }
+    /// Extra error in the height of a rehearsed shot at goal, m/s.
+    pub fn lift(&mut self) -> f32 {
+        if self.seed == 0 {
+            0.
+        } else {
+            self.bell() * 1.05
+        }
+    }
+    /// Error of a penalty, more of it for a riskier one.
+    pub fn aim(&mut self, dir: V, lift: f32, risk: f32) -> (V, f32) {
+        if self.seed == 0 {
+            return (dir, lift);
+        }
+        let turn = Rotation::from_rotation_y(self.bell() * ANGLE * risk);
+        (turn * dir, lift + self.bell() * 0.6 * (0.5 + risk))
     }
     /// Direction and speed after a small, unbiased execution error.
     pub fn kick(&mut self, dir: V, speed: f32) -> (V, f32) {

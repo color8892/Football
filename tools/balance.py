@@ -23,7 +23,14 @@ RANGES = {"goals": (1.5, 4.5), "shots": (16, 36), "completion": (.70, .90)}
 # Every mechanic has to show up somewhere in the batch, per match on average.
 CONTENT = ("through", "through_completed", "pressed", "pressed_completed", "winded",
            "driving", "long_shots", "overlaps", "bylines", "cutbacks",
-           "cutbacks_completed", "box_arrivals")
+           "cutbacks_completed", "box_arrivals", "box_marked", "overlaps_tracked", "handovers",
+           "cuts", "cut_shots", "one_twos", "one_twos_completed",
+           "knocks", "knocks_won", "rushes", "rushing", "turns", "turns_won", "sprints",
+           "launches", "break_shots", "body_traps", "body_traps_kept", "shielding",
+           "feints", "feints_won", "volleys", "headed_shots", "deliveries", "deliveries_won", "short_corners",
+           "headed_goals", "direct_free_kicks", "set_piece_goals", "penalties_scored", "advantages", "fouls", "yellows", "reds", "subs", "back_passes",
+           "charges", "smothers", "sweeps", "keeper_clears", "punches", "chips", "put_downs",
+           "handballs", "dangerous", "countdowns", "injuries", "drop_balls")
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--seeds", type=int, default=8, help="seeds per ordered pairing and kickoff")
@@ -45,6 +52,9 @@ def play(job):
     # which averages would hide.
     ticks = sorted({0, args.seconds * 120} | {e["tick"] for e in r["events"]} | {c["tick"] for c in r["contacts"]})
     quiet = max(b - a for a, b in zip(ticks, ticks[1:])) / 120
+    # Nothing happens any more once a side is down to six players.
+    if r["abandoned"] is not None:
+        quiet = 0
     return dict(blue=blue, red=red, red_starts=red_starts, seed=seed,
                 **{k: r[k] for k in ("score", "shots", "passes", "completed", "possession", "turnovers", "mechanics")},
                 quiet=quiet, counts=Counter(e["kind"] for e in r["events"]))
@@ -84,9 +94,10 @@ for a, b in itertools.combinations_with_replacement(STYLES, 2):
 
 content = {k: mean(sum(m["mechanics"][k]) for m in matches) for k in CONTENT}
 content["driving"] /= 120
+content["rushing"] /= 120
 events = {k: mean(m["counts"][k] for m in matches)
           for k in ("cross", "header", "corner", "offside", "free_kick", "penalty", "tackle", "second_ball")}
-print("per match:", "  ".join(f"{k} {v:.1f}" for k, v in (content | events).items()), " (driving in seconds)")
+print("per match:", "  ".join(f"{k} {v:.1f}" for k, v in (content | events).items()), " (driving and rushing in seconds)")
 frozen = [m for m in matches if m["quiet"] > 12]
 print(f"longest quiet spell {max(m['quiet'] for m in matches):.1f} s")
 failures += [f"frozen {m['quiet']:.0f} s: {m['blue']} v {m['red']} seed {m['seed']}" for m in frozen]

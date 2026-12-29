@@ -2,6 +2,7 @@
 /client/godot/.godot/
 /client/godot/demo.json
 *.zip
+*.fbx
 *.mp4
 __pycache__/
 .venv/
@@ -19,8 +20,11 @@ __pycache__/
 /client/godot/aerial.json
 /client/godot/deflection.json
 /client/godot/motion.bin
+/client/godot/captured.bin
+/client/godot/player.scn
 /client/godot/a4-*.json
 /client/godot/a5-*.json
 /client/godot/a6-*.json
 /client/godot/play-*.json
 /client/godot/match-*.json
+*.pose

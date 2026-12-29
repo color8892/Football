@@ -114,6 +114,9 @@ struct Args {
     size: Option<usize>,
     #[arg(long, requires = "size")]
     seconds: Option<u32>,
+    /// Reproduce pre-A49 match seeds used by the old motion galleries.
+    #[arg(long, requires = "size")]
+    legacy_physics: bool,
     /// balanced, press, counter or wide
     #[arg(long, requires = "size")]
     blue: Option<String>,
@@ -129,6 +132,28 @@ struct Args {
     /// Repeatable kick variation for batches. 0 (default) is noise-free
     #[arg(long, requires = "size")]
     seed: Option<u32>,
+    /// Settle a draw with penalties. Matches of 45 minutes or more always do
+    #[arg(long, requires = "size")]
+    decide: bool,
+    /// What a draw means: league (it stands), cup (extra time, then
+    /// penalties) or auto
+    #[arg(long, requires = "size")]
+    stage: Option<String>,
+    /// Goals of blue and red in the first leg, as 2-1
+    #[arg(long, requires = "size")]
+    first_leg: Option<String>,
+    /// Shirts worn by squad players from the start, as 3,14. Red begins at 11
+    #[arg(long, requires = "size", value_delimiter = ',')]
+    benched: Vec<u32>,
+    /// With --replay, start a match excerpt at this second
+    #[arg(long, requires_all = ["size", "replay"])]
+    from: Option<u32>,
+    /// Duration of the excerpt in seconds (4 to 300, default 120)
+    #[arg(long, requires = "from")]
+    length: Option<u32>,
+    /// Learned penalties for both teams, from training/penalties.py
+    #[arg(long, requires = "size")]
+    penalties: Option<PathBuf>,
     /// Write a replay for Godot
     #[arg(long)]
     replay: Option<PathBuf>,
@@ -180,21 +205,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(size) = args.size {
         use football_core::ground::play::game::*;
-        let game = simulate(
-            Options {
-                size,
-                seconds: args.seconds.unwrap_or(60),
-                blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
-                red: Style::parse(args.red.as_deref().unwrap_or("press"))?,
-                red_starts: args.red_starts,
-                shapes: [
-                    args.blue_shape.unwrap_or_default(),
-                    args.red_shape.unwrap_or_default(),
-                ],
-                seed: args.seed.unwrap_or_default(),
-            },
-            args.replay.is_some(),
-        )?;
+        let book = match &args.penalties {
+            Some(path) => {
+                let book: penalty::Book = serde_json::from_slice(&std::fs::read(path)?)?;
+                Some(book.checked()?)
+            }
+            None => None,
+        };
+        let aggregate = match &args.first_leg {
+            Some(text) => {
+                let (a, b) = text.split_once('-').ok_or("first leg as 2-1")?;
+                [a.parse()?, b.parse()?]
+            }
+            None => [0; 2],
+        };
+        if args.benched.iter().any(|&i| i >= 2 * size as u32) {
+            return Err("benched shirts are numbered from 0 through both teams".into());
+        }
+        let options = Options {
+            size,
+            legacy_physics: args.legacy_physics,
+            seconds: args.seconds.unwrap_or(60),
+            blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
+            red: Style::parse(args.red.as_deref().unwrap_or("press"))?,
+            red_starts: args.red_starts,
+            shapes: [
+                args.blue_shape.unwrap_or_default(),
+                args.red_shape.unwrap_or_default(),
+            ],
+            seed: args.seed.unwrap_or_default(),
+            decide: args.decide,
+            stage: Stage::parse(args.stage.as_deref().unwrap_or("auto"))?,
+            aggregate,
+            benched: args.benched.iter().fold(0, |mask, i| mask | 1 << i),
+        };
+        let books = [book.clone(), book];
+        let game = match args.from {
+            Some(from) => excerpt(options, from, args.length.unwrap_or(120), books)?,
+            None => simulate_with(options, args.replay.is_some(), books)?,
+        };
         if let Some(path) = args.replay {
             let mut w = BufWriter::new(File::create(path)?);
             serde_json::to_writer(&mut w, &game)?;

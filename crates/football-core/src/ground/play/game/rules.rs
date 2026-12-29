@@ -65,8 +65,8 @@ impl Pitch {
         let dir = self.dir(team);
         let mut first = f32::NEG_INFINITY;
         let mut second = first;
-        for r in &players[(1 - team) * self.n..(2 - team) * self.n] {
-            let d = r.pos.dot(dir);
+        for i in self.ids(1 - team) {
+            let d = players[i].pos.dot(dir);
             if d > first {
                 second = first;
                 first = d;
@@ -88,8 +88,12 @@ impl Pitch {
         mask
     }
 }
+/// Speed at which `a` runs into `b`.
+pub(super) fn closing(a: Runner, b: Runner) -> f32 {
+    (a.vel - b.vel).dot((b.pos - a.pos).normalize_or_zero())
+}
 pub(super) fn reckless(a: Runner, b: Runner) -> bool {
     let axis = (b.pos - a.pos).normalize_or_zero();
-    let closing = (a.vel - b.vel).dot(axis);
+    let closing = closing(a, b);
     closing > 5.8 || (closing > 3. && b.face.dot(axis) > 0.55)
 }

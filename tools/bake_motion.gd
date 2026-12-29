@@ -1,6 +1,8 @@
 extends SceneTree
 
-const CLIPS = {"idle":"offensive idle", "jog":"jog forward", "run":"running", "jump":"jump", "header":"header soccerball"}
+# The matches use every clip of the soccer pack under its own file name. These
+# short names are kept for the older single-scene replays.
+const CLIPS = {"idle":"offensive idle", "jog":"jog forward", "run":"running", "jump":"jump", "header":"header soccerball", "walk":"walking"}
 const BONES = ["Hips","Spine2","Neck","Head","HeadTop_End","LeftArm","LeftForeArm","LeftHand","RightArm","RightForeArm","RightHand","LeftUpLeg","LeftLeg","LeftFoot","LeftToeBase","RightUpLeg","RightLeg","RightFoot","RightToeBase"]
 
 func _initialize():
@@ -8,8 +10,12 @@ func _initialize():
 
 func bake():
 	var library := {}
-	for key in CLIPS:
-		var path := "res://%s.fbx" % CLIPS[key]
+	var sources := CLIPS.duplicate()
+	for file in DirAccess.get_files_at("res://pack"):
+		if file.ends_with(".fbx"):
+			sources[file.get_basename()]="pack/"+file.get_basename()
+	for key in sources:
+		var path := "res://%s.fbx" % sources[key]
 		var doc := FBXDocument.new()
 		var state := FBXState.new()
 		if doc.append_from_file(path,state) != OK:
@@ -31,6 +37,7 @@ func bake():
 		var duration := player.current_animation_length
 		var count := ceili(duration*60)
 		var samples := []
+		var track := PackedVector3Array()
 		var distance := 0.0
 		var start := Vector3.ZERO
 		for i in range(count+1):
@@ -44,7 +51,8 @@ func bake():
 				# Keep local limb motion and pelvic bob. Rust owns world travel.
 				frame.append(rig.get_bone_global_pose(id).origin - Vector3(hips.x,0,hips.z))
 			samples.append(frame)
-		library[key]={"duration":duration, "stride":distance, "samples":samples}
+			track.append(Vector3(hips.x-start.x,0,hips.z-start.z))
+		library[key]={"duration":duration, "stride":distance, "samples":samples, "track":track}
 		print(key," samples=",samples.size()," travel=",distance)
 		scene.free()
 	var file := FileAccess.open(OS.get_cmdline_user_args()[0],FileAccess.WRITE)
