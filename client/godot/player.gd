@@ -421,21 +421,50 @@ func mirrored(body:PackedVector3Array)->PackedVector3Array:
 		out[i]=body[from]*Vector3(-1,1,1)
 	return out
 
+const Language=preload("res://body_language.gd")
+const DuelPose=preload("res://duel_pose.gd")
+const BodyIK=preload("res://whole_body.gd")
+const Diving=preload("res://diving_header.gd")
+const Pressure=preload("res://pressure.gd")
+const Contest=preload("res://contest.gd")
+const Aerial=preload("res://aerial.gd")
 const FIT = 0.94
+const KeeperAir=preload("res://keeper_air.gd")
+const NeckTracking=preload("res://neck_tracking.gd")
+const ActiveFall=preload("res://active_fall.gd")
+var palms:=Vector2.ZERO
 const JOINT_COUNT = 19
 const LIMB = 0.452
 
 # One frame of a match. The physics decides where a player is and where the
 # ball is met; the captured clip decides how the rest of the body moves.
 func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
+	var move=plan.current(idx,cursor)
+	palms=Vector2.ZERO
+	if move!=null and move.has("fall"):
+		ActiveFall.prepare(self,plan,idx,move.fall)
+	pose_target(a,b,u,cursor,plan,idx,move)
+	if move!=null and move.has("keeper_air"):
+		KeeperAir.apply(self,plan,idx,cursor,move)
+	if move!=null and move.has("neck_track"):
+		NeckTracking.apply(self,plan,move,cursor)
+	if move!=null and move.has("fall"):
+		ActiveFall.apply(self,plan,idx,cursor,move.fall)
+	elif idx<plan.air_landings.size() and plan.air_landings[idx].has(int(cursor)):
+		Aerial.Landing.apply(self,plan,idx,cursor,plan.air_landings[idx][int(cursor)])
+	show_pieces()
+
+func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,move):
 	var targets:Array[Vector3]=[]
+	var contact:bool=u>0. and plan.impacts.has(int(cursor))
 	for j in 7:
-		targets.append(vec(a.points[j]).lerp(vec(b.points[j]),u))
+		var start:=vec(a.points[j])
+		var end:=vec(b.points[j])
+		targets.append(plan.marker_at(start,end,int(cursor),u,idx,j) if contact else start.lerp(end,u))
 	var face:=vec(a.face).lerp(vec(b.face),u).normalized()
 	var across:=Vector3.UP.cross(face)
 	var turned:=Basis(across,Vector3.UP,face)
 	var keeper:bool=idx%int(plan.count)==0
-	var move=plan.current(idx,cursor)
 	# Outfield players run on recorded movement where the match was matched to
 	# it. The physics takes over wherever the ball or an opponent is met.
 	var recorded:bool=plan.recorded!=null and not keeper
@@ -458,15 +487,24 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 			stand[j]/=FIT
 	else:
 		stand=locomotion(plan,cursor,idx,keeper)
+	if move!=null and move.has("plunge"):
+		active=0.
+		wary=0.
+		Diving.pose(self,targets,face,move,cursor,stand)
+		return
 	var gait:Array=plan.gaits[idx][int(cursor)]
 	var rush:float=gait[1]
 	var heading:Vector3=face.rotated(Vector3.UP,gait[2])
 	var body:=stand
 	var w:=0.0
 	var shift:=Vector3.ZERO
+	var aerial:bool=move!=null and (move.has("flight") or move.has("look_in"))
 	if move!=null:
 		w=plan.weight(move,cursor)
-		body=sample_clip(move.clip,(move.key+(cursor-move.at)/30.*move.rate)/library[move.clip].duration)
+		if aerial:
+			body=Aerial.sample(self,move,cursor)
+		else:
+			body=sample_clip(move.clip,(move.key+(cursor-move.at)/30.*move.rate)/library[move.clip].duration)
 		if move.mirror:
 			body=mirrored(body)
 		shift=move.shift*w
@@ -476,6 +514,39 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 		var low:=minf(body[14].y,body[18].y)*FIT-0.03
 		shift.y=-clampf(low,0.,move.sink)
 	var root:=vec(a.points[2]).lerp(vec(b.points[2]),u)*Vector3(1,0,1)+shift
+	var pinned:Array=plan.grip(idx,cursor) if move!=null else [0.,0.,0.,0.,0.,0.,0.]
+	var held:Array=pinned.duplicate() if move!=null else pinned
+	# A keeper leaping to collect a cross has a ballistic root already.
+	# Retain the clip's knee bend, but follow the actual torso and gloves.
+	if keeper and move!=null and move.part>=5:
+		var leap:=smoothstep(0.94,1.16,targets[2].y)
+		var upper:=KeeperAir.weight(move.keeper_air,cursor) if move.has("keeper_air") else leap
+		for j in [0,1,2,5,6]:
+			held[j]=maxf(held[j],upper)
+		for j in [3,4]:
+			held[j]=maxf(held[j],0.65*leap)
+	var tuck:=0.
+	var pressure:=Pressure.at(plan.pressure,idx,cursor)*(1.-w)
+	var pair:=DuelPose.at(plan.duels,idx,cursor)
+	var track:Language=plan.motion[idx]
+	var frame:=int(cursor)
+	var next:=mini(frame+1,track.look.size()-1)
+	var glance:=track.look[frame].lerp(track.look[next],u)*(1.-w)
+	var motion:=track.balance[frame].lerp(track.balance[next],u)
+	var freedom:=1.-w if move!=null and move.whole else 1.
+	var width:=0.19 if keeper else lerpf(0.19,track.width,freedom)
+	var arm_length:=0.29 if keeper else lerpf(0.29,track.arm_length,freedom)
+	var recoil:=Vector3.ZERO
+	if aerial:
+		if move.has("flight"):
+			tuck=Aerial.tuck(move.flight,cursor)
+			# Old replays use the proximity estimate. Blend it out as the
+			# measured shoulder impulse takes over.
+			recoil=Contest.recoil(move.flight,cursor)*w*(1.-smoothstep(0.,0.24,motion.y))
+			var drop:=(Aerial.sink(move.flight,cursor)+0.04*recoil.length()*smoothstep(move.flight.end-2.,move.flight.end+2.,cursor))*w
+			for j in 3:
+				targets[j].y-=drop*(1.-held[j])
+		root=targets[2]
 	var clip:Array[Vector3]=[]
 	var posed_by:=turned
 	if move!=null and move.yaw!=0.:
@@ -485,74 +556,59 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 	for v in body:
 		clip.append(root+posed_by*(v*FIT))
 	# How closely each physics marker is held while a clip plays.
-	var held:=[0.,0.,0.,0.,0.,0.,0.]
-	if move!=null:
-		held=plan.grip(idx,cursor)
-		if not move.whole:
-			for j in 2:
-				if j!=move.leg:
-					held[3+j]=1.
-			# The hips ride on legs that are still running.
-			held[2]=1.
-			held[1]=maxf(held[1],0.35)
+	if move!=null and not move.whole:
+		for j in 2:
+			if j!=move.leg:
+				held[3+j]=maxf(held[3+j],1.-tuck)
+		# The hips ride on legs that are still running.
+		held[2]=1.
+		held[1]=maxf(held[1],0.35)
+		if aerial:
+			held[0]=maxf(held[0],0.56)
+			held[1]=maxf(held[1],0.55)
 	var want:Array[Vector3]=[clip[3].lerp(clip[4],0.5),clip[1],clip[0],Vector3.ZERO,Vector3.ZERO,clip[7],clip[10]]
+	# Show the sternum, then absorb the pace through the shoulders. Keep
+	# the exact contact point and both planted boots on their markers.
+	if move!=null and move.has("cushion"):
+		var dt:float=cursor-move.impact
+		var load:=smoothstep(-8.,-2.,dt)*(1.-smoothstep(-2.,1.,dt))
+		var give:=smoothstep(-1.,4.,dt)*(1.-smoothstep(4.,11.,dt))
+		var yield_back:float=move.cushion*give
+		var bend:=face*(0.05*load-0.11*yield_back)
+		want[1]=targets[1]+bend-Vector3.UP*0.05*yield_back
+		want[0]=targets[0]+bend*0.85-face*0.06*load-Vector3.UP*0.08*yield_back
 	# A pinned head or chest carries the rest of the trunk with it.
 	for j in 3:
-		if move!=null and held[j]>0. and j==move.part:
+		if move!=null and not aerial and held[j]>0. and j==move.part:
 			var pull:Vector3=(targets[j]-want[j])*held[j]
 			for k in 3:
 				if k!=j:
 					want[k]+=pull*(0.8 if absi(k-j)==1 else 0.5)
 	for j in 3:
 		targets[j]=targets[j].lerp(want[j],w*(1.-held[j]))
+	if not recoil.is_zero_approx():
+		targets[0]+=recoil*0.135*(1.-held[0])
+		targets[1]+=recoil*0.09*(1.-held[1])
+	if move!=null and move.has("kick"):
+		BodyIK.transfer(move,cursor,w,targets,clip,pinned)
+	if not keeper:
+		targets[0]+=track.head[frame].lerp(track.head[next],u)*freedom
+		targets[1]+=track.chest[frame].lerp(track.chest[next],u)*freedom
 	var swing:=turned*((stand[5]-stand[8])-(stand[5]-stand[8]).project(Vector3.RIGHT))
 	var torso_axis:Vector3=(targets[0]-targets[2]).normalized()
-	var girdle:=(across+swing*0.5).normalized().lerp((clip[5]-clip[8]).normalized(),w)
-	var lateral:=girdle.slide(torso_axis).normalized()
-	var front:=lateral.cross(torso_axis).normalized()
 	var pelvis:=across
 	if recorded:
 		pelvis=across.lerp(turned*(stand[11]-stand[15]).normalized(),free_trunk)
 	var hips:=pelvis.lerp((clip[11]-clip[15]).normalized(),w if move!=null and move.whole else 0.0).slide(torso_axis).normalized()
-	var hip_front:=hips.cross(torso_axis).normalized()
-	var neck:Vector3=targets[0]-torso_axis*0.19
-	if w>0:
-		neck=neck.lerp(clip[2]+targets[0]-want[0],w*0.7)
-	link(0,targets[2],targets[1],hip_front)
-	link(1,targets[1],neck,front)
-	link(2,neck,targets[0],front)
-	var gaze:=front
-	var up:=(targets[0]-neck).normalized()
-	bone(3,targets[0],Basis(up.cross(gaze).normalized(),up,up.cross(gaze).normalized().cross(up)))
-	for j in 2:
-		var x:=1.-2.*j
-		var src:=5+3*j
-		var shoulder:Vector3=targets[1]+lateral*0.19*x+torso_axis*0.02
-		# Outfield hands never touch the ball, so the arms are free to swing.
-		var free:=root+turned*(stand[src+2]*FIT)
-		var origin:=root+turned*(stand[src]*FIT)
-		var loose:=shoulder+(free-origin)
-		var bend:=turned*((stand[src+1]-stand[src]).normalized()-(stand[src+2]-stand[src]).normalized()*0.5)
-		var wrist:Vector3=loose.lerp(targets[5+j],wary)
-		if keeper:
-			bend=bend.normalized().lerp((lateral*x*0.55-torso_axis).normalized(),wary)
-		if w>0:
-			var posed:=shoulder+(clip[src+2]-clip[src])
-			if move.part>=5 and held[move.part]<1.:
-				posed=posed.lerp(clip[src+2],0.5)
-			var pull:float=maxf(held[5+j],held[6-j]*0.85 if move.part>=5 else 0.)
-			wrist=wrist.lerp(posed.lerp(targets[5+j],pull),w)
-			bend=bend.lerp((clip[src+1]-clip[src]).normalized()-(clip[src+2]-clip[src]).normalized()*0.5,w)
-			wrist.y=maxf(wrist.y,0.07)
-		if not (keeper and (w<=0 and wary>=1. or held[5+j]>=1.)):
-			wrist=shoulder+(wrist-shoulder).limit_length(0.575)
-		var elbow:=joint(shoulder,wrist,bend,0.29)
-		var arm:=4+3*j
-		link(arm,shoulder,elbow,front)
-		link(arm+1,elbow,wrist,front)
-		bone(arm+2,wrist,Basis(Quaternion(Vector3.UP,(wrist-elbow).normalized())))
+	var response:=Vector4.ZERO
+	var space:=0.
+	if not keeper:
+		var chain=plan.chains[idx]
+		response=chain.at(cursor,move,w)
+		space=chain.arm_space*smoothstep(0.5,4.8,rush)*(1.-w)
+		hips=hips.rotated(torso_axis,response.x)
 	var ankles:Array[Vector3]=[]
-	var feet:=[]
+	var feet:Array[Basis]=[]
 	for j in 2:
 		var basis3:=turned
 		# The heel comes up behind a runner, with the ball of the foot in place.
@@ -581,22 +637,98 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 			basis3=Basis(Quaternion(turned).slerp(Quaternion(Basis(right,ahead.cross(right),ahead).orthonormalized()),k))
 		ankles.append(ankle)
 		feet.append(basis3)
-	if recorded and (free_legs>0. or free_trunk>0.) and targets[2].y>0.6:
-		# Halfway between both, the legs may not reach any more.
+	if not keeper and (move==null or not move.whole):
+		var approach:float=plan.Warp.apply(plan.warps,idx,cursor,targets,hips,ankles,feet,pinned,toe_y,maxf(w,minf(free_trunk,free_legs)))
+		hips=hips.rotated(Vector3.UP,approach)
+		plan.FootLock.apply(plan,idx,cursor,move,targets[2],hips,ankles,feet,pinned,toe_y,free_legs)
+		BodyIK.solve(targets,hips,ankles,feet,pinned,maxf(free_trunk,w))
+		torso_axis=(targets[0]-targets[2]).normalized()
+		hips=hips.slide(torso_axis).normalized()
+		plan.Recovery.adjust(plan.recovery,idx,cursor,targets[2],hips,ankles,feet,toe_y)
+	elif w>0 and held[2]<1.:
 		for j in 2:
-			var socket:Vector3=targets[2]+hips*(1.-2.*j)*0.095
-			var side:=((ankles[j]-socket)*Vector3(1,0,1)).length_squared()
-			targets[2].y=minf(targets[2].y,ankles[j].y+sqrt(maxf(0.,0.8-side)))
-		link(0,targets[2],targets[1],hip_front)
-	if w>0 and held[2]<1.:
-		# Lower the pelvis rather than stretch a leg.
-		for j in 2:
-			var socket:Vector3=targets[2]+hips*(1.-2.*j)*0.095
-			var over:=(ankles[j]-socket).length()-0.895
-			if over>0:
-				var fall:=(ankles[j]-socket).normalized()*over*(1. if held[3+j]>0.5 else 0.)
-				targets[2]+=fall
-		link(0,targets[2],targets[1],hip_front)
+			if held[3+j]>0.5:
+				var to:=ankles[j]-targets[2]-hips*(1.-2.*j)*0.095
+				targets[2]+=to-to.limit_length(0.895)
+	var girdle:=(across+swing*0.5).normalized().lerp((clip[5]-clip[8]).normalized(),w)
+	var lateral:=girdle.slide(torso_axis).normalized()
+	var twist:=-0.24*pressure.x+0.22*recoil.dot(across)
+	twist+=float(pair.get("twist",0.))*(1.-w)+glance.x*0.12
+	lateral=lateral.rotated(torso_axis,twist+response.y)
+	var front:=lateral.cross(torso_axis).normalized()
+	var hip_front:=hips.cross(torso_axis).normalized()
+	var neck:Vector3=targets[0]-torso_axis*0.19
+	if w>0 and not aerial:
+		neck=neck.lerp(clip[2]+targets[0]-want[0],w*0.7)
+	link(0,targets[2],targets[1],hip_front)
+	link(1,targets[1],neck,front)
+	link(2,neck,targets[0],front)
+	var gaze:=front
+	var up:=(targets[0]-neck).normalized()
+	var skull:=Basis(up.cross(gaze).normalized(),up,up.cross(gaze).normalized().cross(up))
+	if not keeper:
+		skull*=Basis(Vector3.UP,glance.x*0.88)*Basis(Vector3.RIGHT,glance.y)
+	if aerial and move.has("look_in"):
+		skull*=Basis.IDENTITY.slerp(Aerial.neck_turn(move,cursor),w)
+	bone(3,targets[0],skull)
+	for j in 2:
+		var x:=1.-2.*j
+		var src:=5+3*j
+		var shoulder:Vector3=targets[1]+lateral*width*x+torso_axis*0.02
+		shoulder-=torso_axis*(0.04*pressure.x*x)
+		# Outfield hands never touch the ball, so the arms are free to swing.
+		var free:=root+turned*(stand[src+2]*FIT)
+		var origin:=root+turned*(stand[src]*FIT)
+		var loose:=shoulder+(free-origin)
+		var bend:=turned*((stand[src+1]-stand[src]).normalized()-(stand[src+2]-stand[src]).normalized()*0.5)
+		var wrist:Vector3=loose.lerp(targets[5+j],wary)
+		if keeper:
+			bend=bend.normalized().lerp((lateral*x*0.55-torso_axis).normalized(),wary)
+		if w>0:
+			var posed:=shoulder+(clip[src+2]-clip[src])
+			if move.part>=5 and held[move.part]<1.:
+				posed=posed.lerp(clip[src+2],0.5)
+			var pull:float=maxf(held[5+j],held[6-j]*0.85 if move.part>=5 else 0.)
+			wrist=wrist.lerp(posed.lerp(targets[5+j],pull),w)
+			bend=bend.lerp((clip[src+1]-clip[src]).normalized()-(clip[src+2]-clip[src]).normalized()*0.5,w)
+			wrist.y=maxf(wrist.y,0.07)
+		if not keeper:
+			# Lift on deceleration and trail the shoulder on a turn.
+			wrist+=front*(x*response.z)+lateral*x*space+torso_axis*(0.044*response.w)
+			bend+=lateral*x*space*3.
+			var correction:=Language.counterweight(motion,x,shoulder,wrist,lateral,front,torso_axis)
+			wrist=wrist.lerp(correction,1.-w if not aerial else 1.-w*0.55)
+		if pressure.y>0.:
+			var guard:=Pressure.arm(pressure,j,shoulder,wrist,bend,lateral,front,torso_axis)
+			wrist=guard[0]
+			bend=guard[1]
+		if not pair.is_empty() and w<1.:
+			var guided:=DuelPose.arm(pair,j,shoulder,wrist,bend,lateral,front,torso_axis,1.-w,arm_length)
+			wrist=guided[0]
+			bend=guided[1]
+		if aerial and move.has("flight") and not move.flight.nearby.is_empty():
+			wrist+=lateral*x*0.14*maxf(0.,x*recoil.dot(lateral))
+			var arm_pose:=Contest.protect(plan,idx,move.flight,cursor,w,shoulder,wrist,bend,lateral*x,front)
+			if arm_pose.size()>2:
+				shoulder=arm_pose[2]
+			wrist=arm_pose[0]
+			bend=arm_pose[1]
+		if not (keeper and (w<=0 and wary>=1. or held[5+j]>=1.)):
+			wrist=shoulder+(wrist-shoulder).limit_length(2.*arm_length-0.005)
+		# When the elbow pole nearly coincides with the wrist axis, a
+		# small counter-swing can flip the elbow. Retain a component
+		# behind and outside the body through the singular region.
+		if not keeper and not aerial:
+			var axis:=(wrist-shoulder).normalized()
+			var back:=(lateral*x*0.38-front).slide(axis)
+			var pole:=bend.slide(axis)
+			var guard:=(1.-smoothstep(0.18,0.42,pole.length()))*(1.-w)
+			bend+=back*maxf(0.,0.21-pole.dot(back))*guard
+		var elbow:=joint(shoulder,wrist,bend,arm_length)
+		var arm:=4+3*j
+		link(arm,shoulder,elbow,front)
+		link(arm+1,elbow,wrist,front)
+		bone(arm+2,wrist,Basis(Quaternion(Vector3.UP,(wrist-elbow).normalized())))
 	for j in 2:
 		var x:=1.-2.*j
 		var src:=11+j*4
@@ -616,6 +748,8 @@ func pose_match(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int):
 		link(leg,hip,knee,face)
 		link(leg+1,knee,ankle,face)
 		bone(leg+2,ankle,feet[j])
+
+func show_pieces():
 	for item in pieces:
 		item[1].transform=get_bone_global_pose(item[0])*Transform3D(Basis.from_scale(Vector3(1,lengths[item[0]],1)),Vector3.ZERO)*item[2]
 
@@ -652,8 +786,7 @@ func pose_walk(at:Vector3,face:Vector3,speed:float,phase:float,time:float):
 		var ahead:=((v[s+3]-v[s+2]).normalized()+Vector3.UP*0.42).normalized()
 		var right:=Vector3.UP.cross(ahead).normalized()
 		bone(leg+2,v[s+2],Basis(right,ahead.cross(right),ahead))
-	for item in pieces:
-		item[1].transform=get_bone_global_pose(item[0])*Transform3D(Basis.from_scale(Vector3(1,lengths[item[0]],1)),Vector3.ZERO)*item[2]
+	show_pieces()
 
 var active:=0.0
 var wary:=0.0

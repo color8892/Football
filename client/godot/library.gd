@@ -48,6 +48,9 @@ static func describe(path:String):
 	var solo:=events.any(func(e): return e.kind=="solo")
 	var drill:=solo or events.any(func(e): return e.kind=="drill")
 	var file:=path.get_file().get_basename()
+	var duo:=false
+	if solo and head.has("start"):
+		duo=str(head.start).ends_with("duo")
 	var ai:bool=head.has("title") or file.split("-").has("ai")
 	var goals:=events.filter(func(e): return e.kind=="goal")
 	var title:String=head.get("title","")
@@ -56,7 +59,7 @@ static func describe(path:String):
 	if corners:
 		title="角球練習：%s"%title
 	if drill:
-		title=("單刀練習：%s" if solo else "頭球練習：%s")%title
+		title=("2 對 1 練習：%s" if duo else "單刀練習：%s" if solo else "頭球練習：%s")%title
 	return {"title":title,"score":o.score,"seconds":head.options.seconds,"n":head.pitch.n,"ai":ai,"corners":corners,"drill":drill,
 		"headed":goals.filter(func(e): return int(e.get("points",1))==2).size(),"goals":goals.size(),
 		"shots":o.shots}

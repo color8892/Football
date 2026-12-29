@@ -1,6 +1,7 @@
 extends "res://lab.gd"
 
 var squad:Array=[]
+var box_view:Node2D
 var cuts:Dictionary={}
 const Stadium=preload("res://stadium.gd")
 const Hud=preload("res://hud.gd")
@@ -109,10 +110,11 @@ func _ready():
 	ball=mesh(sphere(0.11),Vector3.ZERO,ICE)
 	shade=mesh(sphere(0.18),Vector3.ZERO,INK)
 	shade.scale.y=0.04
-	for e in data.outcome.events:
-		if e.kind in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in","indirect","drop","drill","solo"]:
-			cuts[ceili(e.tick/4.)]=true
-	plan=Moves.new(data,match_bank,cuts)
+	cuts=Moves.restarts_at(data)
+	var poses=null
+	if not args.has("--no-poses"):
+		poses=Recorded.open(path+".pose",data,FileAccess.get_file_as_bytes(path).size())
+	plan=Moves.new(data,match_bank,cuts,poses)
 	bench=Bench.new(data,cuts)
 	for trip in bench.walks:
 		# Whoever comes on is somebody else than the one going off.
@@ -122,8 +124,6 @@ func _ready():
 			box(Vector3(s*(w+4.6),0.42,9.9),Vector3(0.45,0.08,9.),chalk)
 			for k in 4:
 				box(Vector3(s*(w+4.6),0.2,6.+k*2.6),Vector3(0.35,0.4,0.08),INK)
-	if not args.has("--no-poses"):
-		plan.recorded=Recorded.open(path+".pose",data,FileAccess.get_file_as_bytes(path).size())
 	hud=Hud.new(data.pitch)
 	add_child(hud)
 	update_pose()
@@ -134,6 +134,41 @@ func _ready():
 			var seen:=Library.seen(source)
 			if seen>0.03 and seen<0.97:
 				cursor=seen*last()
+		if args.has("--box-runs"):
+			box_view=preload("res://box_view.gd").new()
+			add_child(box_view)
+			box_view.setup(data)
+			gallery=delivery_gallery()
+			for shot in gallery:
+				shot.move.last=last()
+		elif args.has("--air-landing"):
+			gallery=landing_gallery()
+		elif args.has("--delivery"):
+			gallery=delivery_gallery()
+		elif args.has("--balance"):
+			gallery=balance_gallery()
+		elif args.has("--falls") or args.has("--steps"):
+			gallery=recovery_gallery(args.has("--falls"))
+		elif args.has("--body") or args.has("--landing"):
+			gallery=body_gallery(args.has("--landing"))
+		elif args.has("--movement") or args.has("--stride"):
+			gallery=movement_gallery(args.has("--stride"))
+		elif args.has("--shield"):
+			gallery=shield_gallery()
+		elif args.has("--aerial"):
+			for i in squad.size():
+				for m in plan.moves[i]:
+					if m.has("impact") or m.has("plunge"):
+						gallery.append({"move":m,"player":i})
+		if not gallery.is_empty():
+			gallery.sort_custom(func(a,b): return a.move.at<b.move.at)
+			speed=0.5
+			if args.has("--air-landing"):
+				for k in gallery.size():
+					if gallery[k].move.air_landing.kind!="step":
+						page=k-1
+						break
+			next_move(1)
 		controls=Controls.new(self)
 		add_child(controls)
 		if cover!=null:
@@ -163,19 +198,28 @@ func _ready():
 					for k in 16:
 						var step:float=now[k].distance_to(before[j][k])
 						if step>jump[0]:
-							jump=[step,index,j,k,plan.current(j,index)]
+							var motion=plan.current(j,index)
+							jump=[step,index,j,k,motion.clip if motion!=null else "run"]
 				if index==0:
 					before.append(now)
 				else:
 					before[j]=now
 				for k in 7:
 					var marker:=actor.play_marker(k)
-					var gap:=marker.distance_to(xyz(data.frames[index].players[j].points[k]))
+					var expected:=xyz(data.frames[index].players[j].points[k])
+					# Unconstrained upper-body markers include the recorded
+					# response. A ball touch must match the original sweep.
+					if not keeper and k!=hit and k<2:
+						expected+=plan.motion[j].head[index] if k==0 else plan.motion[j].chest[index]
+					var gap:=marker.distance_to(expected)
 					# Exact wherever the ball is met, and exact everywhere while
 					# no clip plays. Hands count only for a keeper near the ball.
 					var free:float=actor.free_trunk if k<3 else actor.free_legs
 					var strict:bool=k==hit or actor.active<=0. and free<=0. and (k<5 or keeper and actor.wary>=1.)
-					if not marker.is_finite() or strict and gap>0.0001 or marker.y<0.:
+					var tolerance:=0.0001
+					if k!=hit and k in [3,4] and plan.recovery[j].has(index) and k==3+plan.recovery[j][index].leg:
+						tolerance=0.171
+					if not marker.is_finite() or strict and gap>tolerance or marker.y<0.:
 						push_error("Invalid match skeleton at %d / %d part %d off %.4f clip %s"%[index,j,k,gap,plan.current(j,index)])
 						get_tree().quit(1)
 						return
@@ -379,6 +423,218 @@ func next_change():
 	cursor=maxf(0.,next-10.)
 	update_pose()
 
+# Use the same replay for both gait modes. Look at travel and heading,
+# not the selected clip, so switching off matching preserves every camera.
+func movement_gallery(detail:=false)->Array:
+	var best:={}
+	var names:=["衝刺步幅","轉向換步","減速收步"]
+	var scores:=[5.5,1.1,1.5]
+	if detail:
+		names.append_array(["起步加速","橫向側移"])
+		scores.append_array([1.5,1.2])
+	var count:=int(data.pitch.n)
+	var last_cut:=-1
+	var scanned:=0
+	for f in range(30,data.frames.size()-36,3):
+		while scanned<=f+36:
+			if cuts.has(scanned):
+				last_cut=scanned
+			scanned+=1
+		if last_cut>=f-30:
+			continue
+		for i in squad.size():
+			if i%count==0 or not bench.here(f,i) or plan.current(i,f)!=null:
+				continue
+			var start:float=plan.gaits[i][f-8][1]
+			var end:float=plan.gaits[i][f+8][1]
+			var turn:=xyz(data.frames[f-8].players[i].face).angle_to(xyz(data.frames[f+8].players[i].face))
+			var values:=[minf(start,end),turn*smoothstep(1.,3.,start),start-end]
+			if detail:
+				var gait:Array=plan.gaits[i][f]
+				values.append_array([end-start,absf(sin(gait[2]))*gait[1]])
+			for k in values.size():
+				if values[k]>scores[k]:
+					scores[k]=values[k]
+					best[k]={"player":i,"move":{"at":f,"first":f-24,"last":f+24,"clip":names[k]}}
+	var distance:=0.
+	for i in squad.size():
+		for m in plan.moves[i]:
+			if m.has("kick") and m.kick.offset.length()>distance:
+				distance=m.kick.offset.length()
+				best[names.size()]={"player":i,"move":{"at":m.at,"first":m.first,"last":m.last,"clip":"出腳與支撐"}}
+	if detail:
+		for shot in best.values():
+			shot.move.stride=true
+	return best.values()
+
+# Live decisions are stored on the event/impact. Read the current
+# stability from the frames instead of guessing a collision from a clip.
+func landing_gallery()->Array:
+	var shots:=[]
+	var names:={"step":"落地補步","brace":"單手撐地","roll":"側滾卸力"}
+	for i in plan.air_landings.size():
+		var track:Dictionary=plan.air_landings[i]
+		for f in track:
+			var e:Dictionary=track[f]
+			if e.start!=f:
+				continue
+			shots.append({"player":i,"move":{"at":float(e.start),"first":maxf(0.,e.start-12.),
+				"last":minf(last(),e.end+2.),"clip":names.get(e.kind,"失衡落地"),"air_landing":e}})
+	return shots
+
+# Follow the first actual touch after the service, including interceptions.
+func delivery_gallery()->Array:
+	var shots:=[]
+	var types:={"driven":"快平傳中","inswing":"內彎傳中","outswing":"外彎傳中"}
+	var zones:={"forehead":"額頭","temple":"側頭","crown":"頭頂","back":"後腦"}
+	var saves:={"catch":"門將摘球","punch":"門將擊球","parry":"門將撲擋","chest":"胸部停球"}
+	for cross in data.outcome.get("open_crosses",[]):
+		for hit in data.outcome.contacts:
+			if hit.tick<=cross.tick:
+				continue
+			var at:=Moves.impact_frame(hit)
+			var first:=maxf(0.,cross.tick/4.-5.)
+			if at-first>95. or at>=last() or (not hit.has("heading") and not saves.has(hit.action)):
+				break
+			var result:String=saves.get(hit.action,"")
+			if hit.has("heading"):
+				result="%s觸球  甩頭 +%.1f m/s"%[zones[hit.heading.zone],hit.heading.drive_mps]
+			var finish:=minf(last(),at+22.)
+			for f in range(ceili(at),ceili(finish)+1):
+				if cuts.has(f):
+					finish=f-0.01
+					break
+			if finish>at:
+				shots.append({"player":int(hit.player),"move":{"first":first,"at":at,"last":finish,
+					"clip":types[cross.kind],"delivery":cross,"contact":hit,"result":result}})
+			break
+	return shots
+
+func balance_gallery()->Array:
+	var shots:=[]
+	if not data.frames[0].has("balance"):
+		return shots
+	for e in data.outcome.events:
+		if e.kind!="off_balance":
+			continue
+		var t:float=e.tick/4.
+		shots.append({"player":int(e.player),"move":{"at":t,"first":t-16.,"last":t+24.,
+			"clip":"失衡","stability":true}})
+	var tired:={}
+	for c in data.outcome.contacts:
+		if not c.has("execution"):
+			continue
+		var header:bool=c.action=="header"
+		var detail:Dictionary=c.execution
+		var t:=Moves.impact_frame(c)
+		var shot:={"player":int(c.player),"move":{"at":t,"first":t-18.,"last":t+15.,
+			"clip":"爭頂" if header else "疲勞出腳","stability":true,"detail":detail,"high":header}}
+		if header and detail.contest>0.:
+			shots.append(shot)
+		elif not header and detail.fatigue>0. and (tired.is_empty() or detail.fatigue>tired.move.detail.fatigue):
+			tired=shot
+	if not tired.is_empty():
+		shots.append(tired)
+	for shot in shots:
+		var m:Dictionary=shot.move
+		m.first=maxf(0.,m.first)
+		m.last=minf(last(),m.last)
+		# Keep the camera on one side of a restart.
+		for f in range(floori(m.at),maxi(0,floori(m.first))-1,-1):
+			if cuts.has(f):
+				m.first=maxf(m.first,f)
+				break
+		for f in range(floori(m.at)+1,ceili(m.last)+1):
+			if cuts.has(f):
+				m.last=minf(m.last,f-0.01)
+				break
+	return shots
+
+# Use the same step/roll windows as the solver so a replay with different
+# timing or no such action never gets a fabricated highlight.
+func recovery_gallery(falls:bool)->Array:
+	var shots:=[]
+	for i in squad.size():
+		if falls:
+			for m in plan.moves[i]:
+				if m.clip=="soccer trip":
+					shots.append({"player":i,"move":{"at":m.fall.at,"first":m.first,"last":m.fall.last,
+						"clip":"倒地、撐地與起身","roll":true}})
+		else:
+			for f in plan.recovery[i]:
+				var step:Dictionary=plan.recovery[i][f]
+				if f==step.start:
+					shots.append({"player":i,"move":{"at":step.land,"first":step.impact,"last":step.end,
+						"clip":"失衡補步","step":true}})
+	return shots
+
+# Pick the strongest contact in each burst. Keep the line of sight fixed
+# at impact so crossing players never cause a 180 degree camera turn.
+func body_gallery(landings_only:bool)->Array:
+	var shots:=[]
+	var recent:={}
+	var start:=0
+	var end:int=data.frames.size()
+	for f in end:
+		if cuts.has(f):
+			start=f
+		if f<start+24:
+			continue
+		for hit in data.frames[f].get("reactions",[]):
+			if hit.load<0.25 or (landings_only and hit.opponent!=null):
+				continue
+			var last_frame:=mini(f+36,end-1)
+			for g in range(f+1,last_frame+1):
+				if cuts.has(g):
+					last_frame=g-1
+					break
+			if last_frame<f+16:
+				continue
+			# Two opponents landing together can have different recovery
+			# motions. Deduplicate repeated impulses per player for this view.
+			var i:=int(hit.player)
+			var group:=i if landings_only else -1
+			var slot:int=recent.get(group,-1)
+			if slot>=0 and shots[slot].move.at>=maxi(start,f-42):
+				if shots[slot].load>=hit.load:
+					continue
+			else:
+				slot=shots.size()
+				recent[group]=slot
+				shots.append({})
+			var players:Array=data.frames[f].players
+			var view:=xyz(players[i].face).rotated(Vector3.UP,0.85)
+			var title:="落地回穩"
+			if hit.opponent!=null:
+				title="身體對抗"
+				var delta:=xyz(players[i].points[2])-xyz(players[hit.opponent].points[2])
+				var side:=delta.cross(Vector3.UP).normalized()
+				if side!=Vector3.ZERO:
+					view=side if side.dot(view)>0. else -side
+			shots[slot]={"player":i,"other":hit.opponent,"view":view,"load":hit.load,
+				"move":{"at":f,"first":f-18,"last":last_frame-12,"clip":title}}
+	return shots
+
+# Only offer sustained shielding, skip momentary switches of tactical role.
+func shield_gallery()->Array:
+	var out:=[]
+	for i in squad.size():
+		var f:=0
+		while f<data.frames.size():
+			if data.frames[f].players[i].phase!="shield":
+				f+=1
+				continue
+			var start:=f
+			var best:=f
+			while f<data.frames.size() and (f==start or not cuts.has(f)) and data.frames[f].players[i].phase=="shield":
+				if plan.pressure[i][f].y>plan.pressure[i][best].y:
+					best=f
+				f+=1
+			if f-start>=8 and plan.pressure[i][best].y>0.65:
+				var shot:={"first":start,"last":f-1,"at":best,"clip":"護球卡位"}
+				out.append({"move":shot,"player":i})
+	return out
+
 # Jump to a move nobody has shown yet, close up. The same key steps on.
 var showing:Dictionary={}
 var gallery:Array=[]
@@ -398,7 +654,7 @@ func next_move(way:int):
 		return
 	page=posmod(page+way,gallery.size())
 	showing=gallery[page]
-	cursor=maxf(0.,showing.move.first-6.)
+	cursor=showing.move.first if showing.move.has("stability") or showing.move.has("delivery") else maxf(0.,showing.move.first-6.)
 	paused=false
 	update_pose()
 
@@ -531,14 +787,79 @@ func place_camera():
 		return
 	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
 	if not showing.is_empty():
-		if cursor>showing.move.last+12. or cursor<showing.move.first-12.:
+		var margin:=0. if showing.move.has("stability") or showing.move.has("delivery") else 12.
+		if cursor>showing.move.last+margin or cursor<showing.move.first-margin:
 			showing={}
 		else:
 			var body:Vector3=squad[showing.player].get_bone_global_pose(0).origin
+			if box_view!=null:
+				var dir:=signf(showing.move.contact.ball[2])
+				var target:=Vector3(ball.position.x*0.34,0.8,dir*(data.pitch.z-10.))
+				camera.fov=42.
+				camera.position=target+Vector3(0.,20.,-dir*22.)
+				camera.look_at(target)
+				return
+			if showing.move.has("air_landing"):
+				var e:Dictionary=showing.move.air_landing
+				body.y=0.95
+				camera.fov=31.
+				camera.position=body+(Vector3(3.5,2.25,-4.3) if e.kind=="roll" else Vector3(-4.,1.55,-4.))
+				camera.look_at(body)
+				return
+			if showing.move.has("delivery"):
+				var shot:Dictionary=showing.move
+				var toward:=signf(shot.contact.ball[2])
+				var side_view:=Vector3(-signf(shot.delivery.velocity[0])*0.34,0.18,-toward).normalized()
+				var distance:=ball.position.distance_to(body)
+				var zoom:=smoothstep(1.2,9.,distance)
+				body.y=clampf(shot.contact.ball[1]*0.64,0.92,1.42)
+				var focus:=body.lerp(ball.position,0.5*zoom)
+				camera.fov=29.
+				camera.position=focus+side_view*(7.5+1.22*distance*zoom)+Vector3.UP*distance*0.25
+				camera.look_at(focus)
+				return
+			if showing.has("view"):
+				var span:=0.
+				if showing.other!=null:
+					var other:Vector3=squad[showing.other].get_bone_global_pose(0).origin
+					span=body.distance_to(other)
+					body=body.lerp(other,0.5)
+				body.y=1.22 if showing.other==null else 1.02
+				camera.fov=27.
+				camera.position=body+showing.view*sqrt(39.+span*span*2.)+Vector3.UP*0.88
+				camera.look_at(body)
+				return
 			var face:=xyz(data.frames[int(showing.move.at)].players[showing.player].face)
+			if showing.move.has("stride"):
+				body.y=0.96
+				camera.fov=29.
+				camera.position=body+face.rotated(Vector3.UP,1.05)*5.2+Vector3.UP*0.94
+				camera.look_at(body)
+				return
+			if showing.move.has("stability"):
+				var high:bool=showing.move.get("high",false)
+				var angle:=face.rotated(Vector3.UP,1.36)
+				body.y=1.25 if high else 0.98
+				camera.fov=28.
+				camera.position=body+angle*(7.3 if high else 6.3)+Vector3.UP*1.0
+				camera.look_at(body)
+				return
+			if showing.move.has("roll") or showing.move.has("step"):
+				var fall:bool=showing.move.has("roll")
+				var dt:float=cursor-showing.move.at
+				var low:=smoothstep(1.,16.,dt)*(1.-smoothstep(showing.move.last-26.,showing.move.last-4.,cursor))
+				body.y=0.95-0.53*low if fall else 0.82
+				var side:=face.rotated(Vector3.UP,-2.08 if fall else 1.15)
+				camera.fov=27.
+				camera.position=body+side*(5.5 if fall else 4.9)+Vector3.UP*(1.65 if fall else 0.8)
+				camera.look_at(body)
+				return
 			camera.fov=30.
-			body.y=0.95
-			camera.position=body+(face.cross(Vector3.UP)*0.85+face*0.55).normalized()*7.+Vector3.UP*1.1
+			body.y=1.24 if showing.move.has("flight") else 0.95
+			var angle:=face.cross(Vector3.UP)*0.85+face*0.55
+			if showing.move.has("plunge"):
+				angle=Vector3.UP.cross(face)*0.94+face*0.34
+			camera.position=body+angle.normalized()*7.+Vector3.UP*1.1
 			camera.look_at(body)
 			return
 	camera.fov=30.
@@ -576,7 +897,7 @@ func update_pose():
 		blobs[k].visible=squad[k].visible
 		blobs[k].position=dressed[k].position+Vector3.UP*0.015
 	place_walkers()
-	ball.position=xyz(a.ball).lerp(xyz(b.ball),u)
+	ball.position=plan.ball_at(i,u)
 	# A ball in the hands moves with the hands on screen. The rules also put it
 	# on the line until a throw is taken.
 	for hold in plan.carried:
@@ -598,6 +919,8 @@ func update_pose():
 		ball.position=ball.position.lerp(hands,grip)
 	shade.position=Vector3(ball.position.x,0.02,ball.position.z)
 	place_camera()
+	if box_view!=null:
+		box_view.seek(cursor)
 	var scores:=[0,0]
 	var spots:=[0,0]
 	var decider:=false
@@ -620,7 +943,32 @@ func update_pose():
 		hud.clock.text="點球"
 		hud.score.text="%d - %d"%[spots[0],spots[1]]
 	if not showing.is_empty():
-		hud.tell("%d/%d  %s"%[page+1,gallery.size(),showing.move.clip],1.)
+		var label:String=showing.move.clip
+		if showing.move.has("stride"):
+			var profile=plan.motion[showing.player]
+			label+="  %d 號   %d cm   %d kg   %.1f m/s"%[showing.player%plan.count+1,roundi(profile.height*100.),roundi(profile.mass),plan.gaits[showing.player][int(cursor)][1]]
+		elif showing.move.has("air_landing"):
+			label+="  落地平衡 %d%%"%roundi(showing.move.air_landing.balance*100.)
+		elif box_view!=null and not box_view.current.is_empty():
+			label+="  "+("分區接應" if box_view.current.service else "二點球預判")
+		elif showing.move.has("delivery"):
+			if cursor<showing.move.at:
+				label+="  %.1f m/s"%xyz(showing.move.delivery.velocity).length()
+			else:
+				label+="  "+showing.move.result
+		elif showing.move.has("stability"):
+			var value:float=lerpf(a.balance[showing.player],b.balance[showing.player],u)
+			if showing.move.has("detail") and cursor>=showing.move.at:
+				label+="  動作品質 %d%%"%roundi(showing.move.detail.quality*100.)
+			else:
+				label+="  平衡 %d%%"%roundi(value*100.)
+		elif showing.move.has("plunge"):
+			label="魚躍頭球" if showing.move.has("impact") else "魚躍撲空"
+		elif showing.move.has("cushion"):
+			label="胸部停球"
+		elif showing.move.has("look_in"):
+			label="跳躍頭球" if showing.move.has("flight") else "站立頭球"
+		hud.tell("%d/%d  %s"%[page+1,gallery.size(),label],1.)
 	else:
 		hud.tell(news,1.-smoothstep(3.6,4.2,since))
 	var dots:=[]
@@ -652,6 +1000,7 @@ func headline(e:Dictionary)->String:
 		"goal": return ("頭球進球 +2 " if int(e.get("points",1))==2 else "進球 ")+side
 		"yellow","red","sub":
 			return "%s %s %d 號"%[{"yellow":"黃牌","red":"紅牌","sub":"換人"}[e.kind],side,int(e.player)%int(data.pitch.n)+1]
+		"off_balance": return "%s %d 號失衡脫球"%[side,int(e.player)%int(data.pitch.n)+1]
 		"countdown": return "倒數 %d"%maxi(0,5-int((cursor*4-e.tick)/120.))
 	return {"kickoff":"開球","halftime":"下半場","fulltime":"比賽結束","corner":"角球","penalty":"點球","offside":"越位",
 		"free_kick":"任意球","shootout":"點球大戰","injury":"受傷"}.get(e.kind,"")

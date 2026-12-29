@@ -17,6 +17,7 @@ var ids:={}
 var rests:=[]
 var globals:=[]
 var order:=[]
+var braced:=Vector2.ZERO
 
 func setup(scene:PackedScene,blue:bool,keeper:bool,number:int):
 	model=scene.instantiate()
@@ -39,11 +40,14 @@ func setup(scene:PackedScene,blue:bool,keeper:bool,number:int):
 	tint("Hair",hair)
 	# Curl the fingers a little. The captured hands are flat.
 	for side in ["Left","Right"]:
-		var turn:=1. if side=="Left" else -1.
-		for finger in ["Index","Middle","Ring","Pinky"]:
-			for k in [1,2,3]:
-				var id:int=ids["%sHand%s%d"%[side,finger,k]]
-				model.set_bone_pose_rotation(id,model.get_bone_rest(id).basis.get_rotation_quaternion()*Quaternion(Vector3.RIGHT,0.32))
+		curl_fingers(side,0.)
+
+func curl_fingers(side:String,support:float):
+	var curl:=Quaternion(Vector3.RIGHT,lerpf(0.32,0.15,support))
+	for finger in ["Index","Middle","Ring","Pinky"]:
+		for k in [1,2,3]:
+			var id:int=ids["%sHand%s%d"%[side,finger,k]]
+			model.set_bone_pose_rotation(id,model.get_bone_rest(id).basis.get_rotation_quaternion()*curl)
 
 # Flat team colour with the cloth folds of the model.
 func paint(part:String,color:Color,rough:float):
@@ -140,6 +144,18 @@ func follow(rig:Skeleton3D):
 		aim(name+"ForeArm",name+"Hand",elbow,wrist,hinge.cross(wrist-elbow),-Vector3.UP.cross(Vector3.RIGHT*x)*-1.)
 		var fore:Transform3D=globals[ids[name+"ForeArm"]]
 		var relax:Basis=fore.basis.orthonormalized()*rests[ids[name+"ForeArm"]].basis.inverse()
+		# Open the gripping fingers as the hand takes weight. Restore
+		# the original curl even when seeking directly out of a fall.
+		if braced[side]!=rig.palms[side]:
+			braced[side]=rig.palms[side]
+			curl_fingers(name,braced[side])
+		# In the T pose fingers point along +/-X and the palms face down.
+		if rig.palms[side]>0.:
+			var forward:Vector3=(wrist-elbow).slide(Vector3.UP)
+			if forward.length_squared()>0.001:
+				var across:=forward.normalized()*x
+				var flat:=Basis(across,Vector3.UP,across.cross(Vector3.UP))
+				relax=relax.slerp(flat,rig.palms[side])
 		globals[ids[name+"Hand"]]=Transform3D(relax*rests[ids[name+"Hand"]].basis,wrist)
 		var hip:Vector3=j[leg].origin
 		var knee:Vector3=j[leg+1].origin

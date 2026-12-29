@@ -4,8 +4,21 @@ extends RefCounted
 # tied to a real event: its key frame falls on the tick of the touch or call.
 # The plan depends only on the replay, so seeking and stepping stay exact.
 
+const Recovery=preload("res://recovery_step.gd")
+const Language=preload("res://body_language.gd")
+const DuelPose=preload("res://duel_pose.gd")
+const BodyIK=preload("res://whole_body.gd")
+const Chain=preload("res://kinetic_chain.gd")
+const FootLock=preload("res://foot_lock.gd")
+const Warp=preload("res://motion_warp.gd")
+const Diving=preload("res://diving_header.gd")
+const Pressure=preload("res://pressure.gd")
+const Aerial=preload("res://aerial.gd")
+const STRIKES=["catch","punch","parry","header","chest","cross","shot","long","pass","through","cutback","one_two"]
+const BOOTS=(1<<3)|(1<<4)
 # clip: [key moment, first second, last second, striking leg (0 left, 1 right)]
 const KEYS = {
+	"jump":[Aerial.TOP,0.34,1.71,-1],
 	"kick soccerball":[0.28,0.0,0.57,0], "kick soccerball (2)":[0.25,0.0,0.50,1],
 	"strike foward jog":[0.47,0.0,1.25,1], "soccer penalty kick":[0.75,0.0,1.40,1],
 	"scissor kick":[0.82,0.15,2.70,1],
@@ -24,7 +37,7 @@ const KEYS = {
 	"soccer tackle":[0.75,0.25,2.70,1], "soccer tackle (2)":[0.22,0.0,1.75,1],
 	"soccer tackle (3)":[0.50,0.1,2.25,1],
 	"soccer trip":[0.20,0.15,1.58,-1], "fallen idle":[0.0,0.0,1.45,-1], "standing up":[0.0,0.0,1.63,-1],
-	"header soccerball":[0.91,0.35,1.60,-1], "header soccerball (2)":[0.85,0.30,1.90,-1],
+	"header soccerball":[0.91,0.35,1.60,-1], "header soccerball (2)":[1.25,0.30,1.90,-1],
 	"kneeing soccerball":[0.50,0.10,0.86,0], "kneeing soccerball (2)":[0.28,0.0,0.62,1],
 	"stall soccerball":[2.68,2.20,3.20,0], "stall soccerball (2)":[1.58,1.10,2.10,1],
 	"stall soccerball (3)":[1.78,1.30,2.25,0], "stall soccerball (4)":[1.28,0.80,1.80,1],
@@ -57,15 +70,73 @@ var used:Dictionary={}
 var offsets:Dictionary={}
 # Hands holding the ball: [player, first frame, release frame].
 var carried:Array=[]
-# Every contact of a player: frame to body part.
+# Every contact of a player: frame to bitset of body parts.
 var pins:Array=[]
 # Recorded running matched to this replay, or null.
-var recorded
+var recorded:
+	set(value):
+		recorded=value
+		if not recovery.is_empty():
+			prepare_stride()
+var foot_lock:Array=[]
+var foot_approach:Array=[]
+var warps:Array=[]
+var pressure:Array
+var recovery:Array=[]
+var air_landings:Array=[]
+var duels:Array
+var motion:Array
+var chains:Array=[]
+# Collisions between two 30 Hz samples. A straight line between those
+# samples can miss the ball's change of direction by a whole ball radius.
+var impacts:Dictionary={}
 
 static func vec(a:Array)->Vector3:
 	return Vector3(a[0],a[1],a[2])
 
-func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary):
+static func restarts_at(data:Dictionary)->Dictionary:
+	var breaks:={}
+	for e in data.outcome.events:
+		if e.kind not in ["kickoff","halftime","goal_kick","corner","throw","penalty","offside","free_kick","throw_in","indirect","drop","drill","solo"]:
+			continue
+		var f:=ceili(e.tick/4.)
+		breaks[f]=true
+		# Training can reposition the players just after a sampled tick.
+		if e.kind in ["drill","solo"] and int(e.tick)%4==0 and f+1<data.frames.size():
+			for i in data.frames[f].players.size():
+				var diff:=vec(data.frames[f+1].players[i].points[2])-vec(data.frames[f].players[i].points[2])
+				if Vector2(diff.x,diff.z).length()>2.:
+					breaks[f+1]=true
+					break
+	return breaks
+
+static func impact_frame(c:Dictionary)->float:
+	# The contact tick labels the end of a 120 Hz integration step.
+	return (c.tick-1.+c.get("fraction",1.))/4.
+
+# Pass through the contact centre on both paths, including on slow replays.
+# The ball and the striking body part can change velocity within one frame.
+func marker_at(a:Vector3,b:Vector3,frame:int,u:float,id:=-1,part:=-1)->Vector3:
+	var start:=0.
+	for hit in impacts[frame]:
+		if id>=0 and (hit.id!=id or hit.part!=part):
+			continue
+		var point:Vector3=hit.ball if id<0 else hit.center
+		if u<=hit.t:
+			return a.lerp(point,(u-start)/(hit.t-start))
+		start=hit.t
+		a=point
+	return a.lerp(b,(u-start)/(1.-start))
+
+func ball_at(frame:int,u:float)->Vector3:
+	var a:=vec(frames[frame].ball)
+	if u<=0. or frame+1>=frames.size() or cuts.has(frame+1):
+		return a
+	var b:=vec(frames[frame+1].ball)
+	return marker_at(a,b,frame,u) if impacts.has(frame) else a.lerp(b,u)
+
+func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary,poses=null):
+	recorded=poses
 	library=bank
 	frames=data.frames
 	cuts=breaks
@@ -74,11 +145,42 @@ func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary):
 		moves.append([])
 		pins.append({})
 	for c in data.outcome.contacts:
-		pins[int(c.player)][int(c.tick/4)]=PARTS.find(c.part)
+		var id:=int(c.player)
+		var part:=PARTS.find(c.part)
+		if part<0:
+			continue
+		var at:=impact_frame(c)
+		var f:=floori(at)
+		# Protect both samples around the collision as well as the original
+		# replay marker. On a frame boundary they can be different.
+		for key in [f,int(c.tick/4)]:
+			pins[id][key]=pins[id].get(key,0) | (1<<part)
+		if (c.action in STRIKES or part in [3,4]) and at>f and f>=0:
+			if not impacts.has(f):
+				impacts[f]=[]
+			impacts[f].append({"t":at-f,"ball":vec(c.ball),"center":vec(c.center),"id":id,"part":part})
+	pressure=Pressure.build(self)
 	stride_offsets()
 	events(data.outcome)
+	foot_approach=FootLock.approach(self,data.outcome.contacts)
+	preload("res://neck_tracking.gd").prepare(self,data.outcome.contacts)
 	for i in count*2:
 		gaits.append(gait(i))
+	motion=Language.build(self,data.outcome.events)
+	duels=DuelPose.build(self)
+	air_landings=Aerial.Landing.build(self)
+	warps=Warp.build(self,data.outcome.contacts)
+	prepare_stride()
+
+func prepare_stride():
+	chains.clear()
+	for i in motion.size():
+		var chain:=Chain.new()
+		if i%count!=0:
+			chain.prepare(self,i,motion[i].height,motion[i].mass)
+		chains.append(chain)
+	recovery=Recovery.build(self)
+	foot_lock=FootLock.build(self)
 
 # Phase at which the left foot is furthest along the direction of travel, so
 # that arms and knees swing with the feet the physics has put down.
@@ -185,6 +287,7 @@ func events(outcome:Dictionary):
 	var touches:={}
 	for c in outcome.contacts:
 		touches["%d/%d"%[c.tick,c.player]]=c
+	Diving.reserve(self,outcome.contacts)
 	# Falls, saves and shots first. Later groups only fill the time left.
 	fouls()
 	penalties(list,outcome.contacts)
@@ -196,6 +299,14 @@ func events(outcome:Dictionary):
 	control(outcome.contacts,true)
 	strikes(list,touches,false)
 	control(outcome.contacts,false)
+	for i in moves.size():
+		for m in moves[i]:
+			if m.get("leg",-1)<0:
+				continue
+			var hit=touches.get("%d/%d"%[roundi(m.at*4.),i])
+			if hit!=null and PARTS.find(hit.part)==m.part:
+				BodyIK.prepare(self,i,m,hit)
+	Aerial.plan_jumps(self)
 	waiting(list)
 	settle()
 	holding()
@@ -232,9 +343,23 @@ func fouls():
 				# Trip, a moment on the ground, then back up before the restart.
 				if not add(i,"soccer trip",f*4+4,{"rate":1.15}):
 					continue
+				var first:int=moves[i].size()-1
 				var turn:=heading("soccer trip",1.58)-heading("fallen idle",0.)
 				add(i,"fallen idle",moves[i].back().last*4.,{"end":0.60,"yaw":turn})
 				add(i,"standing up",moves[i].back().last*4.,{"rate":1.2,"yaw":turn+heading("fallen idle",0.6)-heading("standing up",0.)})
+
+				# A single physical trajectory spans the three clips. Never
+				# continue an interrupted get-up through a restart.
+				var trip:Dictionary=moves[i][first]
+				var fall:={"first":trip.first,"at":f,"last":trip.last,"rest":trip.last,"rise":trip.last}
+				for k in range(first,moves[i].size()):
+					var segment:Dictionary=moves[i][k]
+					if segment.first>fall.last+0.001:
+						break
+					fall.last=segment.last
+					if segment.clip=="fallen idle":
+						fall.rise=segment.last
+					segment.fall=fall
 
 # Direction in which a body on the ground is lying, feet to head.
 func heading(clip:String,time:float)->float:
@@ -302,7 +427,8 @@ func saves(contacts:Array):
 			var second:bool=int(c.tick)%2==1
 			clip="goalkeeper body block (2)" if second else "goalkeeper body block"
 			spec.mirror=(left>0)==second
-		add(i,clip,c.tick,spec)
+		if add(i,clip,c.tick,spec) and c.action in ["catch","punch"] and y>1.6:
+			preload("res://keeper_air.gd").prepare(self,i,c,moves[i].back(),contacts)
 
 func restarts(list:Array):
 	for k in list.size()-1:
@@ -347,7 +473,7 @@ func filmed(player:int,e:Dictionary,spec:Dictionary)->bool:
 	var trap:=0.
 	for f in pins[player]:
 		var gap:float=e.tick/120.-f/HZ
-		if pins[player][f] in [3,4] and gap>1. and gap<1.55:
+		if (pins[player][f] & BOOTS)!=0 and gap>1. and gap<1.55:
 			trap=gap
 	return add(player,"captured cross",e.tick,spec.merged({"start":0.,"rate":1.25/trap}) if trap>0. else spec)
 
@@ -431,7 +557,13 @@ func control(contacts:Array,high:bool):
 		var part:=PARTS.find(c.part)
 		var spec:={"part":part,"touch":vec(c.ball)}
 		if high and c.action=="header":
-			add(i,"header soccerball (2)" if y>1.95 else "header soccerball",c.tick,spec)
+			if add(i,"header soccerball (2)" if y>1.95 else "header soccerball",c.tick,spec):
+				var m:Dictionary=moves[i].back()
+				m.impact=impact_frame(c)
+				var face:=vec(frames[int(m.at)].players[i].face)
+				var flat:=Vector3(1,0,1)
+				m.look_in=clampf(face.signed_angle_to(-vec(c.before)*flat,Vector3.UP),-0.55,0.55)
+				m.look_out=clampf(face.signed_angle_to(vec(c.after)*flat,Vector3.UP),-0.62,0.62)
 		elif high and c.action in ["chest","thigh"]:
 			var p:Dictionary=frames[mini(int(c.tick/4),frames.size()-1)].players[i]
 			var left:bool=(vec(c.ball)-vec(p.points[2])).dot(Vector3.UP.cross(vec(p.face)))>0
@@ -443,7 +575,10 @@ func control(contacts:Array,high:bool):
 				clip="kneeing soccerball" if left else "kneeing soccerball (2)"
 			else:
 				clip="stall soccerball (3)" if left else "stall soccerball (4)"
-			add(i,clip,c.tick,spec)
+			if add(i,clip,c.tick,spec) and c.action=="chest":
+				var m:Dictionary=moves[i].back()
+				m.impact=impact_frame(c)
+				m.cushion=clampf((vec(c.before)-vec(c.after)).length()/20.,0.2,1.)
 		elif not high and c.action=="trap":
 			var side:=boot(c.part)
 			spec.mirror=side==1
@@ -504,9 +639,10 @@ func grip(player:int,cursor:float)->Array:
 	var out:=[0.,0.,0.,0.,0.,0.,0.]
 	for f in range(int(cursor)-6,int(cursor)+7):
 		if pins[player].has(f):
-			var part:int=pins[player][f]
 			var away:=maxf(absf(cursor-f-0.5)-0.5,0.)
-			out[part]=maxf(out[part],1.-smoothstep(0.,5.,away))
+			for part in PARTS.size():
+				if pins[player][f] & (1<<part):
+					out[part]=maxf(out[part],1.-smoothstep(0.,5.,away))
 	return out
 
 func weight(m:Dictionary,cursor:float)->float:

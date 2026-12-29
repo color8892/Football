@@ -32,6 +32,12 @@ static func open(path:String,replay:Dictionary,size:int):
 func at(frame:int,player:int)->int:
 	return start+(frame*players+player)*WIDTH
 
+# Left minus right ankle along the player's forward axis. Read just
+# these two channels when preparing the upper-body response.
+func stride_lead(frame:int,player:int)->float:
+	var base:=at(frame,player)
+	return (raw.decode_s16(base+13*6+4)-raw.decode_s16(base+17*6+4))*0.0001
+
 func pose(frame:int,next:int,u:float,player:int)->PackedVector3Array:
 	var a:=at(frame,player)
 	var b:=at(next,player)
