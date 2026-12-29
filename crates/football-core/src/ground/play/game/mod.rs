@@ -5,6 +5,7 @@ use swerve::Swerve;
 mod active;
 mod aerial;
 mod air_balance;
+mod articulation;
 mod balance;
 mod body;
 mod box_play;
@@ -15,11 +16,13 @@ mod delivery;
 mod dive;
 pub mod env;
 mod fitness;
+mod full;
 mod gait;
 mod goalkeeper;
 mod heading;
 mod high_ball;
 mod laws;
+mod limbs;
 mod noise;
 pub mod penalty;
 mod pilot;
@@ -32,9 +35,11 @@ mod sprint;
 mod stage;
 mod swerve;
 mod touch;
+mod traction;
 use body::Cushion;
 use combos::Wall;
 use defence::Defence;
+pub use delivery::CrossStyle;
 use fitness::Fitness;
 use laws::Laws;
 use noise::Noise;
@@ -58,6 +63,12 @@ pub struct Options {
     /// Opt in to articulated body drives in both recorded and unrecorded games.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub active_body: bool,
+    /// Dynamic segments, boot traction, advanced crosses and keeper reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_physics: bool,
+    /// Force 11-a-side open-play and header practice service profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cross_style: Option<CrossStyle>,
     pub size: usize,
     pub seconds: u32,
     pub blue: Style,
@@ -101,6 +112,8 @@ impl Default for Options {
         Self {
             legacy_physics: false,
             active_body: false,
+            full_physics: false,
+            cross_style: None,
             size: 7,
             seconds: 60,
             blue: Style::Wide,
@@ -215,6 +228,8 @@ pub struct ResultData {
 pub struct Mechanics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<active::Stats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full: Option<full::Stats>,
     /// Crossings below 70% stability, per side.
     pub stumbles: [u32; 2],
     /// Players whose upper body was displaced in an aerial challenge.
@@ -356,6 +371,8 @@ pub struct Sample {
     reactions: Vec<reaction::Reaction>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     drives: Vec<active::SampleDrive>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skeletons: Vec<full::SampleSkeleton>,
 }
 #[derive(Serialize)]
 pub struct Game {
@@ -375,6 +392,12 @@ struct Match {
     // Allocated only while recording a replay.
     bodies: Vec<reaction::Body>,
     drives: Vec<active::Drive>,
+    full_physics: bool,
+    cross_style: Option<CrossStyle>,
+    skeletons: Vec<articulation::Skeleton>,
+    limb_state: limbs::State,
+    feet: Vec<traction::Feet>,
+    header_read: Option<goalkeeper::HeaderRead>,
     dive: Option<dive::Dive>,
     approach: Option<aerial::Approach>,
     recovery: Vec<u32>,
@@ -492,7 +515,13 @@ impl Match {
             targets: vec![V::ZERO; 2 * n],
             jump: vec![None; 2 * n],
             bodies: Vec::new(),
-            drives: if c.active_body {
+            full_physics: c.full_physics,
+            cross_style: c.cross_style,
+            header_read: None,
+            skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
+            limb_state: Default::default(),
+            feet: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
+            drives: if c.active_body || c.full_physics {
                 vec![Default::default(); 2 * n]
             } else {
                 Vec::new()
@@ -556,7 +585,8 @@ impl Match {
             headed: None,
             data: ResultData {
                 mechanics: Mechanics {
-                    active: c.active_body.then(active::Stats::default),
+                    active: (c.active_body || c.full_physics).then(active::Stats::default),
+                    full: c.full_physics.then(full::Stats::default),
                     ..Default::default()
                 },
                 fitness: vec![Fitness::default(); 2 * n],
@@ -596,6 +626,7 @@ impl Match {
         self.approach = None;
         self.bodies.fill(Default::default());
         self.reset_drives();
+        self.reset_full();
         let f = self.field;
         let spot = flat(s.spot);
         let dir = f.dir(s.team);
@@ -1299,7 +1330,8 @@ impl Match {
             } else {
                 !self.drives.is_empty() && self.jump_height(i) > 0.
             };
-            let r = &mut self.players[i];
+            let waiting = self.full_physics && self.waiting_for_header(i);
+            let r = &self.players[i];
             let delta = self.targets[i] - r.pos;
             let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
                 0.8
@@ -1317,12 +1349,20 @@ impl Match {
                 } else {
                     target = target.clamp_length_max(max * factor);
                 }
-                r.steer(target, 10.5 * factor * stability);
+                let acceleration = 10.5 * factor * stability;
+                let (target, acceleration) = if self.full_physics && !coasting {
+                    self.grip(i, target, acceleration)
+                } else {
+                    (target, acceleration)
+                };
+                let r = &mut self.players[i];
+                r.steer(target, acceleration);
 
                 if let Some(look) = look {
                     r.face = turn(face, look);
                 }
             }
+            let r = &mut self.players[i];
             // Near the goal keepers face the field, with or without the ball.
             if i.is_multiple_of(f.n) {
                 let d = f.dir(i / f.n);
@@ -1338,7 +1378,8 @@ impl Match {
                 }
             }
             let dt = 0.29;
-            let reflex = self.jump[i].is_none()
+            let reflex = !waiting
+                && self.jump[i].is_none()
                 && (matches!(self.roles[i], "race" | "free")
                     || self.routine.is_some() && !i.is_multiple_of(f.n))
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
@@ -1427,9 +1468,14 @@ impl Match {
                 }
                 let incoming = (a.vel, b.vel);
                 let airborne = !self.drives.is_empty()
-                    && [i, j]
-                        .iter()
-                        .any(|&k| self.data.fitness[k].lift(self.jump[k], self.tick) > 0.);
+                    && [i, j].iter().any(|&k| {
+                        active::lift(
+                            self.drives.get(k),
+                            self.data.fitness[k],
+                            self.jump[k],
+                            self.tick,
+                        ) > 0.
+                    });
                 let collided = if airborne {
                     active::collide(i, j, a, b)
                 } else {
@@ -1463,6 +1509,9 @@ impl Match {
         for r in &mut self.players {
             r.run_feet(p.y < 0.5 && flat(p).distance(r.pos) < 1.2);
         }
+        if self.full_physics {
+            self.plant();
+        }
         self.advance_drives(p);
         self.sweep(p);
         self.reach(p, v);
@@ -1482,6 +1531,16 @@ impl Match {
         call
     }
     fn pose(&self, i: usize) -> Rig {
+        let mut rig = self.target_pose(i);
+        if let Some(body) = self.skeletons.get(i)
+            && body.ready()
+        {
+            body.apply(&mut rig);
+        }
+        rig
+    }
+
+    fn target_pose(&self, i: usize) -> Rig {
         let r = self.players[i];
         let mut rig = Rig::runner_pose(r, "player", self.roles[i], 0.015);
         rig.boot = TOE;
@@ -1512,6 +1571,9 @@ impl Match {
             }
             rig.phase = if t < 0.31 { "rise" } else { "descend" };
         }
+        if self.full_physics {
+            self.dive_neck(i, &mut rig);
+        }
         if let Some(body) = self.drives.get(i) {
             body.apply(&mut rig);
         } else {
@@ -1539,6 +1601,10 @@ impl Match {
         let foul = self.movement(p, ball.linvel());
         if foul.is_some() {
             return foul;
+        }
+        if self.full_physics {
+            self.advance_skeletons();
+            self.resolve_limbs();
         }
         self.play_ball(ball);
         if let Some(call) = self.laws.call.take() {
@@ -1633,7 +1699,9 @@ impl Match {
             f.n == 11 && plan.kind == "cross" && restart.is_none() && self.routine.is_none()
         });
         let service = receiver
-            .filter(|_| self.pilot[i].is_none())
+            .filter(|_| {
+                self.pilot[i].is_none() || (self.full_physics && self.cross_style.is_some())
+            })
             .map(|j| self.delivery_plan(p, i, j));
         let (dir, speed, lift) = service.map_or((dir, speed, lift), |cross| {
             let v = cross.velocity;
@@ -2057,7 +2125,11 @@ struct Sim {
     extended: bool,
 }
 impl Sim {
-    fn new(c: Options) -> Result<Self, &'static str> {
+    fn new(mut c: Options) -> Result<Self, &'static str> {
+        if c.cross_style.is_some() && (!c.full_physics || c.size != 11) {
+            return Err("cross style requires 11-a-side full physics");
+        }
+        c.active_body |= c.full_physics;
         if c.legacy_physics && c.active_body {
             return Err("active body requires current physics");
         }
@@ -2207,6 +2279,9 @@ impl Sim {
         }
         if let Some(h) = m.halt {
             m.settle(world, id);
+            if m.full_physics {
+                m.advance_skeletons();
+            }
             m.capture(old);
             if tick >= h.until {
                 m.halt = None;
@@ -2284,6 +2359,7 @@ impl Sim {
             strides: m.players.iter().map(Runner::strides).collect(),
             reactions: m.reactions(),
             drives: m.drive_samples(),
+            skeletons: m.skeleton_samples(),
             players: (0..2 * self.c.size).map(|i| m.pose(i).snapshot()).collect(),
         }
     }

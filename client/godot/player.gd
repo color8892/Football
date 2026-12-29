@@ -431,6 +431,7 @@ const Aerial=preload("res://aerial.gd")
 const FIT = 0.94
 const KeeperAir=preload("res://keeper_air.gd")
 const NeckTracking=preload("res://neck_tracking.gd")
+const FullBody=preload("res://full_body.gd")
 const ActiveFall=preload("res://active_fall.gd")
 var palms:=Vector2.ZERO
 const JOINT_COUNT = 19
@@ -468,6 +469,10 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 	# Outfield players run on recorded movement where the match was matched to
 	# it. The physics takes over wherever the ball or an opponent is met.
 	var drive:Vector3=plan.live.at(idx,cursor)
+	var joints:PackedVector3Array=plan.full.sample(idx,int(cursor),u)
+	if not joints.is_empty():
+		drive.y=maxf(drive.y,plan.full.transfer(idx,int(cursor),u))
+	var muscle:float=0. if joints.is_empty() else plan.full.influence(idx,int(cursor),u,drive)
 	var recorded:bool=plan.recorded!=null and not keeper
 	free_legs=0.
 	free_trunk=0.
@@ -657,6 +662,8 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 				var to:=ankles[j]-targets[2]-hips*(1.-2.*j)*0.095
 				targets[2]+=to-to.limit_length(0.895)
 	var girdle:=(across+swing*0.5).normalized().lerp((clip[5]-clip[8]).normalized(),w)
+	if muscle>0.:
+		girdle=girdle.lerp((joints[4]-joints[7]).normalized(),muscle*0.65)
 	var lateral:=girdle.slide(torso_axis).normalized()
 	var twist:=-0.24*pressure.x+0.22*recoil.dot(across)
 	twist+=float(pair.get("twist",0.))*(1.-w)+glance.x*0.12
@@ -666,6 +673,9 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 	var neck:Vector3=targets[0]-torso_axis*0.19
 	if w>0 and not aerial:
 		neck=neck.lerp(clip[2]+targets[0]-want[0],w*0.7)
+	if muscle>0.:
+		var neck_delta:=joints[2]-joints[3]+torso_axis*0.19
+		neck=neck.lerp(targets[0]-torso_axis*0.19+neck_delta.limit_length(0.09),muscle)
 	link(0,targets[2],targets[1],hip_front)
 	link(1,targets[1],neck,front)
 	link(2,neck,targets[0],front)
@@ -724,6 +734,16 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 			var brace:=(1.-smoothstep(0.16,0.36,targets[2].y))*drive.z
 			bend=bend.lerp(Vector3.UP*0.7+lateral*x*0.55-front*0.3,brace)
 			palms[j]=brace*(1.-smoothstep(0.07,0.14,wrist.y))
+		if muscle>0.:
+			# Use measured offsets, never absolute positions from a stale
+			# packet. Keep planted palms on the active solver's marker.
+			var start:=4+3*j
+			shoulder+=(joints[start]-joints[1]+targets[1]-shoulder).limit_length(0.09)*muscle
+			shoulder.y=maxf(shoulder.y,0.075)
+			var guide:=shoulder+(joints[start+2]-joints[start])
+			wrist=wrist.lerp(guide,muscle*(1.-palms[j]))
+			wrist.y=maxf(wrist.y,0.068)
+			bend=FullBody.pole(bend,joints,start,muscle)
 		if not (keeper and (w<=0 and wary>=1. or held[5+j]>=1.)):
 			wrist=shoulder+(wrist-shoulder).limit_length(2.*arm_length-0.005)
 		# When the elbow pole nearly coincides with the wrist axis, a
@@ -736,19 +756,8 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 			var guard:=(1.-smoothstep(0.18,0.42,pole.length()))*(1.-w)
 			bend+=back*maxf(0.,0.21-pole.dot(back))*guard
 		var elbow:=joint(shoulder,wrist,bend,arm_length)
-		if drive.z>0. and elbow.y<0.055:
-			# Rotate around the shoulder-wrist axis to reach the pitch
-			# constraint without stretching either arm segment.
-			var axis:=(wrist-shoulder).normalized()
-			var mid:=(shoulder+wrist)*0.5
-			var up_plane:=Vector3.UP.slide(axis)
-			if up_plane.length_squared()>0.000001:
-				var reach:=elbow.distance_to(mid)
-				var height:=clampf((0.055-mid.y)/up_plane.length(),-reach,reach)
-				var plane_side:=axis.cross(up_plane).normalized()
-				if plane_side.dot(elbow-mid)<0.:
-					plane_side=-plane_side
-				elbow=mid+up_plane.normalized()*height+plane_side*sqrt(maxf(0.,reach*reach-height*height))
+		if drive.z>0. or muscle>0.:
+			elbow=FullBody.above_pitch(elbow,shoulder,wrist,0.055)
 		var arm:=4+3*j
 		link(arm,shoulder,elbow,front)
 		link(arm+1,elbow,wrist,front)
@@ -766,8 +775,13 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 			still=still.lerp(bent.normalized()+turned*(stand[src+3]-stand[src+2]).normalized()*0.4,free_legs)
 		var knee_way:=clip[src+1]-(clip[src]+clip[src+2])*0.5
 		var pole:=still.lerp(knee_way.normalized()+hip_front*0.15,w*(1.-held[3+j]) if move!=null else 0.)
+		if muscle>0.:
+			pole=FullBody.pole(pole,joints,10+3*j,muscle)
 		var knee:=joint(hip,ankle,pole,LIMB)
-		knee.y=maxf(knee.y,0.06)
+		if muscle>0.:
+			knee=FullBody.above_pitch(knee,hip,ankle,0.06)
+		else:
+			knee.y=maxf(knee.y,0.06)
 		var leg:=10+3*j
 		link(leg,hip,knee,face)
 		link(leg+1,knee,ankle,face)

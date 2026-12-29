@@ -47,6 +47,46 @@ impl Sim {
     }
 }
 
+impl Match {
+    // Diving has its own horizontal rig, so the neck extends against the
+    // falling chest then flexes into the ball. Its motion stays continuous on
+    // a miss. Both the sweep and angular surface velocity use the same phase.
+    pub(super) fn diving_phase(&self, i: usize) -> Option<f32> {
+        if let Some(dive) = self.dive.filter(|_| i == STRIKER) {
+            return Some(dive.age(self.tick) - 0.27);
+        }
+        self.approach_for(i)
+            .filter(|a| a.diving())
+            .map(|a| (self.tick as i64 - a.attempt.meet as i64) as f32 * DT)
+    }
+
+    fn dive_pitch(&self, i: usize, phase: f32) -> f32 {
+        // Keep the line of sight clear on approach. The whole pulse has
+        // zero slope at both ends, before the palms begin to bear weight.
+        let effort = self.head_snap(i, self.players[i].pos) / 7.;
+        let load = smooth((phase + 0.22) / 0.145);
+        let release = smooth((phase + 0.075) / 0.13);
+        let relax = smooth((phase - 0.055) / 0.15);
+        (-0.18 * load + 0.30 * release - 0.12 * relax) * effort
+    }
+
+    pub(super) fn dive_neck(&self, i: usize, rig: &mut Rig) {
+        if let Some(phase) = self.diving_phase(i) {
+            let axis = side(self.players[i].face);
+            let angle = self.dive_pitch(i, phase);
+            let radius = rig.points[0] - rig.points[1];
+            rig.points[0] = rig.points[1] + Rotation::from_scaled_axis(axis * angle) * radius;
+        }
+    }
+
+    pub(super) fn dive_omega(&self, i: usize) -> V {
+        self.diving_phase(i).map_or(V::ZERO, |phase| {
+            side(self.players[i].face)
+                * ((self.dive_pitch(i, phase) - self.dive_pitch(i, phase - DT)) / DT)
+        })
+    }
+}
+
 impl Dive {
     fn age(self, tick: u32) -> f32 {
         (tick - self.start) as f32 * DT - LAUNCH as f32 * DT
@@ -122,6 +162,57 @@ impl Dive {
 mod tests {
     use super::*;
     use env::{Env, Start, TEAM};
+
+    #[test]
+    fn full_dive_power_moves_the_neck_before_actual_contact_and_still_recovers() {
+        let play = |power: Power| {
+            let mut env = Env::new(
+                Options {
+                    size: TEAM,
+                    seconds: 6,
+                    seed: 3,
+                    full_physics: true,
+                    ..Options::default()
+                },
+                Start::parse("header-dive").unwrap(),
+                true,
+            )
+            .unwrap();
+            let mut orders = [None; 2 * TEAM];
+            orders[STRIKER] = Some(Command {
+                act: Act::Shot,
+                power,
+                ..Command::default()
+            });
+            while !env.done() {
+                env.step(&orders);
+            }
+            env.finish()
+        };
+        let [soft, hard] = [Power::Soft, Power::Hard].map(play);
+        let skull =
+            |game: &Game, f: usize| V::from_array(game.frames[f].players[STRIKER].points[0]);
+        assert!(skull(&hard, 30).y > skull(&soft, 30).y + 0.015);
+        for game in [&soft, &hard] {
+            let hits: Vec<_> = game
+                .outcome
+                .contacts
+                .iter()
+                .filter(|c| c.action == "header")
+                .collect();
+            assert_eq!(hits.len(), 2);
+            for c in hits {
+                assert_eq!(c.player, STRIKER);
+                assert_eq!(c.heading.unwrap().technique, Some("dive"));
+                assert!(V::from_array(c.center).y < 1.);
+                assert!(V::from_array(c.after).is_finite());
+            }
+            assert!(skull(game, 81).y > 1.45);
+        }
+        let difference = V::from_array(hard.outcome.contacts[0].after)
+            .distance(V::from_array(soft.outcome.contacts[0].after));
+        assert!(difference > 0.1);
+    }
 
     fn run() -> Env {
         let options = Options {

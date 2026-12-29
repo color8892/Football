@@ -515,7 +515,9 @@ fn matches(
     })
 }
 
-use football_core::ground::play::game::{Act, Command, Jump, Options, Power, Style, env};
+use football_core::ground::play::game::{
+    Act, Command, CrossStyle, Jump, Options, Power, Style, env,
+};
 use pyo3::types::PyBytes;
 
 fn numbers(b: &[u8]) -> Vec<f32> {
@@ -564,7 +566,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,cross_style=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -578,6 +580,8 @@ impl Pitches {
         threads: usize,
         decide: bool,
         active_body: bool,
+        full_physics: bool,
+        cross_style: Option<&str>,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
             return Err(PyValueError::new_err(
@@ -591,7 +595,12 @@ impl Pitches {
         // Changes slower than the styles, so that every pairing occurs.
         let starts: Vec<_> = (0..count).map(|i| kinds[i / 4 % kinds.len()]).collect();
         let base = Options {
-            active_body,
+            active_body: active_body || full_physics,
+            full_physics,
+            cross_style: cross_style
+                .map(CrossStyle::parse)
+                .transpose()
+                .map_err(PyValueError::new_err)?,
             size: env::TEAM,
             seconds,
             decide,
@@ -751,7 +760,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,cross_style=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -763,10 +772,17 @@ fn record(
     both: bool,
     seed: u32,
     active_body: bool,
+    full_physics: bool,
+    cross_style: Option<&str>,
 ) -> PyResult<String> {
     use env::{ACTION, MASK, OBS, TEAM};
     let c = Options {
-        active_body,
+        active_body: active_body || full_physics,
+        full_physics,
+        cross_style: cross_style
+            .map(CrossStyle::parse)
+            .transpose()
+            .map_err(PyValueError::new_err)?,
         size: TEAM,
         seconds,
         blue: Style::parse(blue).map_err(PyValueError::new_err)?,

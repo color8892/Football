@@ -36,7 +36,12 @@ fn support(r: Runner, airborne: bool) -> f32 {
 
 impl Match {
     pub(super) fn jump_height(&self, i: usize) -> f32 {
-        self.data.fitness[i].lift(self.jump[i], self.tick)
+        active::lift(
+            self.drives.get(i),
+            self.data.fitness[i],
+            self.jump[i],
+            self.tick,
+        )
     }
 
     // Feet in the running rig are relative to ground level even while

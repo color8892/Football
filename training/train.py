@@ -119,7 +119,8 @@ def tensor(x, device):
 
 def make(args, **kw):
     kw = {"seconds": args.seconds, "start": args.start, "red": args.red, "seed": args.seed,
-          "rewards": args.rewards, **kw}
+          "rewards": args.rewards, "active_body": args.active_body,
+          "full_physics": args.full_physics, "cross_style": args.cross_style, **kw}
     return FootballEnv(args.count, **kw)
 
 
@@ -479,7 +480,9 @@ def replay(args, policy, device):
             return decide(args, policy, o, m, calm=True).cpu().numpy().tobytes()
     text = football_sim.record(act, seconds=min(args.seconds, 300),
                                start=args.start if practice(args) else "kickoff",
-                               blue="balanced", red=args.red, seed=args.seed)
+                               blue="balanced", red=args.red, seed=args.seed,
+                               active_body=args.active_body, full_physics=args.full_physics,
+                               cross_style=args.cross_style)
     # Its name on the front page of the viewer.
     style = {"balanced": "平衡", "press": "高壓逼搶", "counter": "反擊", "wide": "邊路"}[args.red]
     text = json.dumps({"title": f"AI vs {style}", "start": args.start}, ensure_ascii=False)[:-1] + "," + text[1:]
@@ -552,8 +555,15 @@ def main():
                     " several with commas")
     ap.add_argument("--red", default="balanced")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--active-body", action="store_true", help="enable live body drives")
+    ap.add_argument("--full-physics", action="store_true",
+                    help="include live drives, segment contacts, footing and advanced headers")
+    ap.add_argument("--cross-style", choices=["driven", "half", "inswing", "outswing", "lofted"],
+                    help="override open play and header-1 to header-4 deliveries in full physics")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
+    if args.cross_style and not args.full_physics:
+        ap.error("--cross-style requires --full-physics")
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     policy = Policy().to(args.device)

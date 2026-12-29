@@ -106,7 +106,12 @@ impl Match {
             if flat(p - r.pos).length_squared() > 4. {
                 continue;
             }
-            let h = self.data.fitness[i].lift(self.jump[i], self.tick);
+            let h = active::lift(
+                self.drives.get(i),
+                self.data.fitness[i],
+                self.jump[i],
+                self.tick,
+            );
             for (j, toe) in r.toes.iter_mut().enumerate() {
                 // Yield the same surface that the sweep tested. Store the
                 // correction back in runner coordinates, before the step.
@@ -147,6 +152,11 @@ impl Match {
                     Some(o) => o / f.n != t && near < 2.4,
                 }
         });
+        let reads = if self.full_physics {
+            [0, 1].map(|team| self.header_gloves(team, p, v))
+        } else {
+            [None; 2]
+        };
         // An opponent on the ball, or about to be.
         let near_foe = [0, 1].map(|t| {
             f.ids(1 - t)
@@ -164,6 +174,7 @@ impl Match {
                         && self.tick >= k.recover
                         && self.tick >= self.since + 16 + (r.vel.length() * 3.) as u32;
                 let dive = active
+                    && reads[team].is_none()
                     && p.y < 0.5
                     && near_foe[team]
                     && flat(p).distance(r.pos) < 2.4
@@ -174,8 +185,15 @@ impl Match {
                 let target = if let Some(c) = high {
                     // Track in the pre-jump coordinates of Keeper::track.
                     // Match::pose adds the actual lift to the complete rig.
-                    let lift = self.data.fitness[i].lift(self.jump[i], self.tick);
+                    let lift = active::lift(
+                        self.drives.get(i),
+                        self.data.fitness[i],
+                        self.jump[i],
+                        self.tick,
+                    );
                     c.ball - UP * lift
+                } else if let Some(at) = reads[team].filter(|_| active) {
+                    at
                 } else if dive {
                     let at = p + v * 0.08;
                     let far = flat(at - r.pos).clamp_length_max(1.);
@@ -284,15 +302,17 @@ impl Match {
             for j in 0..if gloves || arms { 7 } else { 5 } {
                 let motion = rig.points[j] - prev.points[j];
                 // A lingering overlap after a block is not another strike.
-                if (start - prev.points[j]).length_squared() < (R + rig.radius(j) - 0.0001).powi(2)
-                {
-                    continue;
-                }
-                let (_, t) = header::sweep_radius(
-                    start - prev.points[j],
-                    end - start - motion,
-                    R + rig.radius(j),
-                );
+                let delta = start - prev.points[j];
+                let relative = end - start - motion;
+                let t = if self.full_physics && j == 0 && !i.is_multiple_of(f.n) && !down {
+                    heading::sweep_head(prev.face, delta, relative)
+                } else {
+                    let radius = R + rig.radius(j);
+                    if delta.length_squared() < (radius - 0.0001).powi(2) {
+                        continue;
+                    }
+                    header::sweep_radius(delta, relative, radius).1
+                };
                 if let Some(u) = t
                     && u < first
                 {
@@ -348,7 +368,13 @@ impl Match {
                 });
             let diving = self.approach_for(i).is_some_and(aerial::Approach::diving);
             let down = self.drives.get(i).is_some_and(active::Drive::down);
-            let active_header = !down && j == 0 && (p.y > 1.45 || ordered_dive || diving);
+            let full_header = self.full_physics && !i.is_multiple_of(f.n);
+            let active_header = !down
+                && j == 0
+                && (p.y > 1.45
+                    || ordered_dive
+                    || diving
+                    || (full_header && self.dive.is_some_and(|d| d.can_head(i, self.tick))));
             let driven =
                 !self.drives.is_empty() && !i.is_multiple_of(f.n) && !diving && self.dive.is_none();
             let mut heading = (!down && j == 0 && !self.legacy_physics).then(|| {
@@ -369,7 +395,14 @@ impl Match {
             if active_header {
                 execution = self.execution(i, true);
                 self.data.mechanics.contested_headers[team] += u32::from(self.contest(i) > 0.);
-                if let Some(strike) = heading {
+                if let Some(strike) = heading
+                    && full_header
+                {
+                    let (normal, surface, measured) = self.drive_header(i, p, v, n, speed, strike);
+                    n = normal;
+                    speed = surface;
+                    heading = Some(measured);
+                } else if let Some(strike) = heading {
                     n = self.aim_header(i, p, v, n, speed, heading);
                     if driven {
                         // The swept head velocity already contains the motor.
@@ -598,8 +631,16 @@ impl Match {
             }
             out = out.clamp_length_max(35.);
             impulse = (out - v) * MASS;
+            let articulated_share = if self.full_physics && self.skeletons[i].ready() {
+                if driven && j < 2 { 0.25 } else { 1. }
+            } else {
+                0.
+            };
+            if articulated_share > 0. {
+                self.transmit_ball(i, j, -impulse * articulated_share);
+            }
             if driven && j < 2 {
-                self.drives[i].recoil(i, -impulse, j == 0);
+                self.drives[i].recoil(i, -impulse * (1. - articulated_share), j == 0);
                 self.data.mechanics.active.get_or_insert_default().recoils += 1;
             }
             let mut q = p + out * (DT * (1. - first));

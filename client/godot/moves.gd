@@ -74,6 +74,8 @@ var carried:Array=[]
 var pins:Array=[]
 const Live=preload("res://live_body.gd")
 var live:Live
+const Full=preload("res://full_body.gd")
+var full:Full
 # Recorded running matched to this replay, or null.
 var recorded:
 	set(value):
@@ -139,6 +141,7 @@ func ball_at(frame:int,u:float)->Vector3:
 
 func _init(data:Dictionary,bank:Dictionary,breaks:Dictionary,poses=null):
 	live=Live.new(data)
+	full=Full.new(data,breaks)
 	recorded=poses
 	library=bank
 	frames=data.frames

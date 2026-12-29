@@ -134,7 +134,9 @@ func _ready():
 			var seen:=Library.seen(source)
 			if seen>0.03 and seen<0.97:
 				cursor=seen*last()
-		if args.has("--live-body"):
+		if args.has("--full-body"):
+			gallery=plan.full.gallery(plan,data.outcome.contacts)
+		elif args.has("--live-body"):
 			gallery=plan.live.gallery(plan)
 		elif args.has("--box-runs"):
 			box_view=preload("res://box_view.gd").new()
@@ -487,8 +489,7 @@ func landing_gallery()->Array:
 # Follow the first actual touch after the service, including interceptions.
 func delivery_gallery()->Array:
 	var shots:=[]
-	var types:={"driven":"快平傳中","inswing":"內彎傳中","outswing":"外彎傳中"}
-	var zones:={"forehead":"額頭","temple":"側頭","crown":"頭頂","back":"後腦"}
+	var types:={"driven":"快平傳中","inswing":"內彎傳中","outswing":"外彎傳中","half":"半高傳中","lofted":"高吊傳中"}
 	var saves:={"catch":"門將摘球","punch":"門將擊球","parry":"門將撲擋","chest":"胸部停球"}
 	for cross in data.outcome.get("open_crosses",[]):
 		for hit in data.outcome.contacts:
@@ -500,8 +501,13 @@ func delivery_gallery()->Array:
 				break
 			var result:String=saves.get(hit.action,"")
 			if hit.has("heading"):
-				result="%s觸球  甩頭 +%.1f m/s"%[zones[hit.heading.zone],hit.heading.drive_mps]
-			var finish:=minf(last(),at+22.)
+				result="%s觸球  甩頭 +%.1f m/s"%[Moves.Full.patch(hit.heading),hit.heading.drive_mps]
+				if hit.heading.has("technique"):
+					var method:String=Moves.Full.TECHNIQUES.get(hit.heading.technique,"頭球")
+					result="%s · %s  %.1f m/s"%[method,Moves.Full.patch(hit.heading),xyz(hit.after).length()]
+			# Keep the ball in view through the keeper's response to the header.
+			var tail:=50. if hit.get("heading",{}).has("technique") else 22.
+			var finish:=minf(last(),at+tail)
 			for f in range(ceili(at),ceili(finish)+1):
 				if cuts.has(f):
 					finish=f-0.01
@@ -656,7 +662,7 @@ func next_move(way:int):
 		return
 	page=posmod(page+way,gallery.size())
 	showing=gallery[page]
-	cursor=showing.move.first if showing.move.has("stability") or showing.move.has("delivery") else maxf(0.,showing.move.first-6.)
+	cursor=showing.move.first if showing.move.has("full") or showing.move.has("stability") or showing.move.has("delivery") else maxf(0.,showing.move.first-6.)
 	paused=false
 	update_pose()
 
@@ -789,7 +795,7 @@ func place_camera():
 		return
 	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
 	if not showing.is_empty():
-		var margin:=0. if showing.move.has("stability") or showing.move.has("delivery") else 12.
+		var margin:=0. if showing.move.has("full") or showing.move.has("stability") or showing.move.has("delivery") else 12.
 		if cursor>showing.move.last+margin or cursor<showing.move.first-margin:
 			showing={}
 		else:
@@ -819,6 +825,20 @@ func place_camera():
 				camera.fov=29.
 				camera.position=focus+side_view*(7.5+1.22*distance*zoom)+Vector3.UP*distance*0.25
 				camera.look_at(focus)
+				return
+			if showing.move.has("full"):
+				var shot:Dictionary=showing.move
+				var span:=0.
+				if shot.partner!=null:
+					var other:Vector3=squad[int(shot.partner)].get_bone_global_pose(0).origin
+					span=minf(body.distance_to(other),4.)
+					body+=(other-body).limit_length(3.)*0.5
+				var near_ground:=1.-smoothstep(0.2,0.86,body.y)
+				var high:bool=shot.full in ["jump","header"]
+				body.y=clampf(body.y+0.15,0.48,1.35) if high else 1.02-0.48*near_ground
+				camera.fov=30.
+				camera.position=body+shot.view*(6.5+0.62*span)+Vector3.UP*(1.15+near_ground)
+				camera.look_at(body)
 				return
 			if showing.has("view"):
 				var span:=0.
@@ -953,7 +973,11 @@ func update_pose():
 		hud.score.text="%d - %d"%[spots[0],spots[1]]
 	if not showing.is_empty():
 		var label:String=showing.move.clip
-		if showing.move.has("drive"):
+		if showing.move.has("full"):
+			var sample:Dictionary=plan.live.tracks[showing.player].get(int(cursor),{})
+			if not sample.is_empty() and showing.move.full!="header":
+				label+="   支撐 %d%%   傾斜 %.1f°"%[roundi(sample.support*100.),rad_to_deg(xyz(sample.tilt).length())]
+		elif showing.move.has("drive"):
 			var live:Dictionary=plan.live.tracks[showing.player].get(int(cursor),{})
 			if not live.is_empty():
 				label+="   支撐 %d%%   軀幹 %.1f°   下沉 %.1f cm"%[roundi(live.support*100.),rad_to_deg(xyz(live.tilt).length()),live.compression_m*100.]

@@ -27,6 +27,23 @@ pub(super) struct Approach {
     committed: bool,
 }
 
+// Choose a reachable *side of the skull*, not an outgoing velocity. When
+// the cross runs on towards the target, intercept high for a flick. When a
+// runner has their back to the ball, avoid spinning through a half turn in
+// the last stride. The sweep can still miss or hit a different part.
+fn header_approach(r: Runner, incoming: V, wish: V) -> (V, V) {
+    let bisector = (incoming + wish).normalize_or(wish);
+    let face = if r.face.dot(bisector) < -0.65 {
+        r.face.lerp(-bisector, 0.48).normalize_or(r.face)
+    } else {
+        bisector
+    };
+    let run_on = smooth((-incoming.dot(wish) - 0.65) / 0.30);
+    let reach = bisector * 0.18 + face * 0.11;
+    let over = incoming * 0.065 + face * 0.11;
+    (face, reach.lerp(over, run_on))
+}
+
 impl Match {
     fn clear_run(&self, i: usize, end: V, time: f32) -> bool {
         let start = self.players[i].pos;
@@ -70,6 +87,15 @@ impl Match {
             (Choice::Chest, 1.15),
             (Choice::Dive, 0.74),
         ] {
+            let shaped = self.full_physics && matches!(choice, Choice::Jump | Choice::Stand);
+            // Track above the brow for a descending flick, using the actual
+            // relative approach of the player rather than a fixed offset.
+            let height = if shaped {
+                let over = smooth((-incoming.dot(d) - 0.65) / 0.30);
+                height + 0.10 + 0.15 * over
+            } else {
+                height
+            };
             let Some((at, time)) = setpiece::drop_point(p, v, w, height) else {
                 continue;
             };
@@ -106,7 +132,14 @@ impl Match {
                 Choice::Dive => 0.10,
                 _ => 0.,
             };
-            let hip = at - face * offset - d * nod;
+            let (face, hip) = if shaped {
+                let wish = flat(d * f.z - at).normalize_or(d);
+                let (face, reach) =
+                    header_approach(r, flat(r.vel - v).normalize_or(incoming), wish);
+                (face, at - reach)
+            } else {
+                (face, at - face * offset - d * nod)
+            };
             let error = hip.distance(r.pos + r.vel * time);
             if error > 4.8 * capacity * time * time || hip.distance(r.pos) > 7.35 * capacity * time
             {
@@ -248,6 +281,17 @@ impl Approach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_flick_and_back_header_plan_different_skull_positions() {
+        let r = Runner::new(V::ZERO, F, 0);
+        let (face, drive) = header_approach(r, F, F);
+        let (rear, back) = header_approach(r, -F, -F);
+        let (_, flick) = header_approach(r, -F, F);
+        assert!(face.dot(F) > 0.99 && rear.dot(F) > 0.99);
+        assert!(drive.dot(F) > 0.25 && back.dot(F) < 0.);
+        assert!(flick.length() < 0.10);
+    }
 
     fn wide(seed: u32) -> Options {
         Options {
