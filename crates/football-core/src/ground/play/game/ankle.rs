@@ -11,6 +11,37 @@ pub(super) struct Sweep {
 }
 
 impl Match {
+    /// Preview the measured boot transfer before an AI cross. Adjust the
+    /// swing and brush, never the resulting ball velocity. The request
+    /// already includes fatigue, pressure and the kick's random error.
+    pub(super) fn strike_service(
+        &self,
+        i: usize,
+        hit: Sweep,
+        ball: &RigidBody,
+        request: V,
+        spin: V,
+        pace_limit: f32,
+    ) -> (V, V) {
+        let (impulse, rotation) = self.strike_ankle(i, hit, ball, request, spin);
+        if impulse == V::ZERO {
+            return (impulse, rotation);
+        }
+        let miss = request - (ball.linvel() + impulse / MASS);
+        // A late change of the striking face has limited range, especially
+        // on a short cross. A poor plant or fast incoming ball can still
+        // leave the delivery well short or wide.
+        let gain = 0.8 * self.players[i].balance.clamp(0., 1.);
+        let swing = request + (miss * gain).clamp_length_max((0.10 * request.length()).min(2.4));
+        let aim = flat(swing).clamp_length_max(pace_limit) + UP * swing.y;
+        // Only spin transverse to the intended flight produces Magnus
+        // acceleration. Rolling spin along the flight axis can be retained.
+        let axis = request.normalize_or_zero();
+        let error = spin - rotation;
+        let brush = spin + ((error - axis * error.dot(axis)) * gain).clamp_length_max(12.);
+        self.strike_ankle(i, hit, ball, aim, brush)
+    }
+
     pub(super) fn strike_ankle(
         &self,
         i: usize,

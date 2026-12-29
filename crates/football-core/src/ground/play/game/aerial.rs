@@ -2,6 +2,7 @@
 //! the actual trajectory after boot contact (including spin and kick error).
 use super::*;
 
+mod intercept;
 mod lane;
 mod shoulder;
 pub(super) use shoulder::duel;
@@ -78,6 +79,15 @@ impl Match {
         let r = self.players[i];
         let d = f.dir(i / f.n);
         let crowded = self.closest(i) < 2.4;
+        // Preserve a manual service through the automatic switch to the
+        // receiver. Unrelated pilot commands do not disable AI runs.
+        if self.match_tuning
+            && !self.header_drill
+            && self.live_cross.is_none_or(|(k, _, _)| k / f.n != i / f.n)
+            && let Some(plan) = self.intercept_cross(i, p, v, w)
+        {
+            return Some(plan);
+        }
         let incoming = -flat(v).normalize_or(d);
         let mut best = None;
         let mut score = f32::INFINITY;

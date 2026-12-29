@@ -16,6 +16,12 @@ make live
 
 執行 `make live-cross`，或從首頁進入「傳中練習」。右路向上進攻時，左上輕按 L 找近柱，向左蓄力找遠柱，左下倒三角。空白鍵起跳，K 頭球攻門。按 R 或按下左搖桿重試，Tab 左右互換。詳見 [A108～A115 控球、動作匹配與傳中練習](docs/A108-A115-控球與傳中練習.md)。
 
+### A124～A131 比賽節奏與傳中搶點
+
+執行 `make live-tuned` 試玩調校後的 11 對 11，或執行 `make live-cross TUNED=1` 練習傳中。新版 AI 依實際出腳和球路選擇接應時機。門將會評估出擊路線，禁區內的防守者會分工搶二點球、守中和盯人。原有指令維持原設定。
+
+CLI 與訓練指令加上 `--match-tuning`，Python 建立環境時設定 `match_tuning=True`。詳見 [A124～A131 全場對照與無頭驗收](docs/A124-A131-比賽節奏與傳中搶點.md)。
+
 ### A116～A123 觸球與二點球
 
 傳中練習預設使用新版物理。球出腳後，畫面會列出最近三次關鍵觸球、觸球前後球速，以及雙方開始追二點球的時間。試著用相同蓄力傳遠柱，第二次稍晚起跳，觀察頭球方向和防守球員的解圍。
@@ -66,6 +72,9 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make accept-a131-core` | Rust 專項、Python 訓練一致性、手動傳中和短場比較 |
+| `make accept-a131` | 加上 Godot 即時對戰、傳中練習與骨架驗收 |
+| `make accept-a131-full` | A123 對 A131，30 組同種子、同戰術的 90 分鐘比賽 |
 | `make accept-a115-core` | 無頭驗收盤帶、傳中和雙人空中碰撞，不需 Godot |
 | `make accept-a115` | 包含核心驗收及 Godot 控制、相機、動作匹配和傳中練習 |
 | `make accept-a107` | 無頭驗證真人指令、傳中接頭球、AI 環境、Godot 互動和存檔 |

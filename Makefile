@@ -583,7 +583,7 @@ accept-a107-full: build
 .PHONY: live-cross accept-a115-core accept-a115
 WING ?= right
 live-cross: build
-	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left)
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left) $(if $(filter 1,$(TUNED)),--match-tuning)
 
 accept-a115-core: build
 	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery:: game::carry_inertia:: game::aerial::shoulder::
@@ -621,3 +621,24 @@ accept-a123: accept-a123-core
 
 accept-a123-full: build
 	python3 -B tools/contact_matches.py --full --jobs $(A123_JOBS)
+
+# A124–A131. Keep earlier command lines and replay fixtures available.
+.PHONY: live-tuned accept-a131-core accept-a131 accept-a131-full
+A131_JOBS ?= 4
+live-tuned: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --match-tuning
+
+accept-a131-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,aerial delivery goalkeeper defence noise tempo box_play touch,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B tools/test_accept_a131.py
+	python3 -B tools/check_tuned_live.py
+	python3 -B tools/accept_a131.py --jobs $(A131_JOBS)
+
+accept-a131: accept-a131-core
+	$(call PHYSICAL_CHECK,check_live_match) --match-tuning
+	$(call PHYSICAL_CHECK,check_live_cross) --match-tuning
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a131/duel-37.json"
+
+accept-a131-full: build
+	python3 -B tools/accept_a131.py --full --jobs $(A131_JOBS) $(if $(A131_BASELINE),--baseline "$(A131_BASELINE)")

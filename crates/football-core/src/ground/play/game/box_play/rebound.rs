@@ -2,6 +2,9 @@
 //! frozen at contact. Each 20 Hz decision uses the current free ball.
 use super::*;
 
+mod protection;
+use protection::Protection;
+
 #[derive(Clone, Copy)]
 pub(in super::super) struct Rebound {
     hit: u32,
@@ -9,6 +12,7 @@ pub(in super::super) struct Rebound {
     delay: [u8; 22],
     reacted: [bool; 2],
     cover: [Option<usize>; 2],
+    protection: Option<Protection>,
 }
 
 impl Match {
@@ -63,6 +67,7 @@ impl Match {
             delay,
             reacted: [false; 2],
             cover: [None; 2],
+            protection: self.box_protection(V::from_array(hit.ball)),
         }));
     }
 
@@ -99,9 +104,33 @@ impl Match {
             self.box_play = None;
             return [None; 2];
         }
-        let Some((landing, time)) = self.chase_point(p, v) else {
-            return [None; 2];
-        };
+        let landing = self.chase_point(p, v);
+        let runners = landing.map_or([None; 2], |(at, time)| {
+            self.assign_races(&mut state, p, v, at, time)
+        });
+        // An unreachable clearance still needs cover while the ball is live.
+        if let Some(guard) = state.protection {
+            state.protection = self.protect_rebound(guard.team, &state, p, runners);
+        }
+        self.box_play = Some(Phase::Rebound(state));
+        runners
+    }
+
+    fn ready_for_rebound(&self, state: &Rebound, i: usize) -> bool {
+        self.tick - state.hit >= u32::from(state.delay[i])
+            && self.eligible_for_rebound(i)
+            && !self.drives.get(i).is_some_and(active::Drive::down)
+    }
+
+    fn assign_races(
+        &mut self,
+        state: &mut Rebound,
+        p: V,
+        v: V,
+        landing: V,
+        time: f32,
+    ) -> [Option<Run>; 2] {
+        let age = self.tick - state.hit;
         // Once low, allow short additional rolling leads for players who
         // cannot reach the very first bounce. A new deflection cancels these.
         let drift = if p.y <= 0.64 {
@@ -112,11 +141,10 @@ impl Match {
         let mut changed = false;
         let runners = [0, 1].map(|team| {
             let eligible = || {
-                self.field.ids(team).skip(1).filter(|&i| {
-                    age >= u32::from(state.delay[i])
-                        && self.eligible_for_rebound(i)
-                        && !self.drives.get(i).is_some_and(active::Drive::down)
-                })
+                self.field
+                    .ids(team)
+                    .skip(1)
+                    .filter(|&i| self.ready_for_rebound(state, i))
             };
             let pick = eligible()
                 .filter_map(|i| {
@@ -127,6 +155,9 @@ impl Match {
                         }
                         let arrival = self.arrival(i, at);
                         if arrival <= time + lead {
+                            if self.leaves_goal_open(state, i, at) {
+                                return None;
+                            }
                             let keep = if self.roles[i] == "race" { 0.08 } else { 0. };
                             return Some((arrival + lead - keep, i, at));
                         }
@@ -155,7 +186,6 @@ impl Match {
                 runners,
             });
         }
-        self.box_play = Some(Phase::Rebound(state));
         runners
     }
 
@@ -177,17 +207,29 @@ impl Match {
         if self.tick - state.hit < u32::from(state.delay[i]) {
             return Some(("support", r.pos + r.vel / 0.8));
         }
+        let guard = state.protection.filter(|g| g.team == team);
+        if let Some(guard) = guard {
+            if let Some((_, spot)) = guard.screen.filter(|&(j, _)| i == j) {
+                return Some(("cover", spot));
+            }
+            if let Some((_, spot)) = guard.marker.filter(|&(j, _)| i == j) {
+                return Some(("mark", spot));
+            }
+        }
         if let Some(run) = chaser {
             let at = V::from_array(run.target);
             if run.player == i {
                 return Some(("race", at));
             }
-            if state.cover[team] == Some(i) {
+            if guard.is_none() && state.cover[team] == Some(i) {
                 let side = if r.pos.x < at.x { -1. } else { 1. };
                 return Some(("cover", f.clamp(at - 2.7 * f.dir(team) + side * V::X * 2.2)));
             }
         }
-        let attack = self.last / f.n == team;
+        // A block or a punch isn't possession for the defending side.
+        let attack = state
+            .protection
+            .map_or(self.last / f.n == team, |g| g.team != team);
         let spot = f.shape(i, self.sight.0, attack, self.styles[team]);
         Some((if attack { "support" } else { "retreat" }, spot))
     }
@@ -217,7 +259,12 @@ mod tests {
     }
 
     fn touch(m: &mut Match, action: &'static str) {
-        m.last = m.field.n;
+        touch_at(m, action, BALL, m.field.n);
+    }
+
+    fn touch_at(m: &mut Match, action: &'static str, p: V, last: usize) {
+        m.last = last;
+        m.sight.0 = p;
         m.loose = true;
         m.data.contacts.push(Contact {
             tick: m.tick,
@@ -225,7 +272,7 @@ mod tests {
             player: m.last,
             part: "left_glove",
             fraction: 0.,
-            ball: BALL.to_array(),
+            ball: p.to_array(),
             center: V::ZERO.to_array(),
             before: V::ZERO.to_array(),
             after: V::ZERO.to_array(),
@@ -233,6 +280,96 @@ mod tests {
             heading: None,
         });
         m.deflected(action);
+    }
+
+    fn scramble(n: usize, team: usize, half: u8, tuned: bool) -> (Match, V) {
+        let mut m = field(n);
+        m.match_tuning = tuned;
+        m.field.half = half;
+        let d = m.field.dir(team);
+        let goal = -d * m.field.z;
+        let p = goal + d * 8. + V::X * 9. + BALL;
+        let back = team * n;
+        let front = (1 - team) * n;
+        for r in &mut m.players {
+            *r = Runner::new(V::ZERO, d, 0);
+        }
+        m.players[back + 1] = Runner::new(flat(p) + d, -d, 0);
+        m.players[back + 2] = Runner::new(goal + d * 4. + V::X * 2., V::X, 0);
+        m.players[back + 3] = Runner::new(goal + d * 6. - V::X * 5., V::X, 0);
+        m.players[front + 1] = Runner::new(flat(p) - d, d, 0);
+        m.players[front + 2] = Runner::new(goal + d * 7. - V::X * 5., V::X, 0);
+        touch_at(&mut m, "block", p, back + 4);
+        (m, p)
+    }
+
+    #[test]
+    fn a_block_is_not_possession_and_preserves_the_far_post() {
+        for n in [7, 11] {
+            for team in 0..2 {
+                for half in 0..2 {
+                    let back = team * n;
+                    let (mut m, p) = scramble(n, team, half, true);
+                    m.tick += 6;
+                    m.plan(p, V::ZERO);
+                    assert_eq!(m.roles[back + 2], "support");
+                    assert_eq!(m.roles[back + 3], "support");
+                    m.tick += 54;
+                    m.plan(p, V::ZERO);
+                    let d = m.field.dir(team);
+                    let goal = -d * m.field.z;
+                    let threat = m.players[(1 - team) * n + 2].pos;
+                    assert_eq!(m.roles[back + 1], "race");
+                    assert_eq!(m.roles[back + 2], "cover");
+                    assert_eq!(m.roles[back + 3], "mark");
+                    assert_eq!(m.roles[back + 4], "retreat");
+                    let cover = m.targets[back + 2];
+                    let marker = m.targets[back + 3];
+                    assert!(cover.distance(goal) < 6. && cover.x > 0.);
+                    assert!(marker.distance(goal) < threat.distance(goal));
+                    assert!((marker.distance(threat) - 1.1).abs() < 0.01);
+                    let (mut old, p) = scramble(n, team, half, false);
+                    old.tick += 60;
+                    old.plan(p, V::ZERO);
+                    assert_eq!(old.roles[back + 3], "support");
+                    assert_eq!(old.roles[back + 4], "support");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn guard_a_high_clearance_until_it_leaves_the_box_then_release() {
+        let (mut m, p) = scramble(11, 0, 0, true);
+        m.pilot[2] = Some(Command::default());
+        m.tick += 60;
+        let runners = m.pursue(p, V::X * 28. + UP * 10.);
+        assert_eq!(runners, [None; 2]);
+        assert!(m.box_duty(2, None).is_none());
+        assert!(
+            [1, 3]
+                .iter()
+                .any(|&i| m.box_duty(i, None).unwrap().0 == "cover")
+        );
+        m.tick += 90;
+        m.pursue(p + V::X * 21., V::X * 12.);
+        assert_eq!(m.box_duty(3, None).unwrap().0, "support");
+    }
+
+    #[test]
+    fn last_defender_holds_the_middle_but_attacks_a_close_rebound() {
+        let (mut m, p) = scramble(11, 0, 0, true);
+        m.players[1].pos = V::ZERO;
+        m.players[3].pos = V::ZERO;
+        let d = m.field.dir(0);
+        m.players[2].pos = -d * (m.field.z - 6.) + V::X * 7.;
+        m.tick += 60;
+        let wide = p + V::X * 4.;
+        assert!(m.arrival(2, flat(wide)) < 1.55);
+        assert!(m.pursue(wide, V::ZERO)[0].is_none());
+        assert_eq!(m.box_duty(2, None).unwrap().0, "cover");
+        m.tick += 6;
+        assert_eq!(m.pursue(p, V::ZERO)[0].unwrap().player, 2);
     }
 
     #[test]

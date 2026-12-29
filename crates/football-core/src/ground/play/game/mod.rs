@@ -79,6 +79,9 @@ pub struct Options {
     /// Coupled boot, torso, aerial and keeper contacts with live rebound reads.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub contact_physics: bool,
+    /// Match decisions, execution and positioning calibrated for contact physics.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub match_tuning: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -122,6 +125,7 @@ impl Stage {
 }
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.contact_physics |= self.match_tuning;
         self.calibrated |= self.contact_physics;
         self.realistic_physics |= self.calibrated;
         self.full_physics |= self.realistic_physics;
@@ -139,6 +143,7 @@ impl Default for Options {
             realistic_physics: false,
             calibrated: false,
             contact_physics: false,
+            match_tuning: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -422,6 +427,7 @@ struct Match {
     realistic_physics: bool,
     calibrated: bool,
     contact_physics: bool,
+    match_tuning: bool,
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -552,6 +558,7 @@ impl Match {
             realistic_physics: c.realistic_physics,
             calibrated: c.calibrated,
             contact_physics: c.contact_physics,
+            match_tuning: c.match_tuning,
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,
@@ -1203,6 +1210,10 @@ impl Match {
                     ("run", V::X * lane + dir * depth)
                 } else {
                     let mut spot = f.shape(i, p, attack, style);
+                    if self.match_tuning && attack && matches!(style, Style::Press | Style::Counter)
+                    {
+                        spot = self.rest_defence(i, p, spot);
+                    }
                     if attack && !self.held {
                         // Nobody waits behind the defence for a dead pass.
                         spot -= dir * (spot.dot(dir) - line + 0.6).max(0.);
@@ -1391,6 +1402,9 @@ impl Match {
                     target = target.clamp_length_max(max * factor);
                 }
                 let acceleration = 10.5 * factor * stability;
+                if self.match_tuning && !coasting && claim.is_none() {
+                    target = self.contain_in_box(i, target, acceleration);
+                }
                 let (target, acceleration) = if self.full_physics && !coasting {
                     self.grip(i, target, acceleration)
                 } else {
@@ -1813,6 +1827,15 @@ impl Match {
         });
         let (mut dir, mut speed) = self.noise.kick(dir, speed);
         let mut lift = lift;
+        if self.tune_tempo()
+            && restart.is_none()
+            && self.pilot[i].is_none()
+            && plan.kind == "shot"
+            && chip.is_none()
+        {
+            let foot = hit.map_or(self.players[i].active, |s| s.foot);
+            (dir, speed, lift) = self.shot_execution(i, p, dir, speed, lift, foot);
+        }
         if self.routine.as_ref().is_some_and(|r| r.kind == "direct") && serve.is_some() {
             // Whipped over a wall into a corner: harder than a simple pass.
             for _ in 0..3 {
@@ -1854,8 +1877,16 @@ impl Match {
             )
             && let Some(hit) = hit
         {
-            let (impulse, rotation) =
-                self.strike_ankle(i, hit, ball, dir * speed + UP * lift, spin);
+            let request = dir * speed + UP * lift;
+            let (impulse, rotation) = if self.match_tuning
+                && self.pilot[i].is_none()
+                && service.is_some()
+                && self.live_cross.is_none_or(|(id, _, _)| id != i)
+            {
+                self.strike_service(i, hit, ball, request, spin, 28. * power)
+            } else {
+                self.strike_ankle(i, hit, ball, request, spin)
+            };
             ball.apply_impulse(impulse, true);
             ball.set_angvel(rotation, true);
         } else {

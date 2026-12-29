@@ -2,6 +2,8 @@
 //! both attackers and defenders must read the actual spinning ball.
 use super::*;
 mod manual;
+#[cfg(test)]
+mod placement;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

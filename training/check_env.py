@@ -64,8 +64,8 @@ frames = json.loads(text)["frames"]
 assert len(frames) == 301 and len(frames[0]["players"]) == 22, len(frames)
 print("ENV OK: repeatable, equal to ordinary matches, replays recorded")
 
-# Exercise both levels of opponent decisions through the policy and replay paths.
-for mode in ("calibrated", "contact_physics"):
+# Exercise all levels of opponent decisions through the policy and replay paths.
+for mode in ("calibrated", "contact_physics", "match_tuning"):
     flags = {mode: True}
     for a, b in zip(play(1, 40, **flags), play(3, 40, **flags), strict=True):
         np.testing.assert_array_equal(a, b)
@@ -74,7 +74,8 @@ for mode in ("calibrated", "contact_physics"):
         start="kickoff", blue="wide", red="balanced", **flags))
     assert all(game["options"][k] for k in (mode, "calibrated", "realistic_physics",
                                             "full_physics", "active_body"))
-    assert ("contact_physics" in game["options"]) == (mode == "contact_physics")
+    assert ("contact_physics" in game["options"]) == (mode != "calibrated")
+    assert ("match_tuning" in game["options"]) == (mode == "match_tuning")
     cli = json.loads(subprocess.check_output([
         "target/release/football-cli", "--" + mode.replace("_", "-"), "--match", "11",
         "--seconds", "30", "--seed", "24", "--blue", "wide", "--red", "balanced"]))

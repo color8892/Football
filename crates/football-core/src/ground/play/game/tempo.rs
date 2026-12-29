@@ -2,6 +2,8 @@
 //! committing to the backswing. After release the ball remains fully free.
 use super::*;
 
+mod choice;
+
 fn lead(receiver: Runner, p: V) -> V {
     let distance = receiver.pos.distance(p);
     // At short range lead a crossing runner. Over longer distances receivers
@@ -32,6 +34,9 @@ impl Match {
             gap.length_squared() < 6.5 * 6.5
                 && (gap + (q.vel - r.vel) * 0.46).length_squared() < 2.2 * 2.2
         });
+        if self.tune_tempo() {
+            return self.scan_time(i, wait, closing);
+        }
         // Leave a carrier who has just received the ball time for the
         // first touch. A defender already within tackle distance still
         // activates the separate emergency path in play_ball.
@@ -41,6 +46,9 @@ impl Match {
     /// A late challenge, an oblique view of the goal and defenders crossing
     /// the strike line require a better opening than an unopposed finish.
     fn shooting_window(&self, i: usize, p: V, aim: V) -> bool {
+        if self.tune_tempo() {
+            return self.can_finish(i, p, aim);
+        }
         let f = self.field;
         let team = i / f.n;
         let d = f.dir(team);
@@ -78,6 +86,9 @@ impl Match {
         let illegal = f.offside(team, p, &self.players);
         let wide = self.styles[team] == Style::Wide;
         let nearest = self.closest(i);
+        let choice = self
+            .tune_tempo()
+            .then(|| choice::Possession::new(self, i, p, nearest));
         let option = f
             .ids(team)
             .skip(1)
@@ -104,6 +115,11 @@ impl Match {
                     return None;
                 }
                 let forward = gap.dot(d);
+                let bias = if let Some(ref timing) = choice {
+                    timing.outlet(j, gap, forward, space, lane)?
+                } else {
+                    0.
+                };
                 let touchline = (target.x.abs() + 3.5 - f.x).max(0.);
                 let diagonal = wide && target.x.abs() > f.x * 0.42 && forward > 1.;
                 let score = lane.min(3.) * 2.1 + space * 0.72 + forward * 0.34
@@ -112,7 +128,7 @@ impl Match {
                     + if diagonal { 2.8 } else { 0. }
                     - touchline * 1.2;
                 Some((
-                    score,
+                    score + bias,
                     Plan {
                         kind: "pass",
                         receiver: Some(j),
@@ -126,7 +142,13 @@ impl Match {
         {
             return pass;
         }
-        if nearest < 1.75 && plan.kind != "shot" || self.tick - self.since > 4 * HZ {
+        if choice.is_some() {
+            // A rejected shot or screened pass must not become safe merely
+            // because the carrier has held the ball for four seconds.
+            if plan.kind == "long" && nearest < 1.75 && p.dot(d) < 0. {
+                return plan;
+            }
+        } else if nearest < 1.75 && plan.kind != "shot" || self.tick - self.since > 4 * HZ {
             return plan;
         }
         Plan {

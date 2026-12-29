@@ -133,6 +133,9 @@ struct Args {
     /// Use the contact and second-ball model in matches and live play. Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     contact_physics: bool,
+    /// Tune AI tempo, crossing, finishing and defending. Implies --contact-physics.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    match_tuning: bool,
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,
@@ -255,6 +258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             realistic_physics: args.realistic_physics,
             calibrated: args.calibrated || args.live,
             contact_physics: args.contact_physics,
+            match_tuning: args.match_tuning,
             cross_style: args
                 .cross_style
                 .as_deref()

@@ -2,6 +2,7 @@ use super::*;
 use skills::chance;
 mod claim;
 pub(super) mod handling;
+mod positioning;
 /// Rough place of a rolling ball after some time.
 fn roll(p: V, v: V, t: f32) -> V {
     let speed = flat(v).length();
@@ -26,6 +27,10 @@ impl Match {
     /// behind a team that plays in the other half.
     pub(super) fn post(&self, team: usize, p: V) -> f32 {
         let left = self.field.z + p.dot(self.field.dir(team));
+        if self.match_tuning {
+            // Leave room to retreat on a turnover or long chip.
+            return 1.18 + ((left - 30.) * 0.105).clamp(0., self.field.area() * 0.30);
+        }
         1.25 + ((left - 38.) * 0.2).clamp(0., 11.)
     }
     /// Leave the goal: against a carrier who is through, or for a loose ball
@@ -33,6 +38,11 @@ impl Match {
     pub(super) fn outing(&self, i: usize, p: V, v: V) -> Option<(&'static str, V)> {
         let f = self.field;
         let team = i / f.n;
+        if self.match_tuning {
+            // plan() consults outing before filtering out outfield players.
+            return (i.is_multiple_of(f.n) && self.pilot[i].is_none())
+                .then(|| self.guard_goal(i, p, v));
+        }
         let d = f.dir(team);
         let r = self.players[i];
         if self.held || self.routine.is_some() || self.owner.is_some_and(|o| o / f.n == team) {

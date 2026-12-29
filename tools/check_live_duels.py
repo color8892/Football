@@ -23,10 +23,12 @@ SEED = 0
 FPS = HZ // STEP
 
 
-def play(path, jump, *, contact=False, power=.9):
+def play(path, jump, *, contact=False, power=.9, tuned=False):
     args = [CLI, "--match", "11", "--seconds", str(SECONDS), "--seed", str(SEED),
             "--live", "--wing-start", "right", "--replay", path]
-    if contact:
+    if tuned:
+        args.append("--match-tuning")
+    elif contact:
         args.append("--contact-physics")
     with Popen(args, stdin=PIPE, stdout=PIPE) as proc:
         guard = Timer(20, proc.kill)
@@ -63,7 +65,7 @@ def play(path, jump, *, contact=False, power=.9):
     game = json.loads(path.read_bytes())
     outcome = game["outcome"]
     check(outcome["events"] == host.events, "stream/replay event mismatch")
-    if contact:
+    if contact or tuned:
         check(host.contacts == outcome["contacts"], "contact stream/replay mismatch")
         check(host.pursuits == outcome.get("pursuits", []), "rebound stream/replay mismatch")
     else:

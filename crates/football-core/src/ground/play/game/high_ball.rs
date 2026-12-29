@@ -66,6 +66,9 @@ impl Match {
             if offset.length() > reach + 0.33 {
                 continue;
             }
+            if self.match_tuning && !self.claim_window(i, at, t) {
+                continue;
+            }
             return Some(Claim {
                 player: i,
                 meet: self.tick + (t * HZ as f32).round() as u32,
