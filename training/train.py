@@ -18,6 +18,9 @@ import argparse
 import copy
 import json
 import math
+import os
+from pathlib import Path
+import tempfile
 import time
 
 import numpy as np
@@ -32,6 +35,7 @@ from football_env import ACTION, ACTS, BUILT_IN, JUMPS, MASK, OBS, POWERS, REWAR
 # receiver, jump, power of a header.
 HEADS = [2, 2, len(ACTS), TEAM, len(JUMPS), len(POWERS)]
 BALL = slice(TEAM + 10, TEAM + 12)  # in an observation: way to the ball, in 30 m
+PENDING = TEAM + 22  # Env::observe: intended recipient while the ball is travelling
 AIMED = torch.tensor([a in ("pass", "through", "long", "cross") for a in ACTS])
 
 
@@ -64,6 +68,7 @@ class Policy(nn.Module):
         how hard to head) and the last things to see (time in the air, where the
         ball comes down). They go on without them."""
         state = torch.load(path, map_location=device, weights_only=True)
+        check_weights(state)
         for name in ("actor", "critic"):
             first = state[f"{name}.0.weight"]
             state[f"{name}.0.weight"] = F.pad(first, (0, OBS - first.shape[1]))
@@ -117,8 +122,23 @@ def tensor(x, device):
     return torch.from_numpy(np.array(x)).to(device)
 
 
+def check_weights(state):
+    if not torch.stack([torch.isfinite(x).all() for x in state.values()]).all().item():
+        raise FloatingPointError("Policy contains non-finite weights. Use an earlier checkpoint.")
+
+
+def update(loss, opt, parameters, limit, iteration):
+    if not torch.isfinite(loss).item():
+        raise FloatingPointError(f"Non-finite loss at iteration {iteration}. Check rewards and learning rate.")
+    opt.zero_grad()
+    loss.backward()
+    nn.utils.clip_grad_norm_(parameters, limit, error_if_nonfinite=True)
+    opt.step()
+
+
 def make(args, **kw):
     kw = {"seconds": args.seconds, "start": args.start, "red": args.red, "seed": args.seed,
+          "threads": args.threads,
           "rewards": args.rewards, "active_body": args.active_body,
           "full_physics": args.full_physics, "realistic_physics": args.realistic_physics,
           "calibrated": args.calibrated, "contact_physics": args.contact_physics,
@@ -134,6 +154,18 @@ def decide(args, policy, obs, mask, calm=False):
     return out
 
 
+def imitation_batch(full, batch, device, receivers, share):
+    # Retain ordinary examples even during a receiving drill. Sample with
+    # replacement, just like the uniform replay buffer.
+    n = min(batch, full)
+    focused = int(n * share) if receivers is not None and receivers.numel() else 0
+    ordinary = torch.randint(full, (n - focused,), device=device)
+    if not focused:
+        return ordinary
+    index = torch.randint(receivers.numel(), (focused,), device=device)
+    return torch.cat((ordinary, receivers[index]))
+
+
 def imitate(args, policy, device):
     env = make(args)
     opt = torch.optim.Adam(policy.actor.parameters(), 1e-3)
@@ -141,16 +173,18 @@ def imitate(args, policy, device):
     first = copy.deepcopy(policy) if args.only else None
     # The last iterations, kept where the learning happens.
     size = args.count * TEAM
-    shape = (args.memory, args.steps, size)
+    memory = min(args.memory, args.iterations)
+    shape = (memory, args.steps, size)
     half = torch.float16 if device != "cpu" else torch.float32
     O, M, E = (torch.zeros(*shape, k, dtype=half, device=device) for k in (OBS, MASK, ACTION))
+    began = time.monotonic()
     for it in range(args.iterations):
         for group in opt.param_groups:
             group["lr"] = 1e-3 * (0.05 + 0.95 * math.cos(it / args.iterations * math.pi / 2))
         # Watch the built-in side first, then play and ask what it would do.
         student = it / max(1, args.iterations * 0.4)
         lead = np.random.random((args.count, 1, 1, 1)) < student
-        slot = it % args.memory
+        slot = it % memory
         for t in range(args.steps):
             with torch.no_grad():
                 o, m = tensor(obs, device), tensor(mask, device)
@@ -166,10 +200,17 @@ def imitate(args, policy, device):
                 show = stay
             for store, x in zip((O, M, E), (obs, mask, show)):
                 store[slot, t] = tensor(x, device).view(size, -1)
-        full = min(it + 1, args.memory) * args.steps * size
+        full = min(it + 1, memory) * args.steps * size
+        receivers = None
+        if args.receiver_share:
+            eligible = O.view(-1, OBS)[:full, PENDING] > 0
+            if args.only:
+                eligible = eligible.view(-1, TEAM)
+                eligible[:, [i for i in range(TEAM) if i not in args.only]] = False
+            receivers = eligible.flatten().nonzero().flatten()
         total, right = torch.zeros(2, 4, device=device)
         for _ in range(args.updates):
-            pick = torch.randint(full, (args.batch,), device=device)
+            pick = imitation_batch(full, args.batch, device, receivers, args.receiver_share)
             o, m, e = (x.view(-1, x.shape[-1])[pick].float() for x in (O, M, E))
             heads = policy.heads(o, m)
             picks = e[:, 2:].long()
@@ -188,20 +229,34 @@ def imitate(args, policy, device):
                 loss = loss + (each * u).sum() / u.sum().clamp(min=1)
                 total[i + 1] += u.sum()
                 right[i + 1] += ((x.argmax(-1) == picks[:, i]) & u).sum()
-            opt.zero_grad()
-            loss.backward()
-            nn.utils.clip_grad_norm_(policy.actor.parameters(), 1.0)
-            opt.step()
+            update(loss, opt, policy.actor.parameters(), 1.0, it + 1)
         if it % 10 == 9 or it == args.iterations - 1:
             save(args, policy)
-            print(f"{it + 1:4} loss {loss.item():.3f}  agrees: run {right[0] / total[0]:.0%}"
-                  f" sprint {right[1] / total[1]:.0%} act {right[2] / total[2]:.0%}"
-                  f" receiver {right[3] / max(1, total[3].item()):.0%}", flush=True)
+        if it == 0 or it % 10 == 9 or it == args.iterations - 1:
+            agrees = " ".join(f"{name} {hit / n:.0%} ({n})" if n else f"{name} n/a (0)"
+                              for name, hit, n in zip(("run", "sprint", "act", "receiver"),
+                                                      right.tolist(), map(int, total.tolist())))
+            print(f"imitate {it + 1}/{args.iterations} {time.monotonic() - began:.1f}s "
+                  f"buffer={full} loss {loss.item():.4f} agrees: {agrees}", flush=True)
 
 
 def save(args, policy):
-    if args.out:
-        torch.save(policy.state_dict(), args.out)
+    """Keep --policy compatible and never truncate a working checkpoint."""
+    if not args.out:
+        return
+    state = policy.state_dict()
+    check_weights(state)
+    path = Path(args.out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False)
+    try:
+        with tmp:
+            torch.save(state, tmp)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def keep(policy):
@@ -217,7 +272,7 @@ class Spells:
     chances, whatever it is, so nothing is taught about which one is right."""
 
     def __init__(self, count, longest, seed):
-        self.dice, self.longest = np.random.default_rng(seed), int(10 * longest)
+        self.dice, self.longest = np.random.default_rng(seed), max(1, int(10 * longest))
         self.out = np.zeros((count, TEAM, len(ACTS)), bool)
         self.left = np.zeros((count, TEAM), int)
         self.share = 0.5  # of the time that something is ruled out
@@ -279,6 +334,7 @@ def improve(args, policy, device):
     gamma, lam = args.gamma, 0.95
     began = time.time()
     spent = np.zeros(3)  # playing, choosing orders, learning
+    trained = 0
     for it in range(args.iterations):
         # The critic learns the value of the present play before it is changed.
         warm = it < args.warm
@@ -314,12 +370,21 @@ def improve(args, policy, device):
             for t in range(args.steps):
                 O[t] = tensor(obs, device)
                 M[t] = tensor(spells.apply(mask) if spells else mask, device)
-                M[t][tensor(held > 0, device).bool(), ..., kicks] = 0
+                # A spell can forbid Keep. While all kicks are held back
+                # Keep must remain legal, or sampling has no valid action.
+                if args.hold:
+                    waiting = tensor(held > 0, device)
+                    M[t][waiting, ..., kicks] = 0
+                    M[t][waiting, ..., 0] = 1
                 heads = policy.heads(O[t], M[t])
                 C[t] = policy.sample(heads)
                 P[t] = policy.log_prob(heads, C[t])
                 V[t] = policy.critic(O[t]).squeeze(-1)
+                # On CPU numpy shares storage with C. Keep the sampled order
+                # paired with its old log probability in the rollout.
                 out = C[t].cpu().numpy()
+                if C.device.type == "cpu" and args.built_in:
+                    out = out.copy()
                 out[:, :, args.built_in] = BUILT_IN
                 if mirror:
                     them = decide(args, rival, tensor(both[:, 1], device),
@@ -350,18 +415,21 @@ def improve(args, policy, device):
             # Those far from the ball had no part in what happened.
             close = flat[0][:, BALL].norm(dim=-1) * 30 < args.near
             flat = [x[close] for x in flat]
+        samples = len(flat[0])
+        # Normalize over the rollout, so even a final minibatch of one has a
+        # useful advantage. A single eligible player keeps the raw advantage.
+        if samples > 1:
+            a = flat[4]
+            flat[4] = (a - a.mean()) / (a.std(unbiased=False) + 1e-6)
         kls, errors = [], []
-        for _ in range(args.epochs):
-            for pick in torch.randperm(len(flat[0]), device=device).split(args.batch):
-                if len(pick) < min(args.batch, len(flat[0])) // 8:
-                    continue  # a handful left over says little, and one alone has no spread
+        for _ in range(args.epochs if samples else 0):
+            for pick in torch.randperm(samples, device=device).split(args.batch):
                 o, m, c, p, a, g = (x[pick] for x in flat)
                 value = F.mse_loss(policy.critic(o).squeeze(-1), g)
                 loss = value
                 if not warm:
                     heads = policy.heads(o, m)
                     new = policy.log_prob(heads, c)
-                    a = (a - a.mean()) / (a.std() + 1e-6)
                     ratio = (new - p).exp()
                     gain = torch.min(ratio * a, ratio.clamp(0.8, 1.2) * a).mean()
                     spread = sum(-(F.softmax(x, -1) * F.log_softmax(x, -1)).sum(-1).mean()
@@ -374,10 +442,7 @@ def improve(args, policy, device):
                             old = first.heads(o, m)
                         loss = loss + args.anchor * policy.distance(heads, old)
                     kls.append(((ratio - 1) - (new - p)).mean().item())
-                opt.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
-                opt.step()
+                update(loss, opt, policy.parameters(), 0.5, it + 1)
                 # Runs that hardly vary teach nothing new.
                 with torch.no_grad():
                     policy.spread.clamp_(min=math.log(args.explore))
@@ -386,14 +451,26 @@ def improve(args, policy, device):
                 break
         spent += played, middle - start - played, time.time() - middle
         recent.append(signals)
+        trained += len(errors)
+        if not samples:
+            print(f"{args.job} {it + 1}/{args.iterations} skipped: no players within "
+                  f"--near {args.near:g}m", flush=True)
+        if it == args.iterations - 1 and not trained:
+            raise ValueError("No PPO samples selected. Increase --near or use --near 0 for all players.")
         if it % 10 == 9 or it == args.iterations - 1:
-            save(args, policy)
+            if trained:
+                save(args, policy)
+        if it == 0 or it % 10 == 9 or it == args.iterations - 1:
             minutes = args.steps * (args.count - shown) / 600 * len(recent)
             signals, recent = sum(recent), []
-            print(f"{it + 1:4} {time.time() - began:5.0f} s  per minute: " + " ".join(
+            kl = f"{np.mean(kls):.5f}" if kls else "n/a"
+            error = f"{np.mean(errors):.5f}" if errors else "n/a"
+            print(f"{args.job} {it + 1}/{args.iterations} {time.time() - began:.1f}s "
+                  f"{'critic' if warm else 'ppo'} samples={samples} updates={len(errors)} "
+                  "per minute: " + " ".join(
                 f"{k} {v / minutes:.3f}" for k, v in zip(SIGNALS, signals))
-                + f"  kl {np.mean(kls) if kls else 0:.4f} value error {np.mean(errors):.4f}"
-                f"  time {' / '.join(f'{x:.0%}' for x in spent / spent.sum())}",
+                + f"  kl {kl} value error {error}"
+                f"  time {' / '.join(f'{x:.0%}' for x in spent / max(spent.sum(), 1e-9))}",
                 flush=True)
 
 
@@ -455,6 +532,10 @@ def evaluate(args, policy, device):
                 # short in every match, and the first is not reported: even.
                 taken = signals[SIGNALS.index("deliveries")]
                 headed = signals[SIGNALS.index("headed")]
+                if taken == 0:
+                    print(f"{name:9} v {red:8} no completed deliveries. Increase --seconds.",
+                          flush=True)
+                    continue
                 rate = signals[0] / taken
                 print(f"{name:9} v {red:8} {taken:.0f} tries. In 100: scored"
                       f" {100 * rate:.1f} +- {100 * math.sqrt(rate / taken):.1f},"
@@ -504,10 +585,13 @@ def main():
     ap.add_argument("--policy")
     ap.add_argument("--out")
     ap.add_argument("--count", type=int, default=256, help="matches side by side")
+    ap.add_argument("--threads", type=int, help="FootballEnv simulation workers (default: automatic)")
     ap.add_argument("--iterations", type=int, default=150)
     ap.add_argument("--steps", type=int, default=64)
     ap.add_argument("--updates", type=int, default=60)
     ap.add_argument("--memory", type=int, default=30, help="iterations kept for imitation")
+    ap.add_argument("--receiver-share", type=float, default=0.,
+                    help="imitate: fraction of each batch reserved for intended recipients")
     ap.add_argument("--batch", type=int, default=16384)
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--warm", type=int, default=10)
@@ -580,6 +664,30 @@ def main():
                     help="override open play and header-1 to header-4 deliveries in full physics")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
+    for key in ("count", "threads", "iterations", "steps", "updates", "memory", "batch",
+                "epochs", "refresh", "seconds"):
+        n = getattr(args, key)
+        if n is not None and n < 1:
+            ap.error(f"--{key} must be positive")
+    for key, value in vars(args).items():
+        if isinstance(value, float) and not math.isfinite(value):
+            ap.error(f"--{key} must be finite")
+    if any(i not in range(TEAM) for i in args.built_in + args.only):
+        ap.error(f"--built-in and --only require player indices 0..{TEAM - 1}")
+    if args.job == "improve" and len(set(args.built_in)) == TEAM:
+        ap.error("--built-in must leave at least one learner")
+    if args.mirror is not None and not 0 <= args.mirror <= 1:
+        ap.error("--mirror must be in [0, 1]")
+    if not 0 <= args.receiver_share <= 1 or (args.receiver_share and args.job != "imitate"):
+        ap.error("--receiver-share is for imitation only and must be in [0, 1]")
+    if args.fade and (len(args.fade) != 2 or not 0 <= args.fade[0] < args.fade[1] <= 1):
+        ap.error("--fade must be two increasing fractions, e.g. 0.5,0.8")
+    if min(args.near, args.warm, args.hold, args.spell, args.explore or 0, args.floor) < 0:
+        ap.error("--near, --warm, --hold, --spell, --explore and --floor must be nonnegative")
+    for name, choices in (("rewards", SIGNALS), ("urge", ACTS)):
+        for key, value in getattr(args, name).items():
+            if key not in choices or not math.isfinite(value):
+                ap.error(f"--{name} needs finite values for {', '.join(choices)}")
     if args.cross_style and not (args.full_physics or args.realistic_physics or args.calibrated or args.contact_physics
                                  or args.match_tuning or args.realism_pass or args.composure):
         ap.error("--cross-style requires --full-physics, --realistic-physics, --calibrated, --contact-physics, --match-tuning, --realism-pass or --composure")
@@ -589,6 +697,13 @@ def main():
     policy.reflex = args.reflex
     if args.policy:
         policy.restore(args.policy, args.device)
+    if args.job in ("imitate", "improve", "selfplay"):
+        print(f"{args.job} device={args.device} count={args.count} threads={args.threads or 'auto'} "
+              f"steps={args.steps} iterations={args.iterations} batch={args.batch} seed={args.seed}",
+              flush=True)
+        if args.job == "improve" and args.warm >= args.iterations:
+            print("Only the critic will train. Use --warm 0 to update the actor immediately.",
+                  flush=True)
     globals()[args.job](args, policy, args.device)
     if args.job in ("imitate", "improve", "selfplay") and args.out:
         print("saved", args.out)

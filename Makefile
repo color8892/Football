@@ -684,3 +684,48 @@ accept-a155: accept-a155-core
 
 accept-a155-full: build
 	python3 -B tools/accept_a155.py --full --jobs $(A155_JOBS) $(if $(filter 1,$(STRICT)),--strict)
+
+# A156–A171. All targets run locally. Cloud allocation stays explicit.
+.PHONY: accept-a171 bench-a171 colab-bundle audit-a171
+A171_DIR ?= target/a171
+A171_THREADS ?= 4
+A171_PY = PYTHONPATH=training:target/release:$(A171_DIR)/pydeps OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -B
+A171_FIELD = --only 1,2,3,4,5,6,7,8,9,10
+A171_WEIGHTS = $(A171_DIR)/colab
+
+accept-a171: realism-build
+	$(A171_PY) training/check_env.py
+	$(A171_PY) -m unittest discover -s training -p 'test_*.py'
+	$(A171_PY) training/curriculum.py --smoke --count 32 --threads 2 --device cuda --out $(A171_DIR)/curriculum --format shell
+
+bench-a171: realism-build
+	$(A171_PY) training/throughput.py --device cpu --counts 4,8,16,32 --threads $(A171_THREADS) --steps 32 --warmup 4 --repeats 3 --start header-1 --out $(A171_DIR)/local.json
+
+colab-bundle: realism-build
+	python3 -B training/colab/bundle.py $(A171_DIR)/sim.zip
+
+audit-a171: realism-build
+	$(A171_PY) training/check_policy.py --policy $(A171_WEIGHTS)/flight.pt --before $(A171_WEIGHTS)/base.pt --out $(A171_DIR)/flight-audit.json
+	$(A171_PY) training/check_policy.py --policy $(A171_WEIGHTS)/aerial.pt --before $(A171_WEIGHTS)/flight.pt --out $(A171_DIR)/aerial-audit.json
+	$(A171_PY) training/check_policy.py --policy $(A171_WEIGHTS)/team.pt --before $(A171_WEIGHTS)/aerial.pt --out $(A171_DIR)/team-audit.json
+	@set -e; for stage in base flight aerial team; do \
+		$(A171_PY) training/evaluate_headers.py --policy $(A171_WEIGHTS)/$$stage.pt $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 900001 --device cpu --out $(A171_DIR)/$$stage-headers.json; \
+	done
+	$(A171_PY) training/evaluate_headers.py --policy $(A171_WEIGHTS)/aerial.pt $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 900001 --device cpu --reflex --out $(A171_DIR)/reflex-headers.json
+	$(A171_PY) training/check_selfplay.py --policy $(A171_WEIGHTS)/team.pt --opponent $(A171_WEIGHTS)/aerial.pt $(A171_FIELD) --count 8 --seconds 30 --seed 910001 --threads 2 --out $(A171_DIR)/selfplay.json
+	$(A171_PY) training/policy_replay.py --policy $(A171_WEIGHTS)/aerial.pt --start header-1 $(A171_FIELD) --seed 900001 --seconds 12 --out $(A171_DIR)/replays
+	$(A171_PY) training/export_policy.py --policy $(A171_WEIGHTS)/aerial.pt --out $(A171_DIR)/aerial.onnx
+
+# A171 optional paired local fine-tuning. Reuses the Colab aerial checkpoint.
+.PHONY: receiver-a171
+receiver-a171: realism-build
+	@set -e; for stage in uniform receiver; do \
+		share=0; if [ "$$stage" = receiver ]; then share=0.5; fi; \
+		$(A171_PY) training/train.py imitate --policy $(A171_WEIGHTS)/aerial.pt --start header-1,header-2 --seconds 24 --iterations 30 --seed 40171 --memory 5 --batch 512 --updates 20 --count 32 --steps 64 --threads $(A171_THREADS) --composure --device cpu --receiver-share $$share --out $(A171_DIR)/$$stage.pt >$(A171_DIR)/$$stage.log; \
+		$(A171_PY) training/check_policy.py --policy $(A171_DIR)/$$stage.pt --before $(A171_WEIGHTS)/aerial.pt --out $(A171_DIR)/$$stage-audit.json; \
+	done
+	@set -e; for stage in aerial uniform receiver; do \
+		input=$(A171_DIR)/$$stage.pt; if [ "$$stage" = aerial ]; then input=$(A171_WEIGHTS)/aerial.pt; fi; \
+		$(A171_PY) training/evaluate_headers.py --policy $$input $(A171_FIELD) --count 16 --seconds 20 --threads $(A171_THREADS) --seed 920001 --device cpu --out $(A171_DIR)/$$stage-holdout.json; \
+	done
+	$(A171_PY) training/export_policy.py --policy $(A171_DIR)/receiver.pt --out $(A171_DIR)/receiver.onnx
