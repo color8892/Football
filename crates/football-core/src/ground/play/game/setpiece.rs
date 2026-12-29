@@ -34,7 +34,13 @@ pub(super) struct Routine {
     pub seen: Option<u32>,
 }
 /// Fly the ball without touching anything until `stop` says so.
-fn fly(mut p: V, mut v: V, mut w: V, steps: u32, mut stop: impl FnMut(V, V) -> bool) -> V {
+pub(super) fn fly(
+    mut p: V,
+    mut v: V,
+    mut w: V,
+    steps: u32,
+    mut stop: impl FnMut(V, V) -> bool,
+) -> V {
     for _ in 0..steps {
         v += (flight::acceleration(v, w) - UP * 9.81) * DT;
         w *= 1. / (1. + 0.18 * DT);

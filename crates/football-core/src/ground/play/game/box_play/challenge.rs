@@ -9,6 +9,8 @@ pub(in super::super) struct Challenge {
     meet: u32,
     target: V,
     cover: Option<(usize, V)>,
+    // Set by the A191 read: whether this contact needs a jump at all.
+    leap: Option<bool>,
 }
 
 impl Match {
@@ -61,7 +63,61 @@ impl Match {
         }
     }
 
+    /// Read the runner as well as the ball: head it first, or shut the line.
+    fn read_threat(&self, p: V, v: V) -> Option<Challenge> {
+        let f = self.field;
+        let team = 1 - self.last / f.n;
+        let d = f.dir(1 - team);
+        let arc = self.descent(p, v, self.spin);
+        let (_, at) = *arc.last()?;
+        let depth = f.z - at.dot(d);
+        if !(0.15..=22.).contains(&depth) || at.x.abs() > f.box_width() {
+            return None;
+        }
+        let threat = f
+            .ids(1 - team)
+            .skip(1)
+            .filter(|&j| j != self.last && !f.gone(j) && self.tick >= self.recovery[j])
+            .filter_map(|j| self.read_run(j, &arc))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let free = || {
+            f.ids(team)
+                .skip(1)
+                .filter(|&i| self.available_marker(i) && self.jump[i].is_none())
+        };
+        let (player, duty) = free()
+            .filter_map(|i| {
+                let mut duty = self.defend_cross(i, &arc, threat)?;
+                if self.challenge.is_some_and(|c| c.player == i) {
+                    duty.cost -= 0.10;
+                }
+                Some((i, duty))
+            })
+            .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))?;
+        // The next defender keeps the goal side of the contact.
+        let line = (d * f.z - flat(at)).normalize_or(d);
+        let behind = threat.map_or(flat(at) + line * 1.9, |(_, p)| {
+            flat(p) + line * if duty.wins { 0.6 } else { 1.7 }
+        });
+        let cover = free()
+            .filter(|&i| i != player)
+            .map(|i| (i, self.players[i].pos.distance(behind)))
+            .filter(|&(_, gap)| gap < 2. + duty.meet * 5.)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| (i, f.clamp(behind)));
+        Some(Challenge {
+            player,
+            target: duty.target,
+            meet: self.tick + (duty.meet * HZ as f32).round() as u32,
+            cover,
+            leap: Some(duty.leap),
+        })
+    }
+
     fn pick_challenge(&self, p: V, v: V) -> Option<Challenge> {
+        if self.aerial(aerial::contest::DEFEND) {
+            return self.read_threat(p, v);
+        }
         let f = self.field;
         let team = 1 - self.last / f.n;
         let d = f.dir(1 - team);
@@ -130,6 +186,7 @@ impl Match {
             target,
             meet: self.tick + (time * HZ as f32).round() as u32,
             cover,
+            leap: None,
         })
     }
 
@@ -165,6 +222,13 @@ impl Match {
             return None;
         }
         let left = c.meet.saturating_sub(self.tick);
+        if let Some(leap) = c.leap {
+            if !leap || left != 36 || !self.can_jump(i, p) {
+                return Some(false);
+            }
+            // The same last look as the runner takes.
+            return Some(self.worth_jumping(i, p, v, left));
+        }
         let cap = self.data.fitness[i].capacity();
         let launch = (37. * cap).round() as u32;
         if left != launch || !self.can_jump(i, p) {
@@ -419,6 +483,7 @@ mod tests {
     fn takeoff_requires_a_reachable_live_flight() {
         let (mut m, p, v, _) = setup(1., 1, 37. * DT);
         m.challenge = Some(Challenge {
+            leap: None,
             player: 13,
             meet: m.tick + 37,
             target: m.players[13].pos,
@@ -437,6 +502,7 @@ mod tests {
     fn the_movement_loop_launches_the_marker_without_warping_to_the_ball() {
         let (mut m, p, v, at) = setup(1., 1, 37. * DT);
         m.challenge = Some(Challenge {
+            leap: None,
             player: 13,
             meet: m.tick + 37,
             target: at,

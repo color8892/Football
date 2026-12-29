@@ -4,6 +4,7 @@ use sprint::RUSH;
 use swerve::Swerve;
 mod active;
 mod aerial;
+pub use aerial::contest::{AERIAL_AI, AERIAL_AI_ALL};
 mod air_balance;
 mod ankle;
 mod articulation;
@@ -88,6 +89,10 @@ pub struct Options {
     /// A155 transitions, officiating, touches and keeper positioning.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub composure: bool,
+    /// Reads of contested crosses (A191), one bit per part so that each can be
+    /// switched off alone. See `aerial::contest`. Implies composure.
+    #[serde(skip_serializing_if = "zero_bits")]
+    pub aerial_ai: u8,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -129,8 +134,12 @@ impl Stage {
         }
     }
 }
+fn zero_bits(bits: &u8) -> bool {
+    *bits == 0
+}
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.composure |= self.aerial_ai != 0;
         self.realism_pass |= self.composure;
         self.match_tuning |= self.realism_pass;
         self.contact_physics |= self.match_tuning;
@@ -154,6 +163,7 @@ impl Default for Options {
             match_tuning: false,
             realism_pass: false,
             composure: false,
+            aerial_ai: 0,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -245,6 +255,9 @@ pub struct ResultData {
     pub contacts: Vec<Contact>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aerials: Vec<aerial::Attempt>,
+    /// Reads and outcome of every contested cross, with `aerial_ai` only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<aerial::contest::Service>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_crosses: Vec<delivery::Delivery>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -440,6 +453,7 @@ struct Match {
     match_tuning: bool,
     realism_pass: bool,
     composure: bool,
+    aerial_ai: u8,
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -449,6 +463,8 @@ struct Match {
     header_read: Option<goalkeeper::HeaderRead>,
     dive: Option<dive::Dive>,
     approach: Option<aerial::Approach>,
+    // Index of the cross being followed in the log.
+    service: Option<usize>,
     recovery: Vec<u32>,
     winded: Vec<bool>,
     // Last pass: through the line, under pressure, cutback.
@@ -573,6 +589,7 @@ impl Match {
             match_tuning: c.match_tuning,
             realism_pass: c.realism_pass,
             composure: c.composure,
+            aerial_ai: c.aerial_ai,
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,
@@ -587,6 +604,7 @@ impl Match {
             },
             dive: None,
             approach: None,
+            service: None,
             recovery: vec![0; 2 * n],
             winded: vec![false; 2 * n],
             delivery: (false, false, false, false),
@@ -1329,6 +1347,7 @@ impl Match {
         }
         let f = self.field;
         self.update_approach();
+        self.refresh_contest(p, v);
         self.wind_up();
         self.read_high_ball(p, v);
         if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
@@ -2670,6 +2689,8 @@ pub fn excerpt(
     for e in &mut data.events {
         e.tick = e.tick.saturating_sub(first);
     }
+    data.services.retain(|s| s.tick >= first);
+    data.services.iter_mut().for_each(|s| s.shift(first));
     data.aerials.retain(|a| a.tick >= first);
     for a in &mut data.aerials {
         a.tick -= first;

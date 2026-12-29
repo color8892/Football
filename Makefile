@@ -764,3 +764,27 @@ recovery-a187: realism-build
 		$(A187_PY) training/train.py improve --start corner,attack --policy $(A171_WEIGHTS)/team.pt --count 32 --steps 64 --threads 8 --seed 6800000 --seconds 40 --composure --device cpu --near 12 --lr 0.00005 --anchor 0.03 --epochs 2 --warm 2 --batch 1024 --iterations 32 --rewards second_ball=$$bonus,progress=0.1,headed=0.2 --out $(A187_DIR)/$$name.pt >$(A187_DIR)/$$name.log; \
 	done
 	$(A187_PY) training/check_recovery.py $(A187_DIR) --base $(A171_WEIGHTS)/team.pt
+
+# A188–A191. Contested crosses: reading, runs, body position and takeoff.
+.PHONY: accept-a191 diagnose-a191 holdout-a191 accept-a191-full
+A191_DIR ?= target/a191
+A191_JOBS ?= 4
+A191_SEED ?= 8200000
+
+accept-a191: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,aerial box_play heading pilot env::tests,game::$(part))
+	$(A171_PY) training/check_env.py
+	$(A171_PY) -m unittest discover -s training -p 'test_service_audit.py'
+	python3 -B -m unittest tools.test_accept_a155 tools.test_accept_a191
+	$(A171_PY) training/service_cases.py $(A191_DIR)/cases
+
+# Explains every service. Level 3 and 4, built-in AI and the scripted option.
+diagnose-a191: realism-build
+	$(A171_PY) training/service_audit.py $(A191_DIR)/diagnosis-$(shell date +%Y%m%d-%H%M%S)
+
+# Choose a new seed block after changing any parameter.
+holdout-a191: realism-build
+	$(A171_PY) training/compare_aerial.py $(A191_DIR)/holdout-$(A191_SEED).json --seed $(A191_SEED)
+
+accept-a191-full: build
+	python3 -B tools/accept_a191.py --full --jobs $(A191_JOBS) $(if $(filter 1,$(STRICT)),--strict)

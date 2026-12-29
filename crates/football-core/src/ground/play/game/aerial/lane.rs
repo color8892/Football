@@ -167,6 +167,7 @@ mod tests {
             hip: F * 3.6,
             face: F,
             committed: false,
+            turns: 0,
         };
         let mut closest = f32::INFINITY;
         let mut lateral = 0_f32;
@@ -250,6 +251,7 @@ mod tests {
             hip: V::X * 3.,
             face: V::X,
             committed: false,
+            turns: 0,
         };
         let vel = m.players[9].vel;
         approach.steer(&mut m, 7.35, 1.);
