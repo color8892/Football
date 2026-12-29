@@ -68,6 +68,11 @@ impl Buffered {
         let illegal = field.offside(0, p, &m.players);
         let toward_box = dir * (field.z - 7.);
         let aim = self.aim.try_normalize();
+        let zone = if self.act == Act::Cross {
+            m.manual_zone(ball, i, self.aim, self.charge)
+        } else {
+            None
+        };
         let distance = match self.act {
             Act::Through => 11. + 15. * self.charge,
             Act::Long => 20. + 22. * self.charge,
@@ -90,6 +95,11 @@ impl Buffered {
                     return None;
                 }
                 let lead = r.pos + r.vel * (gap / 26.).min(0.44);
+                if let Some(at) = zone {
+                    // Point the receiver at the requested space. The angle of
+                    // a cutback must not select a distant defender behind us.
+                    return Some((j, -lead.distance(at)));
+                }
                 let target = match self.act {
                     Act::Through => lead + dir * (6. + r.vel.dot(dir).max(0.) * 0.8),
                     Act::Cross => lead.lerp(toward_box, 0.45),
@@ -116,6 +126,12 @@ impl Buffered {
 }
 
 impl Orders {
+    pub(super) fn cross(&self, i: usize, command: Option<Command>) -> Option<(usize, V, f32)> {
+        let k = self.kick?;
+        (self.player == Some(i) && command?.act == Act::Cross && k.act == Act::Cross)
+            .then_some((i, k.aim, k.charge))
+    }
+
     pub(super) fn command(
         &mut self,
         m: &Match,

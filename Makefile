@@ -578,3 +578,24 @@ accept-a107: accept-a107-core
 
 accept-a107-full: build
 	python3 -B tools/compare_tempo.py --full --jobs $(A107_JOBS)
+
+# A108–A115. Start with possession on either wing, no motion bank required.
+.PHONY: live-cross accept-a115-core accept-a115
+WING ?= right
+live-cross: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left)
+
+accept-a115-core: build
+	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery:: game::carry_inertia:: game::aerial::shoulder::
+	python3 -B tools/accept_a107.py
+	python3 -B tools/accept_a115.py
+	python3 -B tools/check_live_duels.py
+
+accept-a115: accept-a115-core
+	PYTHONPATH=tools python3 -B -c 'from pathlib import Path; from accept_a107 import play; play(11, 12, Path("target/a115/run.json"))'
+	$(call PHYSICAL_CHECK,check_live_input)
+	$(call PHYSICAL_CHECK,check_live_camera) --simple
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a115/run.json"
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a115/run.json" --no-live-motion
+	$(call PHYSICAL_CHECK,check_live_cross)
+	$(call PHYSICAL_CHECK,check_live_match)

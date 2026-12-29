@@ -130,7 +130,11 @@ impl Match {
         } else {
             push
         };
-        Some((role, r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6))
+        let desired = wish * push + chase + flat(v) * 0.32;
+        let target = self
+            .live_carry(i)
+            .map_or(desired, |carry| carry.steer(desired));
+        Some((role, r.pos + target / 3.6))
     }
     /// A free ball in the air that this player could meet with the head. Then
     /// a shot or a pass can be ordered before having the ball.

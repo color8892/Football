@@ -12,6 +12,9 @@ pub struct Stats {
     pub saves_by_step: u32,
     pub rolls: u32,
     pub contested_jumps: u32,
+    /// Pair impulses during overlapping jumps. Several can occur in one contest.
+    #[serde(skip_serializing_if = "zero")]
+    pub air_duels: u32,
     pub check_runs: u32,
     pub header_reads: u32,
     #[serde(skip_serializing_if = "zero")]

@@ -32,6 +32,23 @@ const NEWS = {
 	"parry": "撲擋", "catch": "接穩", "cross": "傳中", "injury": "受傷",
 }
 
+# Point toward a distant receiver during a pan. Its number is the same
+# one shown in the stamina strip, including on a manual switch.
+class EdgePin extends Control:
+	var toward := Vector2.RIGHT
+
+	func _draw():
+		var normal := toward.orthogonal()
+		draw_circle(Vector2.ZERO, 16.0, INK)
+		draw_arc(Vector2.ZERO, 15.0, 0.0, TAU, 36, UI.LIME, 2.0, true)
+		draw_colored_polygon(PackedVector2Array([
+			toward * 26.0, toward * 18.0 + normal * 6.0, toward * 18.0 - normal * 6.0,
+		]), UI.LIME)
+
+var pin := EdgePin.new()
+var pin_number: Label
+var pad_hints := false
+var tip := ""
 var strip: Control
 var clock: Label
 var score: Label
@@ -52,6 +69,8 @@ var mode := ""
 var result := ""
 var scoreline := ""
 var hint: Label
+var drill: Panel
+var drill_text: Label
 
 func _ready() -> void:
 	layer = 10
@@ -61,6 +80,9 @@ func _ready() -> void:
 	strip.theme = UI.theme()
 	add_child(strip)
 	strip.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	drill = _panel(strip, Rect2(324, 20, 632, 40), INK)
+	drill_text = _text(drill, "", Rect2(0, 0, 632, 40), 15, UI.LIME)
+	drill.hide()
 	var board := _panel(strip, Rect2(24, 20, 282, 40), INK)
 	progress = _bar(board, Rect2(8, 38, 0, 2), UI.LIME)
 	clock = _text(board, "", Rect2(0, 0, 80, 40), 18, UI.LIME)
@@ -94,6 +116,10 @@ func _ready() -> void:
 	var help := _panel(strip, Rect2(784, 658, 472, 40), INK)
 	direction = _text(help, "", Rect2(0, 0, 92, 40), 15, UI.LIME)
 	hint = _text(help, "", Rect2(92, 0, 368, 40), 14)
+	pin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	strip.add_child(pin)
+	pin_number = _text(pin, "", Rect2(-14, -13, 28, 26), 14, UI.LIME)
+	pin.hide()
 	_update_hints()
 	Input.joy_connection_changed.connect(_update_hints.unbind(2))
 	modal = ColorRect.new()
@@ -103,11 +129,52 @@ func _ready() -> void:
 	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	modal.hide()
 
+func practice(wing: String) -> void:
+	drill.visible = not wing.is_empty()
+	var side := "右路" if wing == "right" else "左路"
+	drill_text.text = side + "    斜前近柱    橫向蓄力遠柱    後拉倒三角    R / 按左搖桿重試    Tab 換邊"
+
 func _update_hints() -> void:
-	if Input.get_connected_joypads().is_empty():
-		hint.text = "J 傳球    K 射門    L 傳中    Space 跳躍    Q 切人"
-	else:
-		hint.text = "A 傳球    B 射門    X 傳中    LT 跳躍    LB 切人"
+	pad_hints = not Input.get_connected_joypads().is_empty()
+	match tip:
+		"cross":
+			hint.text = "瞄準禁區    按住 X 蓄力，放開傳中" if pad_hints else "瞄準禁區    按住 L 蓄力，放開傳中"
+		"header":
+			hint.text = "LT 起跳    B 頭球攻門    A 擺渡" if pad_hints else "Space 起跳    K 頭球攻門    J 擺渡"
+		_:
+			hint.text = "A 傳球    B 射門    X 傳中    LT 跳躍    LB 切人" if pad_hints else "J 傳球    K 射門    L 傳中    Space 跳躍    Q 切人"
+
+func _player_guide(state: Dictionary, index: int) -> void:
+	var show_pin := false
+	var frame: Dictionary = state.frame
+	var players: Array = frame.get("players", [])
+	var next_tip := ""
+	if index >= 0 and index < players.size():
+		var points: Array = players[index].points
+		var pos := Vector3(points[2][0], points[2][1], points[2][2])
+		var camera := get_viewport().get_camera_3d()
+		if camera != null:
+			var viewport := get_viewport().get_visible_rect().size
+			var delta := camera.unproject_position(pos) - viewport * 0.5
+			# Reserve room for the scoreboard, action hints and the charge bar.
+			var edge := delta.abs() / viewport
+			if edge.x > 0.47 or edge.y > 0.42:
+				var limit := viewport * Vector2(0.46, 0.29)
+				var ratio := maxf(absf(delta.x)/limit.x, absf(delta.y)/limit.y)
+				pin.position = viewport * 0.5 + delta / ratio
+				pin.toward = delta.normalized()
+				pin_number.text = str(index+1)
+				show_pin = true
+				pin.queue_redraw()
+		var ball: Array = frame.ball
+		if frame.get("owner") == index and absf(ball[0]) > state.pitch.x * 0.45 and ball[2]*state.attack_z > state.pitch.z * 0.28:
+			next_tip = "cross"
+		elif frame.get("owner") == null and ball[1] > 1.0 and Vector2(pos.x-ball[0], pos.z-ball[2]).length() < 12.0:
+			next_tip = "header"
+	pin.visible = show_pin
+	if next_tip != tip:
+		tip = next_tip
+		_update_hints()
 
 func _panel(parent: Control, rect: Rect2, color: Color) -> Panel:
 	var item := Panel.new()
@@ -171,8 +238,9 @@ func present(state: Dictionary, charge: float) -> void:
 	scoreline = "藍隊    %s    紅隊" % score.text
 	result = "平手" if blue == red else ("藍隊勝利" if blue > red else "紅隊勝利")
 	direction.text = "進攻 ↑" if state.attack_z < 0 else "進攻 ↓"
-	var index := int(state.selected)
-	selected.text = "藍隊  %d 號" % (index + 1)
+	var index := int(state.selected) if state.get("selected") != null else -1
+	_player_guide(state, index)
+	selected.text = "藍隊  %d 號" % (index + 1) if index >= 0 else "藍隊"
 	var frame: Dictionary = state.frame
 	var owner = frame.get("owner")
 	var energy: float = frame.energy[index] if index >= 0 and index < frame.energy.size() else 0.0

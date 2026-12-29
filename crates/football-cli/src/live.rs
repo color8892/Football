@@ -1,7 +1,7 @@
 //! A request advances the match once. No simulation clock runs while paused.
 use football_core::ground::play::game::{
     Act, Options,
-    live::{Input, Session},
+    live::{Input, Session, Wing},
 };
 use serde_json::{Value, json};
 use std::{
@@ -54,8 +54,18 @@ fn parse(line: &str) -> Result<Option<Input>, &'static str> {
     }))
 }
 
-pub fn run(c: Options, path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = Session::new(c, path.is_some())?;
+pub fn run(
+    c: Options,
+    path: Option<PathBuf>,
+    wing: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let side = match wing {
+        Some("left") => Some(Wing::Left),
+        Some("right") => Some(Wing::Right),
+        None => None,
+        _ => return Err("expected left or right wing".into()),
+    };
+    let mut session = Session::start(c, path.is_some(), side)?;
     let mut out = BufWriter::new(io::stdout().lock());
     let mut lines = io::stdin().lock().lines();
     let mut error = None;

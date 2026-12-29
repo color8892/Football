@@ -8,6 +8,7 @@ const HUD = preload("res://live_hud.gd")
 const Library = preload("res://library.gd")
 const STEP := 1.0 / 30.0
 const MAX_REPLY := 262144
+@export var wing := ""
 var view := Pitch.new()
 var hud := HUD.new()
 var pad := Pad.new()
@@ -34,7 +35,12 @@ func _ready() -> void:
 	get_window().focus_exited.connect(set_pause.bind(true))
 	DisplayServer.window_set_title("FootBall · 即時對戰")
 	DisplayServer.mouse_set_mode(DisplayServer.MOUSE_MODE_VISIBLE)
-	if seed_value == 0:
+	if not wing.is_empty():
+		if OS.get_cmdline_user_args().has("--left"):
+			wing = "left"
+		seconds = 20
+		DisplayServer.window_set_title("FootBall · 傳中練習")
+	elif seed_value == 0:
 		seed_value = randi_range(1, 999999)
 	start()
 
@@ -52,6 +58,9 @@ func start() -> void:
 		return
 	var args := PackedStringArray(["--live","--match",str(size),"--seconds",str(seconds),
 		"--seed",str(seed_value),"--blue","wide","--red","balanced"])
+	if not wing.is_empty():
+		args.append_array(["--wing-start",wing])
+	hud.practice(wing)
 	if not replay_dir.is_empty():
 		var folder := base.path_join(replay_dir)
 		if DirAccess.make_dir_recursive_absolute(folder) != OK:
@@ -97,6 +106,17 @@ func set_pause(value: bool) -> void:
 	hud.status("paused" if paused else "")
 
 func _input(event: InputEvent) -> void:
+	if not wing.is_empty() and event.is_pressed() and not event.is_echo():
+		var swap: bool = event is InputEventKey and event.keycode == KEY_TAB
+		var retry: bool = event is InputEventKey and event.keycode == KEY_R
+		if event is InputEventJoypadButton and event.button_index == JOY_BUTTON_LEFT_STICK:
+			retry = true
+		if swap or retry:
+			if swap:
+				wing = "left" if wing == "right" else "right"
+			start()
+			get_viewport().set_input_as_handled()
+			return
 	pad.feed(event)
 	if pad.consume_back():
 		home()
@@ -114,7 +134,13 @@ func _process(delta: float) -> void:
 		_read_reply()
 	if not pending and not child.is_empty() and elapsed >= STEP:
 		elapsed -= STEP
-		child.stdio.store_line(JSON.stringify(pad.sample(STEP)))
+		var command := pad.sample(STEP)
+		# Let a player study the setup before the defence starts moving.
+		if not wing.is_empty() and state.tick == 0 and pad.charge == 0.0 \
+				and command.x == 0 and command.z == 0 and command.action == "" \
+				and not command.jump and not command.switch:
+			return
+		child.stdio.store_line(JSON.stringify(command))
 		child.stdio.flush()
 		pending = true
 		deadline = Time.get_ticks_msec()+10000

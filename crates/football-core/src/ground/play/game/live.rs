@@ -4,6 +4,9 @@ use super::*;
 
 mod orders;
 mod selection;
+mod wing;
+
+pub use wing::Wing;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -41,7 +44,15 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(mut options: Options, record: bool) -> Result<Self, &'static str> {
+    pub fn new(options: Options, record: bool) -> Result<Self, &'static str> {
+        Self::start(options, record, None)
+    }
+
+    pub fn start(
+        mut options: Options,
+        record: bool,
+        wing: Option<Wing>,
+    ) -> Result<Self, &'static str> {
         if options.seconds > 300 {
             return Err("live matches last 4..300 seconds");
         }
@@ -50,7 +61,11 @@ impl Session {
         let mut sim = Sim::new(options)?;
         sim.m.live_control = true;
         sim.m.record_reactions();
-        sim.advance(); // kickoff, sample zero
+        if let Some(side) = wing {
+            side.place(&mut sim)?;
+        } else {
+            sim.advance(); // kickoff, sample zero
+        }
         let mut selection = selection::Selection::new();
         let selected =
             selection.choose(&sim.m, sim.ball().translation(), sim.ball().linvel(), false);
@@ -112,6 +127,14 @@ impl Session {
             self.orders = Default::default();
         } else {
             m.pilot[i] = self.orders.command(m, p, i, input);
+        }
+        // Keep the direction from button release throughout the backswing.
+        // A new movement sample must not redirect a committed delivery.
+        if !m
+            .strike
+            .is_some_and(|(id, plan, _)| id == i && plan.kind == "cross")
+        {
+            m.live_cross = self.orders.cross(i, m.pilot[i]);
         }
         for _ in 0..4 {
             sim.advance();

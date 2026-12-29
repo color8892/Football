@@ -108,7 +108,7 @@ func _run() -> void:
 	expect(p.x > 0.0 and is_equal_approx(p.x, -p.z), "radial diagonal crosses threshold")
 	axis(JOY_AXIS_LEFT_Y, 0.0)
 	axis(JOY_AXIS_LEFT_X, 0.59)
-	expect(is_equal_approx(sample().x, 0.5), "linear remapping after dead zone")
+	expect(is_equal_approx(sample().x, 0.5), "stick midpoint preserved")
 	axis(JOY_AXIS_LEFT_Y, -1.0)
 	p = sample()
 	expect(p.z < 0 and is_equal_approx(Vector2(p.x, p.z).length(), 1.0), "stick magnitude capped")
@@ -192,5 +192,118 @@ func _run() -> void:
 	sample(-0.25)
 	sample(NAN)
 	expect(pad.charge == 0.0, "invalid time does not poison power")
+	_check_walk()
+	_check_edges()
+	_check_interruptions()
 	print("LIVE INPUT %d checks, %d failures" % [checks, failures])
 	quit(1 if failures else 0)
+
+func _check_walk() -> void:
+	pad.reset()
+	axis(JOY_AXIS_LEFT_X, 0.175)
+	expect(neutral(), "resting stick stays idle")
+	axis(JOY_AXIS_LEFT_X, 0.181)
+	var slow: float = sample().x
+	expect(slow > 0.12 and slow < 0.13, "walk clears host dead zone")
+	axis(JOY_AXIS_LEFT_X, 0.175)
+	expect(is_equal_approx(sample().x, Controls.WALK_MIN), "walk survives jitter")
+	axis(JOY_AXIS_LEFT_X, 0.159)
+	axis(JOY_AXIS_LEFT_X, 0.179)
+	expect(neutral(), "noise after release cannot restart motion")
+	var last := 0.0
+	var monotone := true
+	var fine := 0.0
+	var fast := 0.0
+	for i in range(19, 101):
+		axis(JOY_AXIS_LEFT_X, i / 100.0)
+		var x: float = sample().x
+		monotone = monotone and x > last and x <= 1.0
+		if i == 20:
+			fine = x - last
+		if i == 100:
+			fast = x - last
+		last = x
+	expect(monotone and last == 1.0, "continuous increasing speed to full tilt")
+	expect(fine > 0.0 and fine < fast, "smaller low-speed increments")
+	axis(JOY_AXIS_LEFT_X, -1.0)
+	expect(sample().x == -1.0, "stick reversal has no frame lag")
+	axis(JOY_AXIS_LEFT_X, -0.17, 1)
+	expect(sample().x == -1.0, "resting second pad does not inherit active threshold")
+
+func _check_edges() -> void:
+	pad.reset()
+	key(KEY_A)
+	key(KEY_A, false)
+	expect(sample().x == -1.0 and neutral(), "sub-frame movement tap once")
+	button(JOY_BUTTON_DPAD_UP)
+	button(JOY_BUTTON_DPAD_UP, false)
+	expect(sample().z == -1.0 and neutral(), "sub-frame dpad tap once")
+	key(KEY_A)
+	expect(sample().x == -1.0, "move left")
+	key(KEY_A, false)
+	key(KEY_D)
+	expect(sample().x == 1.0, "keyboard reversal instant")
+	key(KEY_D, false)
+	key(KEY_K)
+	sample(0.375)
+	key(KEY_W)
+	key(KEY_SHIFT)
+	key(KEY_K, false)
+	key(KEY_SHIFT, false)
+	key(KEY_W, false)
+	key(KEY_S)
+	var p := sample()
+	expect(p.action == "shot" and is_equal_approx(p.power, 0.65) and p.sprint and p.z == -1.0,
+			"release latches direction and sprint after charge")
+	expect(p.size() == 7 and p.has_all(["x","z","jump","switch","sprint","action","power"]),
+			"no internal fields sent to CLI")
+	p = sample()
+	expect(p.z == 1.0 and not p.sprint and p.action == "", "movement restored on next tick")
+	key(KEY_S, false)
+	key(KEY_J)
+	key(KEY_J, false)
+	key(KEY_A)
+	key(KEY_E)
+	key(KEY_E, false)
+	key(KEY_A, false)
+	key(KEY_D)
+	key(KEY_U)
+	key(KEY_U, false)
+	key(KEY_D, false)
+	p = sample()
+	expect(p.action == "pass" and p.x == 0.0 and p.z == 0.0, "neutral tap retains automatic aim")
+	p = sample()
+	expect(p.action == "knock" and p.x == -1.0, "knock snapshots direction on press")
+	p = sample()
+	expect(p.action == "through" and p.x == 1.0 and neutral(), "queued taps keep individual aims")
+	axis(JOY_AXIS_LEFT_X, -0.59)
+	button(JOY_BUTTON_X)
+	button(JOY_BUTTON_X, false)
+	axis(JOY_AXIS_LEFT_X, 0.80)
+	p = sample()
+	expect(p.action == "cross" and is_equal_approx(p.x, -0.5) and sample().x > 0.5,
+			"stick release keeps magnitude and heading")
+
+func _check_interruptions() -> void:
+	pad.reset()
+	key(KEY_W)
+	key(KEY_J)
+	key(KEY_J, false)
+	key(KEY_ESCAPE)
+	expect(pad.consume_pause(), "pause during queued action")
+	pad.reset() # live_match resets on pause and resume
+	expect(neutral(), "resume does not play pre-pause kick")
+	button(JOY_BUTTON_B)
+	axis(JOY_AXIS_LEFT_X, 0.77)
+	sample(0.3)
+	button(JOY_BUTTON_B, false)
+	button(JOY_BUTTON_LEFT_SHOULDER)
+	Input.joy_connection_changed.emit(0, false)
+	button(JOY_BUTTON_LEFT_SHOULDER, false)
+	expect(neutral() and pad.charge == 0.0, "unplug discards queued shot and shoulder chord")
+	axis(JOY_AXIS_LEFT_X, 0.17)
+	expect(neutral(), "fresh pad starts below activation threshold")
+	key(KEY_D)
+	key(KEY_D, false)
+	root.focus_exited.emit()
+	expect(neutral(), "focus loss clears direction tap")

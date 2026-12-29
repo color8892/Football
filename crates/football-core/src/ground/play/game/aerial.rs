@@ -2,6 +2,9 @@
 //! the actual trajectory after boot contact (including spin and kick error).
 use super::*;
 
+mod shoulder;
+pub(super) use shoulder::duel;
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Choice {

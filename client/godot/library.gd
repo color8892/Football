@@ -60,7 +60,10 @@ static func describe(path:String):
 		title="即時對戰 · 藍隊 vs "+UI.STYLES[head.options.red]
 	if corners:
 		title="角球練習：%s"%title
-	if drill:
+	if drill and file.begins_with("live-"):
+		var flank := "右路" if events[0].ball[0]>0 else "左路"
+		title="傳中練習 · "+flank
+	elif drill:
 		title=("2 對 1 練習：%s" if duo else "單刀練習：%s" if solo else "頭球練習：%s")%title
 	return {"title":title,"score":o.score,"seconds":head.options.seconds,"n":head.pitch.n,"ai":ai,"corners":corners,"drill":drill,
 		"headed":goals.filter(func(e): return int(e.get("points",1))==2).size(),"goals":goals.size(),

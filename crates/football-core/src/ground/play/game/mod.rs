@@ -9,6 +9,7 @@ mod articulation;
 mod balance;
 mod body;
 mod box_play;
+mod carry_inertia;
 mod combos;
 mod counter;
 mod defence;
@@ -415,6 +416,7 @@ struct Match {
     realistic_physics: bool,
     calibrated: bool,
     live_control: bool,
+    live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
     skeletons: Vec<articulation::Skeleton>,
     limb_state: limbs::State,
@@ -543,6 +545,7 @@ impl Match {
             realistic_physics: c.realistic_physics,
             calibrated: c.calibrated,
             live_control: false,
+            live_cross: None,
             cross_style: c.cross_style,
             header_read: None,
             skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
@@ -1505,16 +1508,32 @@ impl Match {
                     }
                 }
                 let incoming = (a.vel, b.vel);
-                let airborne = !self.drives.is_empty()
-                    && [i, j].iter().any(|&k| {
-                        active::lift(
-                            self.drives.get(k),
-                            self.data.fitness[k],
-                            self.jump[k],
-                            self.tick,
-                        ) > 0.
-                    });
-                let collided = if airborne {
+                let height = [i, j].map(|k| {
+                    active::lift(
+                        self.drives.get(k),
+                        self.data.fitness[k],
+                        self.jump[k],
+                        self.tick,
+                    )
+                });
+                let airborne = !self.drives.is_empty() && height.iter().any(|&h| h > 0.);
+                let collided = if self.live_control
+                    && airborne
+                    && i / f.n != j / f.n
+                    && !i.is_multiple_of(f.n)
+                    && !j.is_multiple_of(f.n)
+                    && height.iter().all(|&h| h > 0.)
+                    && let (Some(t1), Some(t2)) = (self.jump[i], self.jump[j])
+                {
+                    let hit = aerial::duel([(i, a), (j, b)], height, t1.abs_diff(t2));
+                    if hit
+                        && a.vel != incoming.0
+                        && let Some(stats) = &mut self.data.mechanics.full
+                    {
+                        stats.air_duels += 1;
+                    }
+                    hit
+                } else if airborne {
                     active::collide(i, j, a, b)
                 } else if self.realistic_physics && !i.is_multiple_of(f.n) && !j.is_multiple_of(f.n)
                 {
@@ -2034,6 +2053,7 @@ impl Match {
         }
         self.settle_swerve(p);
         if self.pilot[i].is_some()
+            && self.live_carry(i).is_none()
             && let Some(s) = self.ordered_swerve(i)
         {
             self.swerve = Some(s);

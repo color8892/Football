@@ -683,6 +683,9 @@ impl Match {
                     self.data.mechanics.tired_touches[team] += 1;
                 }
                 // A tired or unsteady ankle absorbs less of the incoming pace.
+                let (desired, limit) = self
+                    .live_carry(i)
+                    .map_or((desired, limit), |carry| carry.touch(v, desired, limit));
                 out = v + (desired - v).clamp_length_max(limit) * quality;
                 if controlling { "dribble" } else { "trap" }
             } else if self.cushions(i, j, v, p) {

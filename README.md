@@ -12,6 +12,10 @@ make live
 
 你控制藍隊，預設踢 120 秒的 11 對 11。WASD 移動，Shift 加速，J 傳球，L 傳中，空白鍵起跳，K 射門或頭球。按住球路鍵蓄力，放開出球。Esc 可暫停並查看鍵盤和手把操作。詳見 [A100～A107 即時對戰和無頭驗收](docs/A100-A107-即時對戰.md)。
 
+### 傳中練習
+
+執行 `make live-cross`，或從首頁進入「傳中練習」。右路向上進攻時，左上輕按 L 找近柱，向左蓄力找遠柱，左下倒三角。空白鍵起跳，K 頭球攻門。按 R 或按下左搖桿重試，Tab 左右互換。詳見 [A108～A115 控球、動作匹配與傳中練習](docs/A108-A115-控球與傳中練習.md)。
+
 ### 比賽庫與回放
 
 準備 Python 3，將本機素材 `Locomotion Pack.zip`、`Soccer Game Pack.zip` 放在根目錄。人物模型 `Ch38_nonPBR.fbx` 可省略。
@@ -56,6 +60,8 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make accept-a115-core` | 無頭驗收盤帶、傳中和雙人空中碰撞，不需 Godot |
+| `make accept-a115` | 包含核心驗收及 Godot 控制、相機、動作匹配和傳中練習 |
 | `make accept-a107` | 無頭驗證真人指令、傳中接頭球、AI 環境、Godot 互動和存檔 |
 | `make accept-a107-full` | 30 組 90 分鐘 AI 比賽對照，共 60 場 |
 | `make view-a99` | 爭頂改向後接球，可用 A99=duel、flick、spill、crowd 切換場景 |

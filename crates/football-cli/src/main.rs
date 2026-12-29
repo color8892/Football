@@ -133,6 +133,9 @@ struct Args {
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,
+    /// Begin in possession on the left or right wing (live 11v11).
+    #[arg(long, requires = "live", conflicts_with = "red_starts", value_parser = ["left", "right"])]
+    wing_start: Option<String>,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
     #[arg(long, requires = "size")]
     cross_style: Option<String>,
@@ -268,7 +271,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             benched: args.benched.iter().fold(0, |mask, i| mask | 1 << i),
         };
         if args.live {
-            return crate::live::run(options, args.replay);
+            return crate::live::run(options, args.replay, args.wing_start.as_deref());
         }
         let books = [book.clone(), book];
         let game = match args.from {

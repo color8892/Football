@@ -43,6 +43,7 @@ var _field:Node3D
 var _wide:float
 var _deep:float
 var _last_tick:=-1
+var _overview_until:=-1
 var _focus:=Vector3.ZERO
 var _previous:=Vector3.ZERO
 var _lead:=Vector3.ZERO
@@ -53,6 +54,7 @@ func setup(pitch:Dictionary):
 		_field.free()
 		squad.clear()
 	_last_tick=-1
+	_overview_until=-1
 	_wide=float(pitch.x)
 	_deep=float(pitch.z)
 	var n:=int(pitch.n)
@@ -109,12 +111,16 @@ func present(state:Dictionary):
 	var packets:Dictionary={}
 	for sample in frame.get("skeletons",[]):
 		packets[int(sample.player)]=sample.points
+	var balance:Array=frame.get("balance",[])
+	var drives:Dictionary={}
+	for drive in frame.get("drives",[]):
+		drives[int(drive.player)]=drive.state
 	for i in squad.size():
 		var actor:=squad[i]
 		var p:Dictionary=frame.players[i]
 		actor.visible=absf(p.points[2][0])<_wide+6.
 		if actor.visible:
-			actor.stream(p,packets.get(i,[]))
+			actor.stream(p,packets.get(i,[]),float(balance[i]) if i<balance.size() else 1.0,drives.get(i,""),tick)
 	ball.position=_v(frame.ball)
 	if state.has("ball_rotation"):
 		var q:Array=state.ball_rotation
@@ -130,7 +136,16 @@ func present(state:Dictionary):
 		runner=actor.get_bone_global_pose(0).origin*FLAT
 		marker.position=runner+Vector3.UP*0.038
 		pointer.position=actor.get_bone_global_pose(3).origin+Vector3.UP*0.49
-	_track(tick,runner)
+	if tick<_last_tick:
+		_overview_until=-1
+	for event in state.get("events",[]):
+		if event.kind=="kickoff":
+			# Establish both wings before the first receiver is selected.
+			_overview_until=tick+84
+	var attack:=float(state.get("attack_z",0.))
+	var on_wing:bool=marker.visible and frame.get("owner")==selected and squad.size()==22 \
+		and absf(ball.position.x)>0.42*_wide and ball.position.z*attack>_deep-35.
+	_track(tick,runner,attack if on_wing else 0.)
 	if stadium.is_node_ready():
 		for event in state.get("events",[]):
 			if event.kind=="goal" and event.get("team") in [0,1]:
@@ -139,9 +154,20 @@ func present(state:Dictionary):
 					stadium.goals.append(goal)
 		stadium.show_at(tick/120.,camera)
 
-# Exponential smoothing at physics time, with no camera roll or yaw.
-# Snap to the new scene on a restart and cap the lead at fast crosses.
-func _track(tick:int,runner:Vector3):
+# Fit the ball and selected player in the actual orthographic projection.
+# Ground depth contributes less screen height than a high ball does.
+func _plane(p:Vector3)->Vector2:
+	return Vector2(p.x,p.dot(camera.basis.y))
+
+# Closest centre that fits the two extremes. If the span exceeds the zoom
+# limit, let the HUD mark the runner and keep the ball in the safe area.
+static func _fit(center:Vector2,lo:Vector2,hi:Vector2,pad:Vector2)->Vector2:
+	var minimum:=hi-pad
+	var maximum:=lo+pad
+	return Vector2(clampf(center.x,minimum.x,maximum.x) if minimum.x<=maximum.x else center.x,
+		clampf(center.y,minimum.y,maximum.y) if minimum.y<=maximum.y else center.y)
+
+func _track(tick:int,runner:Vector3,wing_attack:float):
 	var spot:=ball.position*FLAT
 	var delta:=spot-_previous
 	var dt:=(tick-_last_tick)/120.
@@ -150,14 +176,48 @@ func _track(tick:int,runner:Vector3):
 		_lead=Vector3.ZERO
 	elif dt>0.:
 		_lead=_lead.lerp((delta*0.18/dt).limit_length(3.2),1.-exp(-7.*dt))
+
+	var viewport:=get_viewport().get_visible_rect().size
+	var safe:=Vector2(0.43*viewport.x/viewport.y,0.35)
+	var airborne:=_plane(ball.position)
+	var ground:=_plane(spot)
+	var low:=ground.min(_plane(runner))
+	var high:=airborne.max(_plane(pointer.position if marker.visible else runner))
+	# Before release the winger and the ball occupy nearly the same point.
+	# Keep the far post and the central cutback lane visible for aiming.
+	if wing_attack!=0.:
+		var far_post:=_plane(Vector3(-signf(spot.x)*6.,2.4,wing_attack*_deep))
+		var cutback:=_plane(Vector3(0.,0.,wing_attack*(_deep-18.)))
+		low=low.min(far_post).min(cutback)
+		high=high.max(far_post).max(cutback)
+	var span:=high-low
 	var reach:=(runner-spot).limit_length(18.)
+	var base:=19.5+minf(8.,reach.length()*0.30+ball.position.y*0.4)
+	var size:=minf(35.,maxf(base,maxf(span.x/safe.x,span.y/safe.y)*0.53))
+	if tick<_overview_until:
+		size=maxf(size,0.9*_wide)
+	# A change of player can move the target by half a pitch in one tick.
+	# Limit both the pan and the zoom; zoom in more slowly than we open out.
+	if reset:
+		camera.size=size
+	else:
+		var rate:=7. if size>camera.size else 3.5
+		var zoom:=lerpf(camera.size,size,1.-exp(-rate*dt))
+		camera.size=move_toward(camera.size,zoom,35.*dt)
 	var aim:=spot+reach*0.36+_lead
 	aim.x=clampf(aim.x,-_wide+4.,_wide-4.)
 	aim.z=clampf(aim.z,-_deep+5.,_deep-5.)
 	aim.y=0.6+clampf(ball.position.y*0.22,0.,2.)
-	_focus=_focus.lerp(aim,1. if reset else 1.-exp(-9.*dt))
-	var size:=19.5+minf(9.,reach.length()*0.38+ball.position.y*0.4)
-	camera.size=lerpf(camera.size,size,1. if reset else 1.-exp(-4.*dt))
+	var desired:=_fit(_plane(aim),low,high,safe*size)
+	var center:=desired
+	if not reset:
+		var current:=_plane(_focus)
+		center=current.move_toward(current.lerp(desired,1.-exp(-9.*dt)),34.*dt)
+	# The flight always takes priority, even during a switch or a restart.
+	var pad:=safe*camera.size
+	center=_fit(center,ground,airborne,pad)
+	center=center.clamp(airborne-pad,airborne+pad)
+	_focus=Vector3(center.x,0.6,(center.y-0.6*camera.basis.y.y)/camera.basis.y.z)
 	camera.position=_focus+Vector3(0.,27.,32.)
 	_previous=spot
 	_last_tick=tick

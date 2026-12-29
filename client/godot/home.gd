@@ -48,8 +48,8 @@ func _ready():
 	add_child(name)
 	find=LineEdit.new()
 	find.placeholder_text="搜尋"
-	find.position=Vector2(400,11)
-	find.size=Vector2(480,38)
+	find.position=Vector2(315,11)
+	find.size=Vector2(458,38)
 	find.clear_button_enabled=true
 	var field:=UI.plate(Color("#171e24"),19)
 	field.border_color=Color("#38434d")
@@ -62,6 +62,16 @@ func _ready():
 	find.add_theme_stylebox_override("focus",lit)
 	find.text_changed.connect(func(_t): fill())
 	add_child(find)
+	var drill:=Button.new()
+	drill.text="傳中練習"
+	drill.tooltip_text="從邊路帶球，練習傳中與爭頂"
+	UI.dress(drill,UI.RAISED,Color("#3a454f"),19,16)
+	drill.position=Vector2(840,11)
+	drill.size=Vector2(132,38)
+	drill.pressed.connect(func():
+		if job<0 and not sheet.visible:
+			get_tree().change_scene_to_file("res://live_cross.tscn"))
+	add_child(drill)
 	var live:=Button.new()
 	live.name="LiveMatch"
 	live.text="即時對戰"

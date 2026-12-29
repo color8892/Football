@@ -4,10 +4,14 @@ extends RefCounted
 
 const KEYBOARD_HELP := "WASD / 方向鍵 移動　Shift 加速　J 傳球　K 射門　L 傳中　I 長傳　U 直塞　E 趟球　Space 起跳　Q 切人　Esc 暫停　Backspace 返回"
 const PAD_HELP := "左搖桿 / 十字鍵 移動　RT / RB 加速　A 傳球　B 射門　X 傳中　LB+X 長傳　Y 直塞　RS 按下趟球　LT 起跳　LB 切人　Start 暫停　Back 返回"
-const CHARGE_HELP := "按住球路鍵蓄力，放開出球。"
+const CHARGE_HELP := "按住球路鍵蓄力，放開時鎖定出球方向。"
 const DEAD_ZONE := 0.18
+const STICK_RELEASE := 0.16
+# The Rust host treats magnitudes <= 0.12 as automatic direction.
+const WALK_MIN := 0.125
 const CHARGE_SECONDS := 0.75
 const KEYBOARD := -1
+const DIRECTIONS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_LEFT, KEY_UP, KEY_RIGHT, KEY_DOWN]
 const KICKS := {KEY_J: "pass", KEY_K: "shot", KEY_L: "cross", KEY_I: "long", KEY_U: "through"}
 const PAD_KEYS := {
 	JOY_BUTTON_A: KEY_J, JOY_BUTTON_B: KEY_K, JOY_BUTTON_X: KEY_L, JOY_BUTTON_Y: KEY_U,
@@ -22,6 +26,7 @@ var _device := KEYBOARD
 var _held := {}
 var _stick := Vector2.ZERO
 var _sticks := {}
+var _tap := Vector2.ZERO
 var _rt := false
 var _lt := false
 var _lb_chord := false
@@ -55,6 +60,7 @@ func reset() -> void:
 	_held.clear()
 	_sticks.clear()
 	_stick = Vector2.ZERO
+	_tap = Vector2.ZERO
 	_rt = false
 	_lt = false
 	_lb_chord = false
@@ -82,8 +88,8 @@ func feed(event: InputEvent) -> void:
 		if event.echo:
 			return
 		var key: int = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
-		if not KICKS.has(key) and key not in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_LEFT, KEY_UP,
-				KEY_DOWN, KEY_RIGHT, KEY_SHIFT, KEY_E, KEY_SPACE, KEY_Q, KEY_ESCAPE, KEY_BACKSPACE]:
+		if not KICKS.has(key) and key not in DIRECTIONS and key not in [
+				KEY_SHIFT, KEY_E, KEY_SPACE, KEY_Q, KEY_ESCAPE, KEY_BACKSPACE]:
 			return
 		if event.pressed:
 			_select(KEYBOARD)
@@ -107,11 +113,18 @@ func _motion(event: InputEventJoypadMotion) -> void:
 		# each pad's raw vector separate until it leaves the radial dead zone.
 		var stick: Vector2 = _sticks.get(event.device, Vector2.ZERO)
 		stick[0 if axis == JOY_AXIS_LEFT_X else 1] = clampf(value, -1.0, 1.0)
-		if stick.length_squared() > DEAD_ZONE * DEAD_ZONE:
+		var moving := event.device == _device and _stick != Vector2.ZERO
+		var threshold := STICK_RELEASE if moving else DEAD_ZONE
+		var radius := stick.length()
+		if radius > threshold:
 			_select(event.device)
 		_sticks[event.device] = stick
 		if event.device == _device:
-			_stick = stick
+			# Hysteresis remains local to the active pad. The curved response
+			# gives finer control at walking pace and still reaches full speed.
+			var t := clampf((radius - DEAD_ZONE) / (1.0 - DEAD_ZONE), 0.0, 1.0)
+			var extent := WALK_MIN + t * (0.625 + 0.25 * t)
+			_stick = stick.normalized() * extent if radius > threshold else Vector2.ZERO
 	elif axis == JOY_AXIS_TRIGGER_LEFT or axis == JOY_AXIS_TRIGGER_RIGHT:
 		# Separate press and release thresholds reject chatter on analog triggers.
 		if value >= 0.55:
@@ -132,7 +145,7 @@ func _button(key: int, down: bool) -> void:
 	if not down:
 		_held.erase(key)
 		if key == _charging:
-			_actions.append({"action": _kind, "power": lerpf(0.30, 1.0, charge)})
+			_queue_action(_kind, lerpf(0.30, 1.0, charge))
 			_charging = 0
 			_kind = ""
 			charge = 0.0
@@ -143,6 +156,11 @@ func _button(key: int, down: bool) -> void:
 			_lb_chord = false
 		return
 	_held[key] = true
+	if key in DIRECTIONS:
+		# A very short keyboard or D-pad tap can fit between two 30 Hz
+		# requests. Retain it for one command, never smoothing reversals.
+		_tap = _digital()
+		return
 	if KICKS.has(key):
 		var long_pass := _device != KEYBOARD and key == KEY_L and _held.has(KEY_Q)
 		if long_pass:
@@ -152,7 +170,7 @@ func _button(key: int, down: bool) -> void:
 			_kind = "long" if long_pass else KICKS[key]
 		return
 	match key:
-		KEY_E: _actions.append({"action": "knock", "power": 1.0})
+		KEY_E: _queue_action("knock", 1.0)
 		KEY_Q:
 			if _device == KEYBOARD:
 				_switch = true
@@ -170,21 +188,35 @@ func consume_back() -> bool:
 	_back = false
 	return result
 
+func _digital() -> Vector2:
+	var x := int(_held.has(KEY_D) or _held.has(KEY_RIGHT)) - int(_held.has(KEY_A) or _held.has(KEY_LEFT))
+	var z := int(_held.has(KEY_S) or _held.has(KEY_DOWN)) - int(_held.has(KEY_W) or _held.has(KEY_UP))
+	return Vector2(x, z).normalized()
+
+func _direction() -> Vector2:
+	var digital := _digital()
+	if digital != Vector2.ZERO:
+		return digital
+	return _tap if _tap != Vector2.ZERO else _stick
+
+func _queue_action(kind: String, power: float) -> void:
+	# Preserve aim on the actual release edge, including deliberately neutral
+	# aim. Movement can change again before the host asks for the next command.
+	_actions.append({"action": kind, "power": power, "direction": _direction(),
+			"sprint": _rt or _held.has(KEY_SHIFT)})
+	_tap = Vector2.ZERO
+
 func sample(delta: float) -> Dictionary:
 	if _charging != 0 and is_finite(delta):
 		charge = minf(1.0, charge + maxf(delta, 0.0) / CHARGE_SECONDS)
-	var x := int(_held.has(KEY_D) or _held.has(KEY_RIGHT)) - int(_held.has(KEY_A) or _held.has(KEY_LEFT))
-	var z := int(_held.has(KEY_S) or _held.has(KEY_DOWN)) - int(_held.has(KEY_W) or _held.has(KEY_UP))
-	var direction := Vector2(x, z).normalized()
-	if direction == Vector2.ZERO and _stick.length() > DEAD_ZONE:
-		var extent := (minf(1.0, _stick.length()) - DEAD_ZONE) / (1.0 - DEAD_ZONE)
-		direction = _stick.normalized() * extent
 	var kick: Dictionary = {} if _actions.is_empty() else _actions.pop_front()
+	var direction: Vector2 = _direction() if kick.is_empty() else kick.direction
 	var command := {
-		"x": direction.x, "z": direction.y, "sprint": _rt or _held.has(KEY_SHIFT),
+		"x": direction.x, "z": direction.y, "sprint": kick.get("sprint", _rt or _held.has(KEY_SHIFT)),
 		"action": kick.get("action", ""), "jump": _jump, "switch": _switch,
 		"power": kick.get("power", 0.0)
 	}
 	_jump = false
 	_switch = false
+	_tap = Vector2.ZERO
 	return command
