@@ -139,6 +139,9 @@ struct Args {
     /// Refine open-play physics, defending and tempo (A139). Implies --match-tuning.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     realism_pass: bool,
+    /// Refine possession, pressing, challenges and saves (A155). Implies --realism-pass.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    composure: bool,
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,
@@ -263,6 +266,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             contact_physics: args.contact_physics,
             match_tuning: args.match_tuning,
             realism_pass: args.realism_pass,
+            composure: args.composure,
             cross_style: args
                 .cross_style
                 .as_deref()

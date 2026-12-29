@@ -75,6 +75,30 @@ fn loaded_push(r: Runner, target: V, eta: f32, fit: f32, acceleration: f32) -> f
     side * (force * DT).min(shortage / eta).min(room)
 }
 
+/// A set keeper can move both hands first on a close shot without
+/// waiting for the whole body to brake. No anticipation before release.
+pub(in super::super) fn reaction(r: Runner, p: V, v: V, dir: V) -> u32 {
+    let old = 16 + (r.vel.length() * 3.) as u32;
+    let forward = (p - r.pos).dot(dir);
+    if p.y >= 1.45 || forward <= 0. || -v.dot(dir) < 5. || r.balance < 0.55 {
+        return old;
+    }
+    let set = (r.balance - 0.55) / 0.45;
+    let motion = (r.vel.length() * (3. - set)) as u32;
+    16 - (2. * set) as u32 + motion
+}
+
+/// Getting hands back into position costs time proportional to the impulse
+/// absorbed, lateral extension, and whether the keeper has gone to ground.
+pub(in super::super) fn reset_time(r: Runner, p: V, delta: V, nominal: u32) -> u32 {
+    let reach = ((p.x - r.pos.x).abs() / 1.2).min(1.);
+    let down = ((0.85 - p.y) / 0.70).clamp(0., 1.);
+    let load = (MASS * delta.length() / 12.).min(1.);
+    let rest =
+        0.50 * nominal as f32 + 11. * load + 13. * reach + 16. * down + 15. * (1. - r.balance);
+    rest.round().clamp(22., 84.) as u32
+}
+
 pub(in super::super) struct Glove {
     pub incoming: V,
     pub hand: V,
@@ -94,6 +118,28 @@ pub(in super::super) enum Handling {
 }
 
 impl Glove {
+    /// Guide a firm save toward the near sideline. Outer-arm extension
+    /// limits how far a wrist can turn back across the body. If the keeper
+    /// is still recovering only passive contact is available.
+    pub(in super::super) fn redirect(
+        &self,
+        can_hold: bool,
+        punch: bool,
+        offset: V,
+        dir: V,
+        x: f32,
+        ready: bool,
+    ) -> Handling {
+        if !ready {
+            return self.handle(false, false);
+        }
+        let wide = (x / 0.85).clamp(-1., 1.);
+        let hand_side = (offset.x / 0.32).clamp(-1., 1.);
+        let extended = ((offset.x.abs() - 0.40) / 0.65).clamp(0., 1.);
+        let side = hand_side + (wide - hand_side) * wide.abs() * (1. - extended);
+        self.parry_toward(can_hold, punch, side, dir)
+    }
+
     /// Resolve a shot only after a swept glove hit. The existing grip
     /// calculation still decides catches, spills and fingertip deflections.
     /// A braced palm can yield and turn a parry away from the keeper's body.
@@ -104,6 +150,10 @@ impl Glove {
         offset: V,
         dir: V,
     ) -> Handling {
+        self.parry_toward(can_hold, punch, (offset.x / 0.32).clamp(-1., 1.), dir)
+    }
+
+    fn parry_toward(&self, can_hold: bool, punch: bool, side: f32, dir: V) -> Handling {
         let contact = self.handle(can_hold, punch);
         if !matches!(contact, Handling::Parry(_)) || self.incoming.dot(dir) >= -2. {
             return contact;
@@ -128,7 +178,6 @@ impl Glove {
         // The wrist can angle the pad by at most ~17 degrees. Limit the
         // extra impulse (N s) separately so faster shots cannot grant the
         // arm unlimited leverage. Central contact has no preferred side.
-        let side = (offset.x / 0.32).clamp(-1., 1.);
         let lateral = V::X - n * n.x;
         let pad = (n + lateral * (0.30 * side * purchase)).normalize_or(n);
         let turn = (impulse(pad) - passive).clamp_length_max(1.65 * purchase);
@@ -365,12 +414,17 @@ mod tests {
     // Send a rolling shot through the real pose and contact loop. The
     // keeper stands still laterally here to isolate the timed hand reach.
     fn roller(enabled: bool, x: f32, steps: u32) -> Match {
+        rolling_shot(enabled, false, x, steps)
+    }
+
+    fn rolling_shot(enabled: bool, composure: bool, x: f32, steps: u32) -> Match {
         let mut m = Match::new(Options {
             size: 11,
             realistic_physics: true,
             contact_physics: true,
             match_tuning: true,
             realism_pass: enabled,
+            composure,
             ..Options::default()
         });
         m.last = 9;
@@ -432,5 +486,64 @@ mod tests {
             assert!(!late.held);
             assert!(roller(true, x * 5., 48).data.contacts.is_empty());
         }
+    }
+
+    #[test]
+    fn only_a_set_keeper_gets_the_short_hand_reaction() {
+        let mut r = keeper();
+        let p = V::Z * 4. + UP * R;
+        let shot = -V::Z * 17.;
+        assert_eq!(reaction(r, p, shot, V::Z), 14);
+        assert_eq!(reaction(r, p, -shot, V::Z), 16);
+        assert_eq!(reaction(r, p + UP * 2., shot, V::Z), 16);
+        r.vel = V::X * 3.;
+        assert!(reaction(r, p, shot, V::Z) > 16);
+        r.balance = 0.4;
+        assert_eq!(reaction(r, p, shot, V::Z), 25);
+    }
+
+    #[test]
+    fn redirect_favours_the_touchline_within_the_reach_of_the_wrist() {
+        let g = gloves();
+        for s in [-1., 1.] {
+            let shot = |reach, ready| {
+                let Handling::Parry(v) =
+                    g.redirect(false, false, V::X * (-s * reach), V::Z, s * 2., ready)
+                else {
+                    panic!()
+                };
+                v
+            };
+            let close = shot(0.3, true);
+            assert!(close.x * s > 0. && close.x.abs() * MASS < 1.66);
+            assert!(shot(1.1, true).x * s < 0.);
+            assert_eq!(shot(0.3, false).x, 0.);
+            assert!(matches!(
+                g.redirect(true, false, V::ZERO, V::Z, s, false),
+                Handling::Parry(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn recovery_tracks_load_extension_and_floor_contact() {
+        let r = keeper();
+        let central = reset_time(r, UP, V::Z * 9., 55);
+        let hard = reset_time(r, UP, V::Z * 27., 55);
+        let dive = reset_time(r, V::X + UP * R, V::Z * 27., 55);
+        assert!(central < hard && hard < 55 && dive > 55);
+    }
+
+    #[test]
+    fn real_glove_rebound_locks_out_a_second_reach_until_the_body_resets() {
+        let m = rolling_shot(true, true, 0.55, 48);
+        let hit = m.data.contacts[0];
+        assert_eq!(hit.action, "parry");
+        assert!(hit.part.ends_with("glove"));
+        assert!(!m.held && m.owner.is_none());
+        let delta = V::from_array(hit.before) - V::from_array(hit.after);
+        let reset = reset_time(m.players[11], V::from_array(hit.ball), delta, 55);
+        assert_eq!(m.keepers[1].recover, m.tick + reset);
+        assert!(rolling_shot(true, true, 2.75, 48).data.contacts.is_empty());
     }
 }

@@ -21,9 +21,9 @@ TARGETS = {"match_goals": (2.5, 3.5), "pass_pct": (78, 85), "passes": (850, 1200
            "match_penalties": (0.15, 0.40), "cross_attack_header_pct": (25, 35)}
 
 
-def fixtures(full):
+def fixtures(full, first_seed=3101):
     dev = [("development", seed, b, r) for seed in range(10) for b, r in TACTICS]
-    holdout = [("holdout", seed, b, r) for seed in range(3101, 3108) for b, r in STYLES]
+    holdout = [("holdout", seed, b, r) for seed in range(first_seed, first_seed + 7) for b, r in STYLES]
     return [dict(split=split, seed=s, blue=b, red=r, seconds=5400 if full else 90)
             for split, s, b, r in (dev + holdout if full else dev[:3])]
 
@@ -45,11 +45,15 @@ def evaluate(game, seconds):
     return row
 
 
-def run(split, seed, blue, red, seconds, mode):
+def simulate_match(seed, blue, red, seconds, mode):
     raw = subprocess.check_output(["target/release/football-cli", "--match", "11",
                                    "--" + mode.replace("_", "-"), "--seconds", str(seconds),
                                    "--seed", str(seed), "--blue", blue, "--red", red], timeout=330)
-    return evaluate(json.loads(raw), seconds)
+    return json.loads(raw)
+
+
+def run(split, seed, blue, red, seconds, mode):
+    return evaluate(simulate_match(seed, blue, red, seconds, mode), seconds)
 
 
 def compare(left, right):
@@ -72,9 +76,12 @@ def assess(metrics):
 
 
 def report(groups, full, simulate=run):
-    cases = fixtures(full)
+    return paired_report(groups, full, simulate, fixtures(full), ("match_tuning", "realism_pass"))
+
+
+def paired_report(groups, full, simulate, cases, modes):
     pairs = []
-    for mode in ("match_tuning", "realism_pass"):
+    for mode in modes:
         rows = groups[mode]["results"]
         require(len(rows) == len(cases), f"missing fixtures for {mode}")
         for case, row in zip(cases, rows, strict=True):
@@ -88,7 +95,6 @@ def report(groups, full, simulate=run):
     # complete pairs, replacing both games with the next fixed seed block.
     # A malformed game is a failure and can never be replaced.
     result["forfeits"] = []
-    modes = ("match_tuning", "realism_pass")
     complete = [[], []]
     for case, original in zip(cases, zip(*pairs, strict=True), strict=True):
         rows = original
@@ -134,7 +140,7 @@ def report(groups, full, simulate=run):
     return result
 
 
-def save(data, path, strict):
+def save(data, path, strict, extra=()):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     if data["failures"]:
@@ -146,7 +152,7 @@ def save(data, path, strict):
         group = data[split]
         print(split, group["pairs"], "pairs")
         for key in (*TARGETS, "conversion_pct", "aerial_catches", "aerial_spills",
-                    "rapid_boot_blocks", "rapid_boot_gains_over_5_mps"):
+                    "rapid_boot_blocks", "rapid_boot_gains_over_5_mps", *extra):
             if key in group["delta"]:
                 print(f"  {key:31} {group['before'][key]:7.3f} -> {group['after'][key]:7.3f}")
         if "targets" in group:
@@ -156,8 +162,8 @@ def save(data, path, strict):
         raise SystemExit(f"tuning targets missed, see {path}")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+def benchmark(description, modes, schedule, simulate, summarize, output, extra=()):
+    ap = argparse.ArgumentParser(description=description)
     ap.add_argument("--full", action="store_true", help="100 pairs of regulation matches")
     ap.add_argument("--strict", action="store_true", help="require overall and holdout target ranges")
     ap.add_argument("--jobs", type=int, default=4)
@@ -165,11 +171,15 @@ def main():
     if args.jobs < 1 or (args.strict and not args.full):
         ap.error("jobs must be positive and --strict requires --full")
     groups = {}
-    for mode in ("match_tuning", "realism_pass"):
-        groups[mode] = batch(run, [dict(c, mode=mode) for c in fixtures(args.full)], args.jobs)
+    for mode in modes:
+        groups[mode] = batch(simulate, [dict(c, mode=mode) for c in schedule(args.full)], args.jobs)
         print(mode, groups[mode]["cases"], "matches", flush=True)
-    path = Path("target/a139") / ("full.json" if args.full else "quick.json")
-    save(report(groups, args.full), path, args.strict)
+    path = Path(output) / ("full.json" if args.full else "quick.json")
+    save(summarize(groups, args.full), path, args.strict, extra)
+
+
+def main():
+    benchmark(__doc__, ("match_tuning", "realism_pass"), fixtures, run, report, "target/a139")
 
 
 if __name__ == "__main__":

@@ -95,13 +95,18 @@ impl Match {
                 * ((0.34 - b.point.y) / 0.14).clamp(0., 1.)
                 * self.technique(i);
             let lag = (out - r.vel).length();
+            let mut settled = out;
             if control > 0. && lag > 0.85 && (out - v).dot(n) > 0. {
                 let cushion = r.vel + (out - r.vel).clamp_length_max(0.85);
                 let change = out.lerp(cushion, 0.65 * control) - v;
                 if change.dot(n) > 0. {
-                    return v + change.clamp_length_max((out - v).length());
+                    settled = v + change.clamp_length_max((out - v).length());
                 }
             }
+            if self.composure && elapsed > 0.10 && control > 0. {
+                return self.receive_under_pressure(i, b, settled, control);
+            }
+            return settled;
         }
 
         // A quick second graze is not another full dribble stroke. Keep

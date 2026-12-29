@@ -583,7 +583,7 @@ accept-a107-full: build
 .PHONY: live-cross accept-a115-core accept-a115
 WING ?= right
 live-cross: build
-	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left) $(if $(filter 1,$(REALISM)),--realism-pass,$(if $(filter 1,$(TUNED)),--match-tuning))
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- $(if $(filter left,$(WING)),--left) $(if $(filter 1,$(COMPOSURE)),--composure,$(if $(filter 1,$(REALISM)),--realism-pass,$(if $(filter 1,$(TUNED)),--match-tuning)))
 
 accept-a115-core: build
 	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery:: game::carry_inertia:: game::aerial::shoulder::
@@ -663,3 +663,24 @@ accept-a139: accept-a139-core
 
 accept-a139-full: build
 	python3 -B tools/accept_a139.py --full --jobs $(A139_JOBS) $(if $(filter 1,$(STRICT)),--strict)
+
+# A140–A155. Fresh holdout seeds, transition and discipline audits.
+.PHONY: live-composure accept-a155-core accept-a155 accept-a155-full
+A155_JOBS ?= 4
+live-composure: build
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_match.tscn -- --composure
+
+accept-a155-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,goalkeeper defence tempo pilot law_tests rules referee touch heading aerial::intercept high_ball,game::$(part)::)
+	$(REALISM_PY) training/check_env.py
+	python3 -B -m unittest tools.test_accept_a131 tools.test_realism_audit tools.test_accept_a139 tools.test_composure_audit tools.test_accept_a155
+	python3 -B tools/check_tuned_live.py --composure
+	python3 -B tools/accept_a155.py --jobs $(A155_JOBS)
+
+accept-a155: accept-a155-core
+	$(call PHYSICAL_CHECK,check_live_match) --composure
+	$(call PHYSICAL_CHECK,check_live_cross) --composure
+	$(call PHYSICAL_CHECK,check_live_motion) "$(CURDIR)/target/a155/duel-37.json"
+
+accept-a155-full: build
+	python3 -B tools/accept_a155.py --full --jobs $(A155_JOBS) $(if $(filter 1,$(STRICT)),--strict)

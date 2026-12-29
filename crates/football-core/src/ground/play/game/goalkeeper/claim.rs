@@ -8,7 +8,7 @@ const SEPARATION: f32 = R + 0.095;
 
 impl Glove {
     pub(in super::super) fn high(&self, arm: V, palms: V, contest: f32, ready: bool) -> Handling {
-        self.resolve_high(arm, palms, None, contest, ready)
+        self.resolve_high(arm, palms, None, contest, ready, false)
     }
 
     /// Both hand velocities come from this tick's sweep. Never move a
@@ -21,7 +21,18 @@ impl Glove {
         contest: f32,
         ready: bool,
     ) -> Handling {
-        self.resolve_high(arm, palms, Some(other_velocity), contest, ready)
+        self.resolve_high(arm, palms, Some(other_velocity), contest, ready, false)
+    }
+
+    pub(in super::super) fn secure_claim(
+        &self,
+        arm: V,
+        palms: V,
+        other_velocity: V,
+        contest: f32,
+        ready: bool,
+    ) -> Handling {
+        self.resolve_high(arm, palms, Some(other_velocity), contest, ready, true)
     }
 
     fn resolve_high(
@@ -31,6 +42,7 @@ impl Glove {
         other_velocity: Option<V>,
         contest: f32,
         ready: bool,
+        cushion: bool,
     ) -> Handling {
         let n = self.normal;
         let hand = self.hand.clamp_length_max(10.);
@@ -83,7 +95,20 @@ impl Glove {
                 let shear = ((surface - far_surface).length_squared() / 100.).min(1.);
                 let together = (1. - opening / 3.).clamp(0., 1.) * (1. - 0.60 * shear);
                 let stroke = (0.55 - 0.24 * stretch) * cover * together * brace;
-                let capacity = limit * (1. + stroke).sqrt() * (0.75 + 0.25 * together);
+                // A keeper can yield through both shoulders after a clean
+                // two-palm arrival. Only the closing component is absorbed:
+                // spin, imbalance and separating fingers still cause spills.
+                let give = if cushion && contest < 0.25 {
+                    let stable = ((brace - 0.58) / 0.32).clamp(0., 1.);
+                    let paired = ((together - 0.60) / 0.32).clamp(0., 1.);
+                    let far_closing = -far_surface.dot(far_n);
+                    // Up to 7.5 cm of controlled travel over 30 ms.
+                    2.5 * stable * paired * cover * (closing.min(far_closing) / 7.).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                let capacity = limit * (1. + stroke).sqrt() * (0.75 + 0.25 * together)
+                    + give * incidence.clamp(0., 1.);
                 (load, capacity)
             } else {
                 let far_surface = relative + self.spin.cross(-R * far_n);
@@ -121,6 +146,39 @@ mod tests {
             support: 1.,
         };
         (glove, palms)
+    }
+
+    #[test]
+    fn shoulder_give_is_reserved_for_a_clean_and_balanced_arrival() {
+        let (mut g, palms) = two_hands(19.);
+        let arm = V::Z * REACH;
+        assert!(matches!(
+            g.claim(arm, palms, V::ZERO, 0., true),
+            Handling::Spill(_)
+        ));
+        assert!(matches!(
+            g.secure_claim(arm, palms, V::ZERO, 0., true),
+            Handling::Catch
+        ));
+        assert!(matches!(
+            g.secure_claim(arm, palms, V::X * 4., 0., true),
+            Handling::Spill(_)
+        ));
+        assert!(matches!(
+            g.secure_claim(arm, palms, V::ZERO, 0.8, true),
+            Handling::Fist(_)
+        ));
+        g.support = 0.38;
+        assert!(matches!(
+            g.secure_claim(arm, palms, V::ZERO, 0., true),
+            Handling::Spill(_)
+        ));
+        g.support = 1.;
+        g.far_distance = SEPARATION + 0.035;
+        assert!(matches!(
+            g.secure_claim(arm, palms, V::ZERO, 0., true),
+            Handling::Fist(_)
+        ));
     }
 
     #[test]
@@ -253,12 +311,23 @@ mod tests {
     }
 
     fn crossing_mode(x: f32, speed: f32, bump: bool, enhanced: bool, realism_pass: bool) -> Match {
+        crossing_with(
+            x,
+            speed,
+            bump,
+            Options {
+                realism_pass,
+                contact_physics: enhanced,
+                ..Options::default()
+            },
+        )
+    }
+
+    fn crossing_with(x: f32, speed: f32, bump: bool, options: Options) -> Match {
         let mut m = Match::new(Options {
             size: 11,
-            realism_pass,
             realistic_physics: true,
-            contact_physics: enhanced,
-            ..Options::default()
+            ..options
         });
         m.tick = 120;
         m.last = 9;
@@ -301,6 +370,25 @@ mod tests {
             assert!(hit.fraction > 0. && hit.fraction < 1.);
         }
         m
+    }
+
+    #[test]
+    fn composure_never_grants_possession_after_a_spill_or_miss() {
+        let options = Options {
+            composure: true,
+            ..Options::default()
+        };
+        for (x, speed, bump) in [(0., 14., true), (0., 32., false), (0.36, 14., false)] {
+            let m = crossing_with(x, speed, bump, options);
+            assert!(!m.held && m.owner.is_none());
+            if x == 0. {
+                assert!(m.loose);
+                assert_eq!(m.data.contacts[0].action, "parry");
+                assert_eq!(m.data.mechanics.full.unwrap().aerial_spills, 1);
+            } else {
+                assert!(m.data.contacts.is_empty());
+            }
+        }
     }
 
     #[test]

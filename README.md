@@ -16,6 +16,12 @@ make live
 
 執行 `make live-cross`，或從首頁進入「傳中練習」。右路向上進攻時，左上輕按 L 找近柱，向左蓄力找遠柱，左下倒三角。空白鍵起跳，K 頭球攻門。按 R 或按下左搖桿重試，Tab 左右互換。詳見 [A108～A115 控球、動作匹配與傳中練習](docs/A108-A115-控球與傳中練習.md)。
 
+### A140～A155 高壓防守、傳控與爭頂
+
+執行 `make live-composure` 玩 11 對 11，或用 `make live-cross COMPOSURE=1` 練習傳中。AI 會提早煞車、封住反擊路線，受壓時也能選擇頭球回做。門將接高球時會考慮肩部緩衝，撲出近射後需要時間恢復。詳見 [A140～A155 無頭驗收](docs/A140-A155-高壓防守與傳控.md)。
+
+CLI 和訓練腳本使用 `--composure`，Python 環境設定 `composure=True`。預設比賽與舊版旗標保留原行為。
+
 ### A132～A139 比賽真實性與獨立驗收
 
 執行 `make live-realism` 玩 11 對 11，或用 `make live-cross REALISM=1` 練習傳中和爭頂。新版調整了 AI 射門、門將撲救和接高球、封堵、身體對抗判罰、腳下連續碰撞與傳控節奏。CLI 和訓練腳本使用 `--realism-pass`，Python 環境設定 `realism_pass=True`。
@@ -81,6 +87,9 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `make accept-a131-core` | Rust 專項、Python 訓練一致性、手動傳中和短場比較 |
 | `make accept-a131` | 加上 Godot 即時對戰、傳中練習與骨架驗收 |
 | `make accept-a131-full` | A123 對 A131，30 組同種子、同戰術的 90 分鐘比賽 |
+| `make accept-a155-core` | Rust 專項、Python 訓練環境、傳中和短場對照 |
+| `make accept-a155` | 加上 Godot 無頭對戰、傳中練習與動作匹配 |
+| `make accept-a155-full` | A139 對 A155，100 組完整配對。可加 `STRICT=1` 檢查調校目標與新版棄賽 |
 | `make accept-a139-core` | Rust 專項、Python 一致性、手動爭頂和短場對照 |
 | `make accept-a139` | 加上 Godot 無頭對戰、傳中練習及動作匹配 |
 | `make accept-a139-full` | A131 對 A139，30 組開發賽和 70 組保留賽。可加 `STRICT=1` 強制檢查目標範圍 |

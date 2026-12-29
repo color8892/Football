@@ -72,6 +72,56 @@ impl Match {
         clear && (stranded || distance < 12. + angle * 6. + setup * 3.5)
     }
 
+    /// The long outlet is useful only if the runner can meet the *ball*
+    /// in time. Beating the nearest defender to an empty spot isn't enough.
+    pub(super) fn counter_outlet(&self, i: usize, p: V) -> Option<Plan> {
+        let plan = self.launch(i, p)?;
+        if !self.composure || !self.tune_tempo() || !self.open_play(i) {
+            return Some(plan);
+        }
+        let j = plan.receiver?;
+        let gap = plan.target - p;
+        let dir = gap.normalize_or_zero();
+        let runner = self.players[j];
+        let arrival =
+            (plan.target - runner.pos - runner.vel * 0.4).length() / (6.8 * self.skills[j].pace);
+        let long = plan.kind == "long";
+        let travel = if long { 1.5 } else { gap.length() / 12. };
+        let r = self.players[i];
+        let pressured = self.closest(i) < 1.6;
+        let ready = self.tick >= self.recovery[j]
+            && !self.drives.get(j).is_some_and(active::Drive::down)
+            && arrival < travel + 0.55
+            && r.face.dot(dir) > if pressured { 0.45 } else { -0.1 }
+            && r.balance > 0.5;
+        if ready
+            && (long
+                || self
+                    .field
+                    .lane(p, plan.target, i / self.field.n, &self.players)
+                    > 1.)
+        {
+            return Some(plan);
+        }
+        // Look for the intermediate runner instead. Let normal carrying
+        // continue if all we have is a square ball or a blind clearance.
+        if !pressured && self.tick.saturating_sub(self.since) < HZ {
+            return None;
+        }
+        let short = self.tempo_plan(
+            i,
+            p,
+            Plan {
+                kind: "pass",
+                ..plan
+            },
+        );
+        (short.kind == "pass"
+            && (short.target - p).dot(self.field.dir(i / self.field.n)) > 4.
+            && (short.target - p).dot(r.face) > 0.)
+            .then_some(short)
+    }
+
     pub(super) fn tempo_plan(&self, i: usize, p: V, plan: Plan) -> Plan {
         let f = self.field;
         if !self.open_play(i)
@@ -134,13 +184,20 @@ impl Match {
                 };
                 let touchline = (target.x.abs() + 3.5 - f.x).max(0.);
                 let diagonal = wide && target.x.abs() > f.x * 0.42 && forward > 1.;
+                // A long diagonal has more time to be intercepted. When
+                // two receivers are open, prefer a short, supported outlet.
+                let risk = if self.composure {
+                    (dist - 7.).max(0.) * 0.92 + (3.5 - space).max(0.) * 2.1
+                } else {
+                    0.
+                };
                 let score = lane.min(3.) * 2.1 + space * 0.72 + forward * 0.34
                     - dist * 0.28
                     - (dist - 13.).max(0.) * 0.5
                     + if diagonal { 2.8 } else { 0. }
                     - touchline * 1.2;
                 Some((
-                    score + bias,
+                    score + bias - risk,
                     Plan {
                         kind: "pass",
                         receiver: Some(j),

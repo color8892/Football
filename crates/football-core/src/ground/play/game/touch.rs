@@ -1,4 +1,5 @@
 use super::*;
+mod receive;
 mod settle;
 use goalkeeper::handling::{self, Glove, Handling};
 
@@ -188,11 +189,17 @@ impl Match {
             if i.is_multiple_of(f.n) {
                 let k = &mut self.keepers[team];
                 let base = Rig::runner_pose(*r, "keeper", "set", 0.015);
+                let delay = if self.composure
+                    && reads[team].is_none()
+                    && self.owner.is_none()
+                    && self.pilot[i].is_none()
+                {
+                    handling::reaction(*r, p, v, dir)
+                } else {
+                    16 + (r.vel.length() * 3.) as u32
+                };
                 let active =
-                    // On the move it takes longer to see it and set.
-                    grab[team]
-                        && self.tick >= k.recover
-                        && self.tick >= self.since + 16 + (r.vel.length() * 3.) as u32;
+                    grab[team] && self.tick >= k.recover && self.tick >= self.since + delay;
                 let dive = active
                     && reads[team].is_none()
                     && p.y < 0.5
@@ -334,6 +341,18 @@ impl Match {
             let aim = flat(p + v * DT) - axis * behind;
             let goal =
                 hip + (aim - hip).clamp_length_max(0.37) + UP * (p.y - 0.025).clamp(FLOOR, 0.22);
+            // A blocked foot must unload before trying to reach again. The
+            // withdrawing toe is still swept by the normal collision pass.
+            let goal = if self.composure
+                && !carry
+                && !receiving
+                && strike.is_none()
+                && self.pilot[i].is_none()
+            {
+                receive::unload(&self.data.contacts, self.tick, i, j, hip, goal)
+            } else {
+                goal
+            };
             // Stab at a dead ball. At normal pace the stance pulls the foot back
             // as fast as it reaches, and two players could block each other.
             let pace = if v.length() < 0.3 { 17. } else { 8.2 };
@@ -633,7 +652,13 @@ impl Match {
                         let shoulder = chest + side(r.face) * sign(j - 5) * 0.19;
                         if self.realism_pass {
                             let far_velocity = (rig.points[other] - old[i].points[other]) / DT;
-                            glove.claim(
+                            let claim = if self.composure {
+                                Glove::secure_claim
+                            } else {
+                                Glove::claim
+                            };
+                            claim(
+                                &glove,
                                 center - shoulder,
                                 far - center,
                                 far_velocity,
@@ -643,6 +668,15 @@ impl Match {
                         } else {
                             glove.high(center - shoulder, far - center, self.contest(i), ready)
                         }
+                    } else if self.composure {
+                        glove.redirect(
+                            catch,
+                            crowd || high_save,
+                            p - r.pos,
+                            f.dir(team),
+                            p.x,
+                            ready,
+                        )
                     } else if self.realism_pass {
                         glove.save(catch, crowd || high_save, p - r.pos, f.dir(team))
                     } else {
@@ -696,7 +730,12 @@ impl Match {
                         _ => unreachable!(),
                     };
                     out = velocity;
-                    k.recover = self.tick + ticks;
+                    k.recover = if self.composure && !high {
+                        let reset = handling::reset_time(r, p, v - velocity, ticks);
+                        k.recover.max(self.tick + reset)
+                    } else {
+                        self.tick + ticks
+                    };
                     // A loose save can also follow a shot without a service.
                     self.box_play = Some(box_play::Phase::Loose {
                         hit: self.tick,
@@ -949,7 +988,7 @@ impl Match {
                 self.trial = None;
                 self.pending = None;
                 self.last = i;
-            } else if self.tick - t >= 22 {
+            } else if self.tick - t >= self.recovery_ticks(i, p, ball.linvel()) {
                 self.acquire(i, ball);
                 self.trial = None;
             }

@@ -123,3 +123,125 @@ fn legal_shoulder_race_in_the_box_still_resolves_the_collision() {
         assert!(closing(m.players[9], m.players[4]) <= 0.01);
     }
 }
+
+fn referee() -> Match {
+    let mut m = Match::new(Options {
+        size: 11,
+        composure: true,
+        ..Default::default()
+    });
+    m.tick = 601;
+    m.line_up_away(0, 14., 20.);
+    m.sight = (V::X * 3., V::ZERO);
+    m
+}
+
+#[test]
+fn equal_closing_speeds_do_not_make_equal_dangerous_charges() {
+    use referee::Card;
+    for (drive, expected) in [(5., Card::Yellow), (7., Card::Red)] {
+        let mut m = referee();
+        let (a, mut b) = pair(drive, drive - 10.);
+        b.face = -F;
+        assert!(charge(a, b, m.sight.0, true, false, false));
+        m.offence(13, 9, a, b);
+        assert_eq!(m.notes.due, vec![(13, expected)]);
+        assert_eq!(m.judge(13, 9, 10.), Some(Card::Red));
+    }
+}
+
+#[test]
+fn running_through_the_back_at_speed_earns_a_red_even_in_the_area() {
+    let mut m = referee();
+    let (mut a, mut b) = pair(7., 0.);
+    b.pos += F * 42.;
+    a.pos += F * 42.;
+    m.sight = (b.pos + F * 0.25, V::ZERO);
+    assert_eq!(m.field.foul(0, b.pos).kind, "penalty");
+    m.offence(13, 9, a, b);
+    assert_eq!(m.notes.due, vec![(13, referee::Card::Red)]);
+}
+
+#[test]
+fn denial_requires_a_controllable_ball_and_an_uncovered_run_on_goal() {
+    use referee::Card;
+    let (mut a, mut b) = pair(6.1, 2.5);
+    a.pos += F * 27.;
+    b.pos += F * 27.;
+    for (owner, pace, cover, card) in [
+        (None, 2.5, 0, None),
+        (Some(9), 14., 0, None),
+        (Some(9), 2.5, 2, None),
+        (Some(9), 2.5, 1, Some(Card::Yellow)),
+        (Some(9), 2.5, 0, Some(Card::Red)),
+    ] {
+        let mut m = referee();
+        m.owner = owner;
+        m.last = 9;
+        m.sight = (b.pos + F * 0.45, F * pace);
+        for k in 0..cover {
+            m.players[14 + k].pos = b.pos + F * 4. + V::X * k as f32;
+        }
+        assert!(charge(a, b, m.sight.0, true, owner.is_some(), false));
+        m.offence(13, 9, a, b);
+        assert_eq!(m.notes.due.first().map(|c| c.1), card);
+    }
+}
+
+#[test]
+fn an_attempt_on_the_ball_in_the_box_mitigates_denial_but_not_a_rear_charge() {
+    use referee::Card;
+    for (back, expected) in [(true, Card::Red), (false, Card::Yellow)] {
+        let mut m = referee();
+        m.owner = Some(9);
+        let mut b = Runner::new(F * 40., F, 0);
+        b.vel = F * 2.5;
+        let axis = if back { F } else { -F };
+        let mut a = Runner::new(b.pos - axis * 0.53, axis, 0);
+        a.vel = axis * 6.1;
+        m.sight = (b.pos + F * 0.25, b.vel);
+        assert!(charge(a, b, m.sight.0, true, true, false));
+        assert_eq!(m.field.foul(0, b.pos).kind, "penalty");
+        m.offence(13, 9, a, b);
+        assert_eq!(m.notes.due, vec![(13, expected)]);
+    }
+}
+
+#[test]
+fn persistent_fouls_start_a_fresh_count_but_a_second_reckless_charge_still_dismisses() {
+    let mut m = referee();
+    let (a, b) = pair(4., 0.);
+    for _ in 0..5 {
+        m.offence(13, 9, a, b);
+        m.show_cards(V::ZERO);
+        m.tick += 600;
+    }
+    assert_eq!(m.data.mechanics.yellows, [0, 1]);
+    assert_eq!(m.data.mechanics.reds, [0, 0]);
+    assert_eq!(m.notes.fouls[13], 1);
+    assert!(m.booked(13));
+    let (a, b) = pair(5.5, 0.);
+    m.offence(13, 9, a, b);
+    assert_eq!(m.data.mechanics.reds, [0, 0]);
+    m.show_cards(V::ZERO);
+    assert_eq!(m.data.mechanics.yellows, [0, 2]);
+    assert_eq!(m.data.mechanics.reds, [0, 1]);
+    assert_eq!(m.notes.leaving, vec![13]);
+    m.change_players("free_kick");
+    assert!(m.field.gone(13));
+}
+
+#[test]
+fn five_distinct_violent_charges_still_end_the_match() {
+    let mut m = referee();
+    let (a, b) = pair(7., 0.);
+    for by in 12..17 {
+        assert!(m.data.abandoned.is_none());
+        m.offence(by, 9, a, b);
+        m.show_cards(V::ZERO);
+        m.change_players("free_kick");
+        m.tick += 600;
+    }
+    assert_eq!(m.data.mechanics.reds, [0, 5]);
+    assert_eq!(m.data.abandoned, Some(1));
+}

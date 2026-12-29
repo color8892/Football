@@ -1,4 +1,5 @@
 use super::*;
+mod composure;
 mod shot_line;
 /// Pressure and marking assignments in open play.
 #[derive(Default)]
@@ -26,6 +27,23 @@ impl Match {
         let Some(s) = flank else {
             if self.match_tuning {
                 self.screen_break(team, ball, carrier, &mut out);
+            }
+            if self.composure
+                && self.styles[team] == Style::Press
+                && carrier.is_some()
+                && out.ball.is_none()
+                && self.routine.is_none()
+                && self.box_play.is_none()
+                && self.press_trigger(team, ball)
+            {
+                out.ball = f
+                    .ids(team)
+                    .skip(1)
+                    .filter(|&i| self.pilot[i].is_none() && self.tick >= self.recovery[i])
+                    .min_by(|&a, &b| {
+                        self.pressing_cost(a, ball)
+                            .total_cmp(&self.pressing_cost(b, ball))
+                    });
             }
             return out;
         };
@@ -185,7 +203,18 @@ impl Match {
         if outlet > 0.32 * f.z {
             return spot;
         }
-        let line = (outlet - 4.).clamp(-0.20 * f.z, 0.);
+        let cushion = if self.composure {
+            // A quick outlet needs space to turn. Keep the far centre
+            // back a stride deeper while the ball is on the opposite side.
+            5.0 + if base.x * p.x < 0. && p.x.abs() > f.x * 0.35 {
+                1.6
+            } else {
+                0.
+            }
+        } else {
+            4.
+        };
+        let line = (outlet - cushion).clamp(-0.20 * f.z, 0.);
         let depth = spot.dot(dir).min(line);
         f.clamp(dir * depth + V::X * (base.x * 0.72 + p.x * 0.08))
     }
@@ -207,6 +236,7 @@ impl Match {
             || self.box_play.is_some()
             || self.crossing.is_some()
             || ball.x.abs() > f.x * 0.42
+                && !(self.composure && transition && self.styles[team] == Style::Press)
             || (!transition && depth < f.z - 24.)
         {
             return;
@@ -216,6 +246,9 @@ impl Match {
             .skip(1)
             .filter(|&i| self.tick >= self.recovery[i] && self.pilot[i].is_none());
         let distance = |i: usize| {
+            if self.composure {
+                return self.pressing_cost(i, ball);
+            }
             let r = self.players[i];
             (r.pos + r.vel * 0.18).distance(ball) + if self.winded[i] { 6. } else { 0. }
         };
@@ -276,6 +309,9 @@ impl Match {
                 .min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
                 .map(|i| (i, spot));
         }
+        if self.composure && transition {
+            self.cover_break(team, ball, out);
+        }
     }
 }
 
@@ -292,6 +328,9 @@ impl Match {
         let team = i / f.n;
         if i.is_multiple_of(f.n) || self.pilot[i].is_some() || self.held {
             return wish;
+        }
+        if self.composure {
+            return self.approach_press(i, wish, acceleration);
         }
         let Some(other) = self
             .owner
@@ -399,6 +438,24 @@ impl Match {
     pub(super) fn press_trigger(&self, team: usize, ball: V) -> bool {
         let f = self.field;
         let d = f.dir(team);
+        if self.composure && ball.dot(d) > 0. && self.owner.is_some_and(|o| o / f.n != team) {
+            // A second presser leaves space behind. Keep the block if
+            // fewer than two outfield players cover the central outlet.
+            let cover = f
+                .ids(team)
+                .skip(1)
+                .filter(|&i| {
+                    let at = self.players[i].pos;
+                    self.tick >= self.recovery[i]
+                        && at.x.abs() < f.x * 0.5
+                        && (ball - at).dot(d) > 6.
+                })
+                .take(2)
+                .count();
+            if cover < 2 {
+                return false;
+            }
+        }
         if ball.dot(d) < 0. || ball.x.abs() > f.x - 5. {
             return true;
         }

@@ -85,6 +85,9 @@ pub struct Options {
     /// Refine movement, ball control, shot and glove physics and charging decisions.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub realism_pass: bool,
+    /// A155 transitions, officiating, touches and keeper positioning.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub composure: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -128,6 +131,7 @@ impl Stage {
 }
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.realism_pass |= self.composure;
         self.match_tuning |= self.realism_pass;
         self.contact_physics |= self.match_tuning;
         self.calibrated |= self.contact_physics;
@@ -149,6 +153,7 @@ impl Default for Options {
             contact_physics: false,
             match_tuning: false,
             realism_pass: false,
+            composure: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -434,6 +439,7 @@ struct Match {
     contact_physics: bool,
     match_tuning: bool,
     realism_pass: bool,
+    composure: bool,
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -566,6 +572,7 @@ impl Match {
             contact_physics: c.contact_physics,
             match_tuning: c.match_tuning,
             realism_pass: c.realism_pass,
+            composure: c.composure,
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,
@@ -1535,7 +1542,7 @@ impl Match {
                             )
                         };
                         if (taking || gone) && self.late.is_none() && charge() {
-                            hit = Some((i + j - id, id, rules::closing(other, carrier)));
+                            hit = Some((i + j - id, id, other, carrier));
                             self.late = Some(Late {
                                 call: f.foul(id / f.n, carrier.pos),
                                 victim: id,
@@ -1543,7 +1550,7 @@ impl Match {
                             });
                         }
                         if self.owner == Some(id) && charge() {
-                            hit = Some((i + j - id, id, rules::closing(other, carrier)));
+                            hit = Some((i + j - id, id, other, carrier));
                             foul = Some(f.foul(id / f.n, carrier.pos));
                             self.victim = Some(id);
                         }
@@ -1607,8 +1614,8 @@ impl Match {
             }
         }
         self.advance_sway();
-        if let Some((by, victim, speed)) = hit {
-            self.offence(by, victim, speed);
+        if let Some((by, victim, other, carrier)) = hit {
+            self.offence(by, victim, other, carrier);
         } else if let Some((a, b, speed)) = knock
             && foul.is_none()
         {
@@ -2183,7 +2190,7 @@ impl Match {
             && age >= 24
             && age.is_multiple_of(12)
             && r.pos.distance(flat(p)) < 0.54
-            && let Some(ball) = self.launch(i, flat(p))
+            && let Some(ball) = self.counter_outlet(i, flat(p))
         {
             self.data.mechanics.launches[team] += 1;
             self.strike = Some((i, ball, self.tick));
@@ -2541,10 +2548,22 @@ impl Sim {
             players: (0..2 * self.c.size).map(|i| m.pose(i).snapshot()).collect(),
         }
     }
+    // Advantage can leave a card pending when the clock expires. Resolve
+    // it before choosing a winner, extra-time lineup or penalty order.
+    fn close_period(&mut self) {
+        if !self.m.composure || self.m.data.abandoned.is_some() {
+            return;
+        }
+        self.m.show_cards(self.ball().translation());
+        for i in std::mem::take(&mut self.m.notes.leaving) {
+            self.m.leave(i);
+        }
+    }
     /// The match is over: who won? Draws go to penalties if they have to.
     fn settle(&mut self, mut frames: Option<&mut Vec<Sample>>) -> Option<usize> {
         let ahead = |s: [u32; 2]| (s[0] != s[1]).then(|| usize::from(s[1] > s[0]));
         if self.m.data.winner.is_none() {
+            self.close_period();
             let total = |s: &Self| {
                 let (score, first) = (s.m.data.score, s.c.aggregate);
                 ahead([score[0] + first[0], score[1] + first[1]])
@@ -2558,6 +2577,7 @@ impl Sim {
             let mut winner = forfeit(self).or(total(self));
             if winner.is_none() && self.c.stage == Stage::Cup {
                 self.extra_time(frames.as_deref_mut());
+                self.close_period();
                 winner = forfeit(self).or(total(self));
                 if winner.is_some()
                     && let Some(frames) = frames.as_deref_mut()

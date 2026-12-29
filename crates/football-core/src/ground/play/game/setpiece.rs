@@ -701,6 +701,9 @@ impl Match {
     /// Extra speed of the forehead in m/s. Unless ordered otherwise, players
     /// put everything into headers at goal and clearances.
     pub(super) fn head_snap(&self, i: usize, p: V) -> f32 {
+        if let Some((_, snap)) = self.heading_plan(i, p) {
+            return snap * self.head_quality(i);
+        }
         let order = self.pilot[i].unwrap_or_default();
         let snap = match order.power {
             Power::Soft => 0.,
@@ -742,7 +745,9 @@ impl Match {
         let depth = p.dot(d);
         let act = self.pilot[i].map_or(Act::Keep, |c| c.act);
         let mate = self.pilot[i].map(|c| team * f.n + c.mate);
-        let wish = if act == Act::Pass
+        let wish = if let Some((target, _)) = self.heading_plan(i, p) {
+            target - p
+        } else if act == Act::Pass
             && let Some(j) = mate.filter(|&j| j != i && j < (team + 1) * f.n)
         {
             // Down to the feet of a teammate.

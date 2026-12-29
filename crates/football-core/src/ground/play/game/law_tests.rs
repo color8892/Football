@@ -521,3 +521,47 @@ fn a_stoppage_leaves_time_for_whoever_comes_on() {
         assert_eq!(m.wait("throw"), wait);
     }
 }
+
+#[test]
+fn delayed_dismissal_precedes_the_shootout_order() {
+    let mut sim = Sim::new(Options {
+        size: 11,
+        composure: true,
+        decide: true,
+        ..Options::default()
+    })
+    .unwrap();
+    let striker = (1..11)
+        .max_by(|&a, &b| sim.m.skills[a].guile.total_cmp(&sim.m.skills[b].guile))
+        .unwrap();
+    sim.m.notes.due.push((striker, referee::Card::Red));
+    sim.settle(None);
+    assert!(sim.m.field.gone(striker));
+    let events = &sim.m.data.events;
+    let pos = |kind: &str| events.iter().position(|e| e.kind == kind).unwrap();
+    assert!(pos("red") < pos("shootout"));
+    assert!(events.iter().any(|e| e.kind == "penalty"));
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.kind == "penalty" && e.player == Some(striker))
+    );
+}
+
+#[test]
+fn fifth_dismissal_on_the_whistle_ends_even_a_draw() {
+    let mut sim = Sim::new(Options {
+        size: 11,
+        composure: true,
+        decide: true,
+        ..Options::default()
+    })
+    .unwrap();
+    for i in 15..19 {
+        sim.m.leave(i);
+    }
+    sim.m.notes.due.push((19, referee::Card::Red));
+    assert_eq!(sim.settle(None), Some(0));
+    assert_eq!(sim.m.data.abandoned, Some(1));
+    assert!(!sim.m.data.events.iter().any(|e| e.kind == "shootout"));
+}

@@ -313,7 +313,7 @@ impl Match {
                 receiver: Some(i),
             });
         }
-        if let Some(plan) = self.launch(i, p) {
+        if let Some(plan) = self.counter_outlet(i, p) {
             return Some(plan);
         }
         let give = self.wall_pass(i, p).filter(|_| !self.held);

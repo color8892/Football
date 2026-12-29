@@ -314,3 +314,119 @@ fn wide_service_draws_a_closer_marker_than_midfield_buildup() {
         assert!((distances[1] - distances[2]).abs() < 1e-5);
     }
 }
+
+fn pressure_drill() -> Match {
+    let mut m = transition(true, 0);
+    m.realism_pass = true;
+    m.composure = true;
+    m.players[17] = Runner::new(V::ZERO, F, 0);
+    m.players[6] = Runner::new(-F * 5., F, 0);
+    m.players[6].vel = F * 6.4;
+    m
+}
+
+#[test]
+fn high_press_brakes_through_the_existing_acceleration_limit() {
+    for enabled in [false, true] {
+        let mut m = pressure_drill();
+        m.composure = enabled;
+        for _ in 0..360 {
+            let r = m.players[6];
+            if r.pos.distance(m.players[17].pos) <= duel::WIDTH {
+                break;
+            }
+            let wish = m.contain_in_box(6, F * 6.4, 10.);
+            m.players[6].steer(wish, 10.);
+            assert!(m.players[6].vel.distance(r.vel) <= 10. * DT + 1e-5);
+        }
+        let (a, b) = (m.players[6], m.players[17]);
+        assert!(a.pos.distance(b.pos) <= duel::WIDTH);
+        println!("composure={enabled} closing_mps={}", rules::closing(a, b));
+        assert_eq!(
+            rules::charge(a, b, b.pos + F * 0.5, true, true, false),
+            !enabled
+        );
+    }
+}
+
+#[test]
+fn fatigue_repeat_fouls_and_bookings_increase_braking_without_hurting_lateral_runs() {
+    let mut m = pressure_drill();
+    m.players[6].pos = -F * 2.8;
+    let wish = F * 6.4 + V::X;
+    let pace = |m: &Match| m.contain_in_box(6, wish, 10.).dot(F);
+    let fresh = pace(&m);
+    m.data.fitness[6].burst = 0.1;
+    let tired = pace(&m);
+    m.notes.fouls[6] = 2;
+    let repeated = pace(&m);
+    m.notes.booked |= 1 << 6;
+    let booked = pace(&m);
+    assert!(fresh > tired && tired > repeated && repeated > booked);
+    assert_eq!(m.contain_in_box(6, wish, 10.).x, wish.x);
+    assert_eq!(m.contain_in_box(6, -wish, 10.), -wish);
+    m.players[6].vel = V::X * 6.;
+    let running_past = V::X * 6. + F * 0.5;
+    assert_eq!(m.contain_in_box(6, running_past, 10.), running_past);
+    m.pilot[6] = Some(Command::default());
+    assert_eq!(m.contain_in_box(6, wish, 10.), wish);
+}
+
+#[test]
+fn late_tackle_still_brakes_when_the_next_receiver_is_trapping() {
+    let mut m = pressure_drill();
+    m.players[6].pos = -F * 2.;
+    m.owner = None;
+    m.since = m.tick - 16;
+    m.trial = Some((19, m.tick));
+    let wish = F * 6.4;
+    assert!(m.contain_in_box(6, wish, 10.).length() < 4.);
+    m.tick += 32;
+    assert_eq!(m.contain_in_box(6, wish, 10.), wish);
+}
+
+#[test]
+fn fresh_presser_takes_over_and_a_spare_stays_behind_two_marks() {
+    for half in [0, 1] {
+        let mut m = transition(true, half);
+        m.composure = true;
+        let d = m.field.dir(1);
+        m.players[4].pos = d * 21.;
+        m.players[7].pos = V::X * 2.1;
+        assert_eq!(m.defend(0, V::ZERO).ball, Some(6));
+        m.notes.booked |= 1 << 6;
+        let jobs = m.defend(0, V::ZERO);
+        assert_eq!(jobs.ball, Some(7));
+        let (cover, spot) = jobs.cover.unwrap();
+        assert_eq!(cover, 4);
+        for &(marker, at) in jobs.marks.iter().flatten() {
+            assert_ne!(marker, cover);
+            assert!((spot - at).dot(d) > 3.);
+        }
+        m.tick += 6 * HZ;
+        assert!(m.defend(0, V::ZERO).cover.is_none());
+    }
+}
+
+#[test]
+fn one_back_cannot_release_a_second_presser_and_far_back_drops_on_wide_attack() {
+    let mut m = pressure_drill();
+    let d = m.field.dir(0);
+    let ball = d * 20. + V::X * (m.field.x - 2.);
+    for r in &mut m.players[12..22] {
+        r.pos = V::ZERO;
+    }
+    let mut backs = [0.; 2];
+    for (index, i) in [2, 3].into_iter().enumerate() {
+        let spot = m.rest_defence(i, ball, d * 12.);
+        backs[index] = spot.dot(d);
+    }
+    assert!((backs[0] - backs[1]).abs() > 1.5);
+    for r in &mut m.players[1..11] {
+        r.pos = ball;
+    }
+    m.players[2].pos = V::ZERO;
+    assert!(!m.press_trigger(0, ball));
+    m.players[3].pos = V::X * 4.;
+    assert!(m.press_trigger(0, ball));
+}

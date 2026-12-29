@@ -57,6 +57,10 @@ impl Match {
         if path.length() < 1.1 {
             return true;
         }
+        // Keep the entire route clear. Only the last contest at the
+        // destination is worth taking against a near-post inswinger.
+        let defend_post =
+            self.curls_toward_goal(self.sight.1, d) && depth <= 6.6 && at.x.abs() <= 4.3;
         for (j, other) in self.players.iter().enumerate() {
             if j == i || f.gone(j) {
                 continue;
@@ -70,6 +74,7 @@ impl Match {
             // Avoid an exposed wide leap into a striker already under the
             // ball. Close to goal a contested punch can still be necessary.
             if j / f.n != i / f.n
+                && !defend_post
                 && (depth > 5. || at.x.abs() > 4.)
                 && (other.pos + other.vel * time.min(0.32)).distance(at) < 0.95
             {
@@ -347,6 +352,48 @@ mod tests {
             assert_eq!(m.high_ball.is_some(), !blocked);
             assert!(m.data.contacts.is_empty() && m.owner.is_none());
         }
+    }
+
+    #[test]
+    fn an_inswinger_warrants_a_contest_at_the_post_but_never_a_blocked_runway() {
+        for side in [-1., 1.] {
+            let mut m = match_at(11);
+            let d = m.field.dir(1);
+            let arrival = at(&m, 5.6) + V::X * side * 2.;
+            m.players[2].pos = arrival;
+            m.sight.1 = -V::X * side * 16.;
+            m.spin = UP * 32. * m.sight.1.cross(-d).y.signum();
+            assert!(!m.claim_window(11, arrival, 1.6));
+            m.composure = true;
+            assert!(m.claim_window(11, arrival, 1.6));
+            m.spin = -m.spin;
+            assert!(!m.claim_window(11, arrival, 1.6));
+            m.spin = -m.spin;
+            m.players[15].pos = m.players[11].pos.lerp(arrival, 0.5);
+            assert!(!m.claim_window(11, arrival, 1.6));
+        }
+    }
+
+    #[test]
+    fn a_lower_inswinger_can_be_intercepted_without_overriding_manual_timing() {
+        let mut m = match_at(11);
+        let d = m.field.dir(1);
+        let p = at(&m, 1.7) + V::X * 5.2 + UP;
+        let v = -V::X * 9. + UP * 4.45;
+        m.since = m.tick - 1;
+        m.crossing = Some(1.);
+        m.sight = (p, v);
+        m.spin = UP * 32. * v.cross(-d).y.signum();
+        m.read_high_ball(p, v);
+        assert!(m.high_ball.is_none());
+        m.composure = true;
+        m.read_high_ball(p, v);
+        let claim = m.high_ball.unwrap();
+        assert!((claim.ball.y - 1.86).abs() < 0.01);
+        assert!(m.owner.is_none() && m.data.contacts.is_empty());
+        m.pilot[11] = Some(Command::default());
+        m.read_high_ball(p, v);
+        assert!(m.high_ball.is_none());
     }
 
     #[test]

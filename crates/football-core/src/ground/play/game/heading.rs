@@ -2,6 +2,7 @@
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
 mod neck;
+mod plan;
 mod transfer;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -120,7 +121,10 @@ impl Match {
         let d = self.field.dir(i / self.field.n);
         let cmd = self.pilot[i].unwrap_or_default();
         let mate = i / self.field.n * self.field.n + cmd.mate.min(self.field.n - 1);
-        let target = if cmd.act == Act::Pass && mate != i {
+        let plan = self.heading_plan(i, ball);
+        let target = if let Some((target, _)) = plan {
+            target
+        } else if cmd.act == Act::Pass && mate != i {
             self.players[mate].pos
         } else {
             d * self.field.z
@@ -136,7 +140,8 @@ impl Match {
         let swing = r.face * forward + lateral * (0.65 * turn.dot(lateral));
         let base = swing.lerp(-incoming * 0.51, run_on);
         if self.contact_physics {
-            self.loaded_axis(i, wish, base, run_on)
+            let controlled = cmd.act == Act::Pass || plan.is_some_and(|(_, snap)| snap < 2.);
+            self.loaded_axis(i, wish, base, run_on, controlled)
         } else {
             base
         }
@@ -179,9 +184,17 @@ impl Match {
         let coactivation = self.head_quality(i) * strike.timing;
         let coupling = 0.80 + 0.20 * coactivation;
         let pivot = face * 0.105 + UP * 0.044;
-        let lever2 = pivot.cross(surface).length_squared();
+        let lever = pivot.cross(surface);
+        let mut compliance = lever.length_squared() / 0.12;
+        if self.open_header(i) {
+            // Replace the vertical component of the isotropic inertia.
+            // An off-centre blow twists a relaxed neck more easily than a
+            // braced one. A centred forehead has zero yaw moment arm.
+            let yaw_inertia = 0.045 + 0.045 * coactivation * strike.alignment;
+            compliance += lever.y.powi(2) * (yaw_inertia.recip() - 1. / 0.12);
+        }
         strike.effective_mass_kg =
-            ((strike.effective_mass_kg * coupling).recip() + lever2 / 0.12).recip();
+            ((strike.effective_mass_kg * coupling).recip() + compliance).recip();
         let omega = if dive {
             self.dive_omega(i)
         } else {
@@ -201,7 +214,13 @@ impl Match {
         let contact = speed + skin;
         // Aim once, with no synthetic snap term in the steering solve.
         strike.drive_mps = 0.;
-        let aligned = self.aim_header(i, p, v, surface, contact, Some(strike));
+        let mut control = strike;
+        if self.open_header(i) {
+            // Steering authority falls as the hit moves outside the brow.
+            let eccentric = smooth((lever.y.abs() - 0.018) / 0.070);
+            control.alignment *= 1. - 0.72 * eccentric;
+        }
+        let aligned = self.aim_header(i, p, v, surface, contact, Some(control));
         let aligned = if let Some(t) = strike.transfer {
             // A grazing hit retains more of the incoming line. Limit
             // steering before applying the measured change in brow pitch.

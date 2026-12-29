@@ -56,13 +56,16 @@ impl Match {
 
     // Motor target only. The impulse needed to redirect a fast cross is
     // closer to the incident axis than that for a slow looping ball.
-    pub(super) fn loaded_axis(&self, i: usize, wish: V, base: V, flick: f32) -> V {
+    pub(super) fn loaded_axis(
+        &self,
+        i: usize,
+        wish: V,
+        base: V,
+        flick: f32,
+        controlled: bool,
+    ) -> V {
         let r = self.players[i];
-        let desired = if self.pilot[i].is_some_and(|c| c.act == Act::Pass) {
-            8.
-        } else {
-            13.
-        };
+        let desired = if controlled { 8. } else { 13. };
         let push = (wish * desired - flat(self.sight.1 - r.vel)).normalize_or(base);
         let reach = push.dot(r.face);
         // Avoid reversing the skull for a blind contact or ball running on.
@@ -95,7 +98,12 @@ impl Match {
             .dot(side(self.players[i].face))
             .abs();
         let brace = self.brace(i) * h.timing * h.alignment;
-        let share = 0.36 + 0.15 * brush + 0.12 * shear - 0.11 * brace;
+        let mut share = 0.36 + 0.15 * brush + 0.12 * shear - 0.11 * brace;
+        if self.open_header(i) {
+            // Route more of an oblique shock through the moving skull.
+            // The total recoil and its energy ceiling remain unchanged.
+            share += 0.10 * shear * (1. - brace);
+        }
         let inverse = self.skeletons[i].inverse_mass(3);
         let limit = (0.85 / (h.effective_mass_kg * inverse).max(0.001)).sqrt();
         Neck {
@@ -169,6 +177,30 @@ mod tests {
         ball.set_angvel(V::ZERO, true);
         assert!(m.contacts(ball, meet - v * (0.5 * DT), &old).is_none());
         (speed, ball.linvel())
+    }
+
+    #[test]
+    fn measured_forehead_and_oblique_impacts_load_the_neck_differently() {
+        let strike = |n: V, enabled| {
+            let mut m = setup(true, Power::Hard);
+            m.pilot[I] = None;
+            m.composure = enabled;
+            let (_, out) = release(&mut m, n, V::ZERO);
+            let h = m.data.contacts.last().unwrap().heading.unwrap();
+            let neck = h.neck.unwrap();
+            assert!((neck.recoil_ns - (out - INBOUND * 12.).length() * MASS).abs() < 0.001);
+            (h.effective_mass_kg, out, neck.joint_share)
+        };
+        let front = strike(F, true);
+        let edge = (F + V::X * 0.84).normalize();
+        let glancing = strike(edge, true);
+        let prior = strike(edge, false);
+        println!(
+            "A153 effective kg, release m/s, recoil share: front {front:?}, edge {glancing:?}, prior {prior:?}"
+        );
+        assert!(front.0 > glancing.0 && prior.0 > glancing.0);
+        assert!(front.1.dot(F) > glancing.1.dot(F));
+        assert!(glancing.2 > front.2);
     }
 
     #[test]

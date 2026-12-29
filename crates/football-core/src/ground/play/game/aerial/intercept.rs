@@ -67,7 +67,29 @@ impl Match {
                 }
                 // Prefer a timely hit above the brow to waiting for a chest
                 // trap. Leave a margin for a final check step or a shoulder.
-                let cost = 1.5 * time + 2. * (error - 0.035).abs() + 0.4 * effort * effort;
+                let mut target_height = 0.035;
+                let mut waiting = 0.;
+                if self.ai_heading(i) {
+                    // A marker arriving at the planned landing lane will
+                    // challenge the next, lower part of the descending arc.
+                    // Attack earlier, still within the same reach envelope.
+                    let gap = f
+                        .ids(1 - i / f.n)
+                        .map(|j| {
+                            let other = self.players[j];
+                            (other.pos + other.vel * time.min(0.55)).distance(hip)
+                        })
+                        .fold(2.5, f32::min);
+                    let pressure = smooth((2.5 - gap) / 1.7);
+                    target_height += 0.072 * pressure;
+                    if choice == Choice::Stand {
+                        waiting = 0.22 * pressure;
+                    }
+                }
+                let cost = 1.5 * time
+                    + 2. * (error - target_height).abs()
+                    + 0.4 * effort * effort
+                    + waiting;
                 if cost < score {
                     score = cost;
                     best = Some(Approach {
@@ -140,6 +162,29 @@ mod tests {
         assert!(m.read_cross(9, p, v, w).is_none());
         m.update_approach();
         assert!(m.approach.is_none());
+    }
+
+    #[test]
+    fn anticipates_a_closing_challenge_without_changing_manual_service() {
+        for flank in [-1., 1.] {
+            let (mut m, p, v, w) = service(flank, 0);
+            m.composure = true;
+            let free = m.read_cross(9, p, v, w).unwrap();
+            m.players[12] = Runner::new(free.hip + F * 3., -F, 0);
+            m.players[12].vel = -F * 5.;
+            let marked = m.read_cross(9, p, v, w).unwrap();
+            println!(
+                "A145 free/pressed meet: {} / {}",
+                free.attempt.meet, marked.attempt.meet
+            );
+            assert_eq!(marked.attempt.choice, Choice::Jump);
+            assert!(marked.attempt.meet < free.attempt.meet);
+            assert!(marked.jump(marked.attempt.meet - 36));
+            m.live_control = true;
+            assert_eq!(m.read_cross(9, p, v, w).unwrap().attempt, free.attempt);
+            m.pilot[9] = Some(Command::default());
+            assert!(m.read_cross(9, p, v, w).is_none());
+        }
     }
 
     #[test]

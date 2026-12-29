@@ -107,6 +107,9 @@ pub(super) struct Possession {
     facing: V,
     pressed: bool,
     breaking: bool,
+    // Net depth gained since receiving, not the distance run in circles.
+    gain: Option<f32>,
+    protected: bool,
 }
 
 impl Possession {
@@ -124,6 +127,27 @@ impl Possession {
         let facing = self.facing.dot(dir);
         let returning = self.source == Some(j) && progress < 4.;
         let urgent = self.pressed || self.breaking;
+        if let Some(gain) = self.gain {
+            let opening = run && facing > 0.4 && lane > 1.2;
+            // A third player offering an unobstructed angle can get the
+            // ball before the carrier has to turn into the approaching press.
+            let support = !returning
+                && self.age >= 2 * HZ
+                && distance < 12.
+                && lane > 1.6
+                && facing > -0.1
+                && progress > -1.;
+            if !self.breaking && !opening && !support && (!self.pressed || self.protected) {
+                // Make the nearest defender commit before recycling. Release
+                // the ball sooner after carrying it past the first line.
+                if (returning && gain + progress < 9. && self.age < 6 * HZ)
+                    || (progress < 5. && !diagonal && gain < 10. && self.age < 6 * HZ)
+                    || (self.protected && gain < 7. && self.age < 4 * HZ)
+                {
+                    return None;
+                }
+            }
+        }
         if !urgent && !run {
             // Give a third player time to appear instead of bouncing the
             // first touch back to its sender or playing blind across goal.
@@ -170,7 +194,23 @@ impl Possession {
         };
         let breakaway = if self.breaking && run { 4. } else { 0. };
         let blind = (0.15 - facing).max(0.) * 2.;
-        Some(switch + breakaway + margin.min(3.) - blind)
+        let escape = if m.composure && urgent {
+            // Prefer a clean pass beyond the first presser to a blind turn
+            // or a speculative long ball. Keep a safe retreat available.
+            let ahead = progress.clamp(0., 9.) * 0.39;
+            let risk = (distance - 13.).max(0.) * 0.44 + (1.5 - margin).max(0.) * 2.;
+            ahead
+                - risk
+                - blind
+                - if self.source == Some(j) && !run {
+                    3.
+                } else {
+                    0.
+                }
+        } else {
+            0.
+        };
+        Some(switch + breakaway + margin.min(3.) - blind + escape)
     }
 
     pub(super) fn new(m: &Match, i: usize, p: V, nearest: f32) -> Self {
@@ -200,7 +240,33 @@ impl Possession {
                     (q.pos - p + (q.vel - r.vel) * 0.23).length_squared() < 0.95 * 0.95
                 }))
             || (nearest < 1.7 && p.dot(m.field.dir(team)) < -m.field.z + 16.);
+        let d = m.field.dir(team);
+        let gain = if m.composure && (-m.field.z + 16. ..m.field.z - 20.).contains(&p.dot(d)) {
+            m.data
+                .events
+                .last()
+                .filter(|e| {
+                    e.tick == m.since
+                        && e.player == Some(i)
+                        && matches!(e.kind, "receive" | "intercept")
+                })
+                .map(|e| (p - V::from_array(e.ball)).dot(d))
+        } else {
+            None
+        };
+        let protected = gain.is_some()
+            && r.balance > 0.6
+            && nearest > 0.62
+            && m.field.ids(1 - team).all(|k| {
+                let q = m.players[k];
+                let gap = q.pos - r.pos;
+                let next = gap + (q.vel - r.vel) * 0.27;
+                next.length_squared() > 1.6 * 1.6
+                    || (gap.dot(r.face) < 0.1 && next.dot(r.face) < 0.2)
+            });
         Self {
+            gain,
+            protected,
             source,
             age: m.tick.saturating_sub(m.since),
             facing: r.face,
@@ -490,5 +556,96 @@ mod tests {
         };
         assert_eq!(m.tempo_plan(1, p, cross).kind, "cross");
         assert_eq!(m.release_target(1, p, cross).target, cross.target);
+    }
+
+    fn composed() -> Match {
+        let mut m = game();
+        m.realism_pass = true;
+        m.composure = true;
+        m
+    }
+
+    #[test]
+    fn carrying_forward_instead_of_sideways_earns_an_earlier_recycle() {
+        let mut m = composed();
+        m.tick = m.since + 4 * HZ;
+        let d = m.field.dir(0);
+        for (p, expected) in [(V::X * -10., "carry"), (d * 10., "pass")] {
+            m.players[1].pos = p;
+            m.players[2].pos = p + V::X * 9.;
+            assert_eq!(m.tempo_plan(1, p, outlet()).kind, expected);
+        }
+    }
+
+    #[test]
+    fn a_clear_third_man_is_available_before_the_return_pass() {
+        let mut m = composed();
+        m.tick = m.since + 2 * HZ;
+        m.players[3].pos = -V::X * 8.;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(3));
+        m.players[12].pos = -V::X * 4.;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).kind, "carry");
+    }
+
+    #[test]
+    fn pass_back_can_reopen_when_the_defence_stays_deep() {
+        let mut m = composed();
+        m.tick = m.since + 5 * HZ;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).kind, "carry");
+        m.tick += HZ;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(2));
+    }
+
+    #[test]
+    fn body_between_ball_and_opponent_buys_time_until_second_presser_arrives() {
+        let mut m = composed();
+        let d = m.field.dir(0);
+        m.players[12].pos = -d * 0.8;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).kind, "carry");
+        m.players[13].pos = d * 0.8;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(2));
+    }
+
+    #[test]
+    fn under_pressure_choose_the_third_player_past_the_marker() {
+        let mut m = composed();
+        let d = m.field.dir(0);
+        m.players[12].pos = -V::X * 0.8 + d * 0.14;
+        m.players[3].pos = d * 8.;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(3));
+        m.players[13].pos = d * 5.;
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(2));
+    }
+
+    #[test]
+    fn counter_skips_unavailable_runner_and_uses_the_intermediate_outlet() {
+        let mut m = composed();
+        let d = m.field.dir(0);
+        m.styles[0] = Style::Counter;
+        m.won = Some(m.tick - 6);
+        m.tick += HZ;
+        m.players[3].pos = d * 21.;
+        m.players[4].pos = d * 8. + V::X * 2.;
+        let launch = m.launch(1, V::ZERO).unwrap();
+        let runner = launch.receiver.unwrap();
+        m.recovery[runner] = m.tick + HZ;
+        let safe = m.counter_outlet(1, V::ZERO).unwrap();
+        assert_eq!(safe.kind, "pass");
+        assert_ne!(safe.receiver, Some(runner));
+        assert!(safe.target.dot(d) > 4.);
+        m.composure = false;
+        assert_eq!(m.counter_outlet(1, V::ZERO).unwrap().target, launch.target);
+    }
+
+    #[test]
+    fn midfield_scan_does_not_change_manual_or_cross_choices() {
+        let mut m = composed();
+        let cross = Plan {
+            kind: "cross",
+            ..outlet()
+        };
+        assert_eq!(m.tempo_plan(1, V::ZERO, cross).kind, "cross");
+        m.pilot[1] = Some(Command::default());
+        assert_eq!(m.tempo_plan(1, V::ZERO, outlet()).receiver, Some(2));
     }
 }

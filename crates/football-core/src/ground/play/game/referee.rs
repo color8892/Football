@@ -106,20 +106,107 @@ impl Match {
     pub(super) fn booked(&self, i: usize) -> bool {
         self.notes.booked & (1 << i) != 0
     }
-    /// `by` ran into `victim` at `hit` metres per second.
-    pub(super) fn offence(&mut self, by: usize, victim: usize, hit: f32) {
+    /// Keep the two runners as they were before the impulse.
+    pub(super) fn offence(&mut self, by: usize, victim: usize, a: Runner, b: Runner) {
+        let hit = rules::closing(a, b);
         let f = self.field;
         self.data.mechanics.fouls[by / f.n] += 1;
         self.notes.fouls[by] += 1;
         if !self.cards() {
             return;
         }
-        let card = self.judge(by, victim, hit);
+        let card = if self.composure {
+            self.assess_charge(by, victim, a, b, hit)
+        } else {
+            self.judge(by, victim, hit)
+        };
         if let Some(card) = card {
             self.notes.due.push((by, card));
         }
         self.collision(victim, hit, card.is_some());
     }
+    // Use the pre-impact velocities. A head-on closing speed of 10 m/s
+    // can come from two ordinary runs or one player launching into another.
+    fn assess_charge(
+        &self,
+        by: usize,
+        victim: usize,
+        a: Runner,
+        b: Runner,
+        hit: f32,
+    ) -> Option<Card> {
+        let axis = (b.pos - a.pos).normalize_or_zero();
+        let drive = a.vel.dot(axis);
+        let rear = b.face.dot(axis) > 0.6;
+        let (p, v) = self.sight;
+        let ball = flat(p);
+        let reachable = p.y < 0.75
+            && ball.distance(a.pos) <= 0.88
+            && (ball - a.pos).dot(a.vel) > 0.
+            && (!rear || (ball - a.pos).dot(axis) < 0.35);
+        let uncontrolled = a.balance < 0.65;
+        // Excessive force remains a dismissal even in the area or if the
+        // ball was within reach. Do not use the victim's speed alone.
+        let violent = drive > 6.2
+            && (hit > 12.5
+                || hit > 9.5 && (uncontrolled || drive > 0.62 * hit && !reachable)
+                || rear && hit > 6.2 && !reachable);
+        if violent {
+            return Some(Card::Red);
+        }
+
+        let f = self.field;
+        let team = victim / f.n;
+        let d = f.dir(team);
+        let goal = d * f.z - b.pos;
+        let toward = goal.normalize_or(d);
+        // Last touch alone includes blocks and passes already on their way
+        // to somebody else. Require control and a continuing run on goal.
+        let control = self.owner == Some(victim) || self.trial.is_some_and(|t| t.0 == victim);
+        if control
+            && p.y < 1.
+            && ball.distance(b.pos) < 1.5
+            && flat(v - b.vel).length() < 6.
+            && b.vel.dot(toward) > 2.
+            && b.vel.dot(d) > 1.5
+            && goal.length() < 40.
+        {
+            let cover = f
+                .ids(1 - team)
+                .skip(1)
+                .filter(|&j| {
+                    if j == by {
+                        return false;
+                    }
+                    let gap = self.players[j].pos - b.pos;
+                    let ahead = gap.dot(toward);
+                    ahead > 0.
+                        && ahead < goal.length()
+                        && gap.dot(side(toward)).abs() < (2. + 0.6 * ahead).min(11.)
+                })
+                .count();
+            let penalty = f.foul(team, b.pos).kind == "penalty";
+            let obvious = cover == 0 && goal.length() < 31. && toward.dot(d) > 0.72;
+            if obvious {
+                return Some(if penalty && reachable {
+                    Card::Yellow
+                } else {
+                    Card::Red
+                });
+            }
+            if cover < 2 && !penalty {
+                return Some(Card::Yellow);
+            }
+        }
+        // Apply the same standard after a caution. A new reckless challenge
+        // warrants a second yellow; a minor foul doesn't inherit the first
+        // caution's entire history of persistent infringements.
+        let reckless = (hit > 9.5 && drive > 4.5)
+            || (drive > 5.8 && hit > 6.5 && (!reachable || uncontrolled))
+            || (rear && hit > 5. && drive > 5. && !reachable);
+        (reckless || self.notes.fouls[by] >= 4).then_some(Card::Yellow)
+    }
+
     pub(super) fn judge(&self, by: usize, victim: usize, hit: f32) -> Option<Card> {
         let f = self.field;
         let team = victim / f.n;
@@ -161,6 +248,9 @@ impl Match {
             let second = card == Card::Yellow && self.booked(i);
             if card == Card::Yellow {
                 self.notes.booked |= 1 << i;
+                if self.composure {
+                    self.notes.fouls[i] = 0;
+                }
                 self.data.mechanics.yellows[team] += 1;
                 self.log("yellow", team, Some(i), None, p);
             }

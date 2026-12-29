@@ -123,7 +123,7 @@ def make(args, **kw):
           "full_physics": args.full_physics, "realistic_physics": args.realistic_physics,
           "calibrated": args.calibrated, "contact_physics": args.contact_physics,
           "match_tuning": args.match_tuning, "realism_pass": args.realism_pass,
-          "cross_style": args.cross_style, **kw}
+          "composure": args.composure, "cross_style": args.cross_style, **kw}
     return FootballEnv(args.count, **kw)
 
 
@@ -487,7 +487,7 @@ def replay(args, policy, device):
                                active_body=args.active_body, full_physics=args.full_physics,
                                realistic_physics=args.realistic_physics, calibrated=args.calibrated,
                                contact_physics=args.contact_physics, match_tuning=args.match_tuning,
-                               realism_pass=args.realism_pass,
+                               realism_pass=args.realism_pass, composure=args.composure,
                                cross_style=args.cross_style)
     # Its name on the front page of the viewer.
     style = {"balanced": "平衡", "press": "高壓逼搶", "counter": "反擊", "wide": "邊路"}[args.red]
@@ -572,6 +572,8 @@ def main():
                     help="calibrated play with contact physics and second-ball reactions")
     ap.add_argument("--match-tuning", action="store_true",
                     help="contact physics with adjusted AI tempo, crossing, finishing and defending")
+    ap.add_argument("--composure", action="store_true",
+                    help="A155 possession, pressing, challenges and saves")
     ap.add_argument("--realism-pass", action="store_true",
                     help="A139 open-play physics, defensive decisions and tempo")
     ap.add_argument("--cross-style", choices=["driven", "half", "inswing", "outswing", "lofted"],
@@ -579,8 +581,8 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
     if args.cross_style and not (args.full_physics or args.realistic_physics or args.calibrated or args.contact_physics
-                                 or args.match_tuning or args.realism_pass):
-        ap.error("--cross-style requires --full-physics, --realistic-physics, --calibrated, --contact-physics, --match-tuning or --realism-pass")
+                                 or args.match_tuning or args.realism_pass or args.composure):
+        ap.error("--cross-style requires --full-physics, --realistic-physics, --calibrated, --contact-physics, --match-tuning, --realism-pass or --composure")
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     policy = Policy().to(args.device)

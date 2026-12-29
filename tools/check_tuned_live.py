@@ -11,8 +11,10 @@ from check_live_duels import analyze, play
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--realism-pass", action="store_true")
-    realism = parser.parse_args().realism_pass
-    label = "A139" if realism else "A131"
+    parser.add_argument("--composure", action="store_true")
+    args = parser.parse_args()
+    realism = args.realism_pass or args.composure
+    label = "A155" if args.composure else "A139" if realism else "A131"
     out = Path("target") / label.lower()
     out.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory() as folder:
@@ -20,10 +22,12 @@ def main():
         baseline = reference["outcome"]["open_crosses"][0]
     rows = []
     for jump in (37, 39):
-        game, cross, start = play(out / f"duel-{jump}.json", jump, tuned=not realism, realism=realism, power=.82)
+        game, cross, start = play(out / f"duel-{jump}.json", jump, tuned=not realism, realism=realism,
+                                  composure=args.composure, power=.82)
         check(game["options"]["match_tuning"] and game["options"]["contact_physics"],
               "missing tuned replay settings")
         check(game["options"].get("realism_pass", False) == realism, "wrong mode")
+        check(game["options"].get("composure", False) == args.composure, "wrong composure mode")
         service = game["outcome"]["open_crosses"][0]
         for key in ("tick", "kind", "velocity", "spin"):
             check(service[key] == baseline[key], ("manual cross changed", key))

@@ -51,7 +51,7 @@ class FootballEnv:
                  red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
                  decide=False, active_body=False, full_physics=False, cross_style=None,
                  realistic_physics=False, calibrated=False, contact_physics=False,
-                 match_tuning=False, realism_pass=False):
+                 match_tuning=False, realism_pass=False, composure=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
@@ -61,7 +61,7 @@ class FootballEnv:
                                         full_physics=full_physics, cross_style=cross_style,
                                         realistic_physics=realistic_physics, calibrated=calibrated,
                                         contact_physics=contact_physics, match_tuning=match_tuning,
-                                        realism_pass=realism_pass)
+                                        realism_pass=realism_pass, composure=composure)
 
     def _step(self, orders):
         obs, mask, expert, signals, done, score = (
