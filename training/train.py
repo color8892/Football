@@ -94,6 +94,14 @@ class Policy(nn.Module):
             apart = apart + (y.exp() * (y - F.log_softmax(x, -1)).clamp(-20, 20)).sum(-1)
         return apart.mean()
 
+    def shut(self, heads, mask, floor):
+        """How far acts that are allowed have sunk below the least chance `floor`,
+        as a logarithm. Unlike the entropy, or a random act now and then, its pull
+        does not fade as the chance goes to nothing."""
+        legal = mask[..., :len(ACTS)] > 0
+        short = (math.log(floor) - F.log_softmax(heads[2], -1)).clamp(min=0)
+        return (short * legal).sum(-1).mean()
+
     def sample(self, heads, calm=False):
         """Calm: the best guess instead of a try."""
         def pick(x):
@@ -197,6 +205,38 @@ def keep(policy):
     return {k: v.detach().cpu().clone() for k, v in policy.state_dict().items()}
 
 
+class Spells:
+    """Now and then a player has to do without some acts for a while.
+
+    One odd decision among many teaches little: carrying the ball only pays when
+    it goes on for seconds. During a spell every act is ruled out with even
+    chances, whatever it is, so nothing is taught about which one is right."""
+
+    def __init__(self, count, longest, seed):
+        self.dice, self.longest = np.random.default_rng(seed), int(10 * longest)
+        self.out = np.zeros((count, TEAM, len(ACTS)), bool)
+        self.left = np.zeros((count, TEAM), int)
+        self.share = 0.5  # of the time that something is ruled out
+        self.next(np.ones(count, bool))
+
+    def next(self, over):
+        """One decision later. `over`: matches in which a new try begins."""
+        self.left = np.where(over[:, None], 0, self.left - 1)
+        new = self.left <= 0
+        free = self.dice.random(new.shape) >= self.share
+        out = (self.dice.random(self.out.shape) < 0.5) & ~free[..., None]
+        self.out = np.where(new[..., None], out, self.out)
+        self.left = np.where(new, self.dice.integers(1, self.longest + 1, new.shape), self.left)
+
+    def apply(self, mask):
+        """The choices left, or all of them where nothing would be left."""
+        acts = mask[..., :len(ACTS)]
+        less = acts * ~self.out[:, None]
+        mask = mask.copy()
+        mask[..., :len(ACTS)] = np.where(less.any(-1, keepdims=True), less, acts)
+        return mask
+
+
 def improve(args, policy, device):
     # In the first matches red is an earlier self, in the rest the built-in side.
     # Several earlier selves take turns, so that no single trick is enough.
@@ -217,7 +257,7 @@ def improve(args, policy, device):
     # shot from anywhere would pay, because it gives more tries. Starts take turns
     # every four matches.
     starts = args.start.split(",")
-    alone = np.array([starts[k // 4 % len(starts)].startswith(("solo", "guard")) for k in range(args.count)])
+    alone = np.array([starts[k // 4 % len(starts)].startswith(("solo", "guard", "duo", "feed")) for k in range(args.count)])
     # Decisions left in which nobody may kick, in most of these runs. Whoever
     # shoots at once never finds out what carrying the ball is good for.
     dice = np.random.default_rng(args.seed)
@@ -225,6 +265,7 @@ def improve(args, policy, device):
     def wait():
         return (alone * (dice.random(args.count) < 0.8) * dice.uniform(0, 10 * args.hold, args.count)).astype(int)
     held = wait()
+    spells = Spells(args.count, args.spell, args.seed) if args.spell else None
     kicks = slice(1, len(ACTS))
     learners = [k for k in range(TEAM) if k not in args.built_in]
     opt = torch.optim.Adam([{"params": [*policy.actor.parameters(), policy.spread], "lr": args.lr},
@@ -237,6 +278,15 @@ def improve(args, policy, device):
     for it in range(args.iterations):
         # The critic learns the value of the present play before it is changed.
         warm = it < args.warm
+        # Both helps also spoil good play: an odd kick ends most long runs. So
+        # they go once they have done their work.
+        aid = 1.0
+        if args.fade:
+            begins, ends = args.fade
+            aid = float(np.clip((ends - (it + 1) / args.iterations) / (ends - begins), 0, 1))
+        floor = args.floor * aid
+        if spells:
+            spells.share = 0.5 * aid
         if it % args.refresh == 0:
             past.append(keep(policy))
         if mirror:
@@ -258,7 +308,8 @@ def improve(args, policy, device):
         start, played = time.time(), 0.0
         with torch.no_grad():
             for t in range(args.steps):
-                O[t], M[t] = tensor(obs, device), tensor(mask, device)
+                O[t] = tensor(obs, device)
+                M[t] = tensor(spells.apply(mask) if spells else mask, device)
                 M[t][tensor(held > 0, device).bool(), ..., kicks] = 0
                 heads = policy.heads(O[t], M[t])
                 C[t] = policy.sample(heads)
@@ -277,6 +328,8 @@ def improve(args, policy, device):
                 obs, mask, reward = both[:, :1], both_mask[:, :1], reward[:, :1]
                 over = done | alone & (info["signals"][:, 0, SIGNALS.index("deliveries")] > 0)
                 held = np.where(over, wait(), held - 1)
+                if spells:
+                    spells.next(over)
                 R[t], D[t] = tensor(reward, device), tensor(over, device).float()
                 signals = signals + info["signals"][shown:, 0].sum(0)
             V[-1] = policy.critic(tensor(obs, device)).squeeze(-1)
@@ -296,6 +349,8 @@ def improve(args, policy, device):
         kls, errors = [], []
         for _ in range(args.epochs):
             for pick in torch.randperm(len(flat[0]), device=device).split(args.batch):
+                if len(pick) < min(args.batch, len(flat[0])) // 8:
+                    continue  # a handful left over says little, and one alone has no spread
                 o, m, c, p, a, g = (x[pick] for x in flat)
                 value = F.mse_loss(policy.critic(o).squeeze(-1), g)
                 loss = value
@@ -308,6 +363,8 @@ def improve(args, policy, device):
                     spread = sum(-(F.softmax(x, -1) * F.log_softmax(x, -1)).sum(-1).mean()
                                  for x in heads[1:])
                     loss = value - gain - args.entropy * spread
+                    if floor:
+                        loss = loss + 0.1 * policy.shut(heads, m, floor)
                     if args.anchor:
                         with torch.no_grad():
                             old = first.heads(o, m)
@@ -352,12 +409,15 @@ def selfplay(args, policy, device):
     # Kicking every other moment never gets a player anywhere.
     with torch.no_grad():
         policy.actor[-1].bias[sum(HEADS[:2]) + 1:sum(HEADS[:3])] -= args.patient
+        # What it never does any more it cannot learn about.
+        for act, x in args.urge.items():
+            policy.actor[-1].bias[sum(HEADS[:2]) + ACTS.index(act)] += x
     improve(args, policy, device)
 
 
 def practice(args):
     """One kind of situation again and again instead of whole matches."""
-    return args.start == "corner" or args.start.startswith(("header", "solo", "guard"))
+    return args.start == "corner" or args.start.startswith(("header", "solo", "guard", "duo", "feed"))
 
 
 def evaluate(args, policy, device):
@@ -422,7 +482,7 @@ def replay(args, policy, device):
                                blue="balanced", red=args.red, seed=args.seed)
     # Its name on the front page of the viewer.
     style = {"balanced": "平衡", "press": "高壓逼搶", "counter": "反擊", "wide": "邊路"}[args.red]
-    text = '{"title":' + json.dumps(f"AI vs {style}", ensure_ascii=False) + "," + text[1:]
+    text = json.dumps({"title": f"AI vs {style}", "start": args.start}, ensure_ascii=False)[:-1] + "," + text[1:]
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(text)
     print("wrote", args.out)
@@ -469,14 +529,26 @@ def main():
                          " 0.01, with selfplay 0.2")
     ap.add_argument("--patient", type=float, default=0.0,
                     help="make kicks that much rarer at the start, as a logit")
+    ap.add_argument("--urge", default={},
+                    type=lambda s: {k: float(v) for k, v in (x.split("=") for x in s.split(","))},
+                    help="make acts more likely at the start, as logits: pass=11,through=11")
+    ap.add_argument("--floor", type=float, default=0.0,
+                    help="least chance of every act that is allowed, while learning: 0.01")
+    ap.add_argument("--spell", type=float, default=0.0,
+                    help="now and then rule out some acts for up to so many seconds,"
+                    " in training only")
+    ap.add_argument("--fade", type=lambda s: [float(x) for x in s.split(",")], default=[],
+                    help="shares of the training between which --floor and --spell die away:"
+                    " 0.5,0.8. After that it is ordinary practice")
     ap.add_argument("--hold", type=float, default=0.0,
                     help="solo: in most runs no kick for up to so many seconds, in training only")
     ap.add_argument("--reflex", action="store_true", help="the AI may not decide when to jump")
     ap.add_argument("--whom", default="built-in,policy", help="sides to evaluate")
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--start", default="open",
-                    help="kickoff, open, attack, defend, corner, header-1 to header-4, solo-1,"
-                    " solo-2, guard-1, guard-2, or"
+                    help="kickoff, open, attack, defend, corner, header-1 to header-4, header-dive, solo-1,"
+                    " solo-2, guard-1, guard-2, duo, guard-duo, feed-1,"
+                    " feed-2, or"
                     " several with commas")
     ap.add_argument("--red", default="balanced")
     ap.add_argument("--seed", type=int, default=1)
