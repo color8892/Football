@@ -453,7 +453,7 @@ impl Match {
             // explicit aiming or power order can add the same neck action
             // as a standing header even below the standing height threshold.
             let ordered_dive = self.dive.is_some_and(|d| d.can_head(i, self.tick))
-                && self.pilot[i].is_some_and(|c| {
+                && self.header_order(i).is_some_and(|c| {
                     matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual
                 });
             let diving = self.approach_for(i).is_some_and(aerial::Approach::diving);

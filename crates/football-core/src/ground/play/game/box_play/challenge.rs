@@ -74,12 +74,14 @@ impl Match {
         if !(0.15..=22.).contains(&depth) || at.x.abs() > f.box_width() {
             return None;
         }
-        let threat = f
+        let mut threats: Vec<_> = f
             .ids(1 - team)
             .skip(1)
             .filter(|&j| j != self.last && !f.gone(j) && self.tick >= self.recovery[j])
             .filter_map(|j| self.read_run(j, &arc))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+            .collect();
+        threats.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let threat = threats.first().copied();
         let free = || {
             f.ids(team)
                 .skip(1)
@@ -94,6 +96,23 @@ impl Match {
                 Some((i, duty))
             })
             .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))?;
+        // Another runner further along the flight needs a defender as well.
+        let second = self
+            .aerial(aerial::contest::SHARE)
+            .then(|| {
+                threats
+                    .iter()
+                    .copied()
+                    .find(|t| threat.is_some_and(|a| flat(t.1 - a.1).length() > 0.7))
+            })
+            .flatten();
+        let shared = second.and_then(|t| {
+            free()
+                .filter(|&i| i != player)
+                .filter_map(|i| Some((i, self.defend_cross(i, &arc, Some(t))?)))
+                .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))
+                .map(|(i, duty)| (i, f.clamp(duty.target)))
+        });
         // The next defender keeps the goal side of the contact.
         let line = (d * f.z - flat(at)).normalize_or(d);
         let behind = threat.map_or(flat(at) + line * 1.9, |(_, p)| {
@@ -105,6 +124,7 @@ impl Match {
             .filter(|&(_, gap)| gap < 2. + duty.meet * 5.)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| (i, f.clamp(behind)));
+        let cover = shared.or(cover);
         Some(Challenge {
             player,
             target: duty.target,

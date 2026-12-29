@@ -17,7 +17,7 @@ impl Match {
     }
 
     pub(in super::super) fn heading_plan(&self, i: usize, p: V) -> Option<(V, f32)> {
-        if !self.ai_heading(i) {
+        if !self.ai_heading(i) || self.assisted_header(i).is_some() {
             return None;
         }
         let f = self.field;

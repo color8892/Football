@@ -16,14 +16,21 @@ pub(in super::super) const BODY: u8 = 4;
 pub(in super::super) const TAKEOFF: u8 = 8;
 /// Defenders read the runner as well as the ball.
 pub(in super::super) const DEFEND: u8 = 16;
-/// The parts that held up in paired tests. Runs showed no reliable gain.
-pub const AERIAL_AI: u8 = FORECAST | BODY | TAKEOFF | DEFEND;
-pub const AERIAL_AI_ALL: u8 = AERIAL_AI | RUNS;
+/// The runner also expects the goalkeeper to come for the ball.
+pub(in super::super) const KEEPER: u8 = 32;
+/// The second defender takes the next runner instead of plain cover.
+pub(in super::super) const SHARE: u8 = 64;
+/// The parts that held up in paired tests. Runs and shared marking showed
+/// no reliable gain.
+pub const AERIAL_AI: u8 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER;
+pub const AERIAL_AI_ALL: u8 = AERIAL_AI | RUNS | SHARE;
 
 /// Costs are in seconds of delay. Tuned on seeds from 8000000 only.
 const DELAY: f32 = 1.5;
 const BLOCKED: f32 = 3.;
 const BEATEN: f32 = 3.;
+/// Reaching the ball after the keeper could.
+const CLAIMED: f32 = 3.;
 /// A body this far from the line to goal no longer closes it (m).
 const CLEAR: f32 = 0.8;
 /// How far behind the runner a defender still goes for the ball (s).
@@ -264,6 +271,37 @@ impl Match {
         })
     }
 
+    /// Earliest time the goalkeeper of `team` could take the ball at full
+    /// stretch, from the keeper's present position and velocity.
+    fn keeper_first(&self, team: usize, p: V, v: V, w: V) -> Option<f32> {
+        let f = self.field;
+        let i = team * f.n;
+        let r = self.players[i];
+        let d = f.dir(team);
+        if f.gone(i) || self.tick < self.recovery[i] || self.tick < self.keepers[team].recover {
+            return None;
+        }
+        let cap = self.data.fitness[i].capacity();
+        let body = Reach {
+            brow: 0.,
+            lift: 0.,
+            max: 5.8 * cap * self.skills[i].pace,
+            accel: 10.5 * cap,
+        };
+        self.descent(p, v, w)
+            .into_iter()
+            .filter(|(_, p)| p.y <= 1.86 + 0.46 * cap * cap)
+            .find(|&(t, p)| {
+                let at = flat(p);
+                (0.72..=10.).contains(&(f.z + at.dot(d)))
+                    && at.x.abs() <= 9.5
+                    && body
+                        .effort(r, at - d * 0.27, t, 0.28)
+                        .is_some_and(|e| e <= 1.)
+            })
+            .map(|(t, _)| t)
+    }
+
     fn rivals(&self, i: usize, p: V, v: V, w: V) -> Vec<Rival> {
         let f = self.field;
         let arc = self.descent(p, v, w);
@@ -311,6 +349,10 @@ impl Match {
             .filter_map(|m| m.first)
             .fold(f32::INFINITY, f32::min);
         let keeper = self.players[(1 - i / f.n) * f.n].pos;
+        let claim = self
+            .aerial(KEEPER)
+            .then(|| self.keeper_first(1 - i / f.n, p, v, w))
+            .flatten();
         let body = self.reach_of(i);
         let present = self.approach_for(i).filter(|a| a.attempt.meet > self.tick);
         let turns = present.map_or(0, |a| a.turns);
@@ -341,6 +383,7 @@ impl Match {
                 })
                 .fold(0., f32::max);
             let beaten = smooth((time - earliest + 0.05) / 0.10);
+            let claimed = claim.map_or(0., |t| smooth((time - t + 0.05) / 0.10));
             for (choice, height, coast) in [
                 (Choice::Jump, body.brow + body.lift, 0.30),
                 (Choice::Stand, body.brow, 0.),
@@ -362,6 +405,7 @@ impl Match {
                     + 0.4 * effort * effort
                     + BLOCKED * blocked
                     + BEATEN * beaten
+                    + CLAIMED * claimed
                     + match change {
                         true if turns >= TURNS => COMMITTED,
                         true => SETTLED,
@@ -636,6 +680,22 @@ mod tests {
         let marked = m.contest_cross(9, p, v, V::ZERO).unwrap();
         assert!(free.hip.distance(marked.hip) > 0.2);
         assert!(m.rivals(9, p, v, V::ZERO).iter().any(|r| r.player == 13));
+    }
+
+    #[test]
+    fn a_keeper_who_can_come_is_expected_first_and_a_fallen_one_is_not() {
+        let (mut m, p, v) = service(1., 0, None);
+        let d = m.field.dir(0);
+        m.players[11] = Runner::new(m.players[9].pos + d * 2.5, -d, 0);
+        let near = m.keeper_first(1, p, v, V::ZERO).unwrap();
+        m.players[11].pos = d * (m.field.z - 1.) + V::X * 3.;
+        assert!(m.keeper_first(1, p, v, V::ZERO).is_none_or(|t| t >= near));
+        // The keeper's private plan plays no part, being on the ground does.
+        m.players[11].pos = m.players[9].pos + d * 2.5;
+        m.high_ball = None;
+        assert_eq!(m.keeper_first(1, p, v, V::ZERO), Some(near));
+        m.recovery[11] = 999;
+        assert!(m.keeper_first(1, p, v, V::ZERO).is_none());
     }
 
     #[test]

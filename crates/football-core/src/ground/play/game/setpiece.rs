@@ -710,7 +710,7 @@ impl Match {
         if let Some((_, snap)) = self.heading_plan(i, p) {
             return snap * self.head_quality(i);
         }
-        let order = self.pilot[i].unwrap_or_default();
+        let order = self.header_order(i).unwrap_or_default();
         let snap = match order.power {
             Power::Soft => 0.,
             Power::Firm => 3.5,
@@ -749,8 +749,9 @@ impl Match {
         let team = i / f.n;
         let d = f.dir(team);
         let depth = p.dot(d);
-        let act = self.pilot[i].map_or(Act::Keep, |c| c.act);
-        let mate = self.pilot[i].map(|c| team * f.n + c.mate);
+        let order = self.header_order(i);
+        let act = order.map_or(Act::Keep, |c| c.act);
+        let mate = order.map(|c| team * f.n + c.mate);
         let wish = if let Some((target, _)) = self.heading_plan(i, p) {
             target - p
         } else if act == Act::Pass

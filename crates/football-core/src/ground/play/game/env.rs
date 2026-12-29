@@ -577,6 +577,12 @@ impl Env {
     }
     /// Give the orders and play until the next decision. `None` leaves a
     /// player to the built-in tactics. Returns the signals of both teams.
+    /// As `step`, but the built-in tactics keep playing and the orders only
+    /// bend them. Neutral orders give the ordinary match.
+    pub fn assist(&mut self, orders: &[Option<Command>; 2 * TEAM]) -> [[f32; SIGNALS.len()]; 2] {
+        self.sim.m.assist.copy_from_slice(orders);
+        self.step(&[None; 2 * TEAM])
+    }
     pub fn step(&mut self, orders: &[Option<Command>; 2 * TEAM]) -> [[f32; SIGNALS.len()]; 2] {
         let before = self.totals();
         let first_event = self.sim.m.data.events.len();
@@ -593,6 +599,7 @@ impl Env {
         if self.done() {
             // Nobody gives orders at a shootout.
             self.sim.m.pilot.fill(None);
+            self.sim.m.assist.fill(None);
             now.winner = self.sim.settle(self.frames.as_mut());
         }
         let mut recoveries = [0.; 2];

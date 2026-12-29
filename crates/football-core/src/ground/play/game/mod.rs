@@ -530,6 +530,8 @@ struct Match {
     noise: Noise,
     // Orders from outside. Nobody has any in a normal match.
     pilot: Vec<Option<Command>>,
+    // Orders that only bend the built-in tactics.
+    assist: Vec<Option<Command>>,
     // What the built-in tactics want, whether or not anybody listens.
     advice: Vec<Command>,
 
@@ -678,6 +680,7 @@ impl Match {
             strike: None,
             noise: Noise::new(c.seed),
             pilot: vec![None; 2 * n],
+            assist: vec![None; 2 * n],
             advice: vec![Command::default(); 2 * n],
         }
     }
@@ -1408,6 +1411,7 @@ impl Match {
                 continue;
             }
             let able = self.can_jump(i, p);
+            let order = self.jump_order(i);
             let contest_jump = self.challenge_jump(i, p, v);
             let claim = self.intercept_for(i);
             let approach = self.approach_for(i);
@@ -1429,7 +1433,7 @@ impl Match {
             };
             let waiting = self.full_physics && self.waiting_for_header(i);
             let r = &self.players[i];
-            let delta = self.targets[i] - r.pos;
+            let delta = self.targets[i] + self.run_shift(i) - r.pos;
             let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
                 0.8
             } else {
@@ -1485,7 +1489,6 @@ impl Match {
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
                 && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4;
             let takeoff = claim.is_some_and(|c| c.lift_off(self.tick)) && self.jump[i].is_none();
-            let order = self.pilot[i].map_or(Jump::Reflex, |c| c.jump);
             if match order {
                 Jump::Reflex => {
                     takeoff

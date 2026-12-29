@@ -119,7 +119,7 @@ impl Match {
     pub(super) fn neck_axis(&self, i: usize, ball: V) -> V {
         let r = self.players[i];
         let d = self.field.dir(i / self.field.n);
-        let cmd = self.pilot[i].unwrap_or_default();
+        let cmd = self.header_order(i).unwrap_or_default();
         let mate = i / self.field.n * self.field.n + cmd.mate.min(self.field.n - 1);
         let plan = self.heading_plan(i, ball);
         let target = if let Some((target, _)) = plan {

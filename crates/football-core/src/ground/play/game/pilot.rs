@@ -1,4 +1,7 @@
 use super::*;
+
+mod assist;
+
 /// What a player with the ball is told to do with it.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum Act {

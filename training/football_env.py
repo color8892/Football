@@ -22,9 +22,10 @@ REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
            "second_ball": 0.0}
 # Only the result counts, however it comes about.
 WINNING = {**dict.fromkeys(REWARDS, 0.0), "victory": 1.0, "defeat": -1.0}
-# Parts of `aerial_ai`. Decoy runs are left out of the recommended set.
-AERIAL = dict(forecast=1, runs=2, body=4, takeoff=8, defend=16)
-AERIAL_AI = 29
+# Parts of `aerial_ai`. Decoy runs and shared marking are left out of the recommended set.
+AERIAL = dict(forecast=1, runs=2, body=4, takeoff=8, defend=16, keeper=32, share=64)
+AERIAL_AI = 61
+NEUTRAL = np.zeros(ACTION, np.float32)
 BUILT_IN = np.array([0, 0, 0, -1, 0, 0, 0], np.float32)
 
 
@@ -47,6 +48,10 @@ class FootballEnv:
     "duo" and "guard-duo" add a teammate and a defender;
     in "feed-1" (no defender) and "feed-2" the ball is already on its way to that teammate.
     `aerial_ai` adds the A191 reads of contested crosses, as a sum of AERIAL.
+    With `assist` an order no longer replaces the built-in player but bends
+    it: across and ahead shift the wanted spot (0.12 m at a planned header),
+    jump overrides the takeoff, act (pass, shot), mate and power aim headers.
+    NEUTRAL, all zeros, then plays exactly the built-in match.
     `victory` and `defeat` come with the last step. With `decide` a draw goes to
     penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.
@@ -56,7 +61,7 @@ class FootballEnv:
                  red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
                  decide=False, active_body=False, full_physics=False, cross_style=None,
                  realistic_physics=False, calibrated=False, contact_physics=False,
-                 match_tuning=False, realism_pass=False, composure=False, aerial_ai=0):
+                 match_tuning=False, realism_pass=False, composure=False, aerial_ai=0, assist=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
@@ -67,7 +72,7 @@ class FootballEnv:
                                         realistic_physics=realistic_physics, calibrated=calibrated,
                                         contact_physics=contact_physics, match_tuning=match_tuning,
                                         realism_pass=realism_pass, composure=composure,
-                                        aerial_ai=aerial_ai)
+                                        aerial_ai=aerial_ai, assist=assist)
 
     def _step(self, orders):
         obs, mask, expert, signals, done, score = (

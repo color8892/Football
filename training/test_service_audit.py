@@ -55,7 +55,7 @@ class ServiceAudit(unittest.TestCase):
             self.assertIn("already used", done.stderr)
 
     def test_recommended_parts(self):
-        self.assertEqual(AERIAL_AI, sum(AERIAL.values()) - AERIAL["runs"])
+        self.assertEqual(AERIAL_AI, sum(AERIAL.values()) - AERIAL["runs"] - AERIAL["share"])
 
 
 if __name__ == "__main__":

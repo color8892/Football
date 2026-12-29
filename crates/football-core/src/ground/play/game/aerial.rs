@@ -259,7 +259,8 @@ impl Approach {
     pub(super) fn steer(self, m: &mut Match, max: f32, capacity: f32) {
         let i = self.attempt.player;
         let left = self.left(m.tick);
-        let direct = ((self.hip - m.players[i].pos) / (left + DT).max(0.07)).clamp_length_max(max);
+        let hip = self.hip + m.contact_shift(i);
+        let direct = ((hip - m.players[i].pos) / (left + DT).max(0.07)).clamp_length_max(max);
         let pace = if m.contact_physics
             && self.attempt.choice == Choice::Jump
             && m.jump[i].is_none()
@@ -270,7 +271,7 @@ impl Approach {
         } else {
             direct
         };
-        let pace = m.contest_pace(i, self.hip, left, max).unwrap_or(pace);
+        let pace = m.contest_pace(i, hip, left, max).unwrap_or(pace);
         let r = &mut m.players[i];
         let face = r.face;
         let air = 0.27 - left;

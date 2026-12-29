@@ -9,7 +9,7 @@ from pathlib import Path
 
 from service_audit import LEVELS, audit, record
 
-CASES = {"a155": 0, "a191": 29}
+CASES = {"a155": 0, "a191": 61}
 
 
 def find(level, seed, limit):

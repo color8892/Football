@@ -537,11 +537,13 @@ struct Pitches {
     options: Vec<Options>,
     starts: Vec<env::Start>,
     sides: usize,
+    assist: bool,
     threads: usize,
 }
 struct Row<'a> {
     env: &'a mut env::Env,
     start: env::Start,
+    assist: bool,
     options: &'a mut Options,
     actions: &'a [f32],
     obs: &'a mut [f32],
@@ -566,7 +568,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,cross_style=None))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,cross_style=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -588,6 +590,7 @@ impl Pitches {
         realism_pass: bool,
         composure: bool,
         aerial_ai: u8,
+        assist: bool,
         cross_style: Option<&str>,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
@@ -646,6 +649,7 @@ impl Pitches {
             options,
             starts,
             sides: 1 + usize::from(both),
+            assist,
             threads,
         })
     }
@@ -693,6 +697,7 @@ impl Pitches {
             rows.push(Row {
                 env,
                 start,
+                assist: self.assist,
                 options,
                 actions,
                 obs: o.next().unwrap(),
@@ -733,7 +738,11 @@ impl Row<'_> {
             for (o, a) in orders.iter_mut().zip(self.actions.chunks(ACTION)) {
                 *o = command(a);
             }
-            let signals = self.env.step(&orders);
+            let signals = if self.assist {
+                self.env.assist(&orders)
+            } else {
+                self.env.step(&orders)
+            };
             for (out, s) in self.signals.chunks_mut(SIGNALS.len()).zip(signals) {
                 out.copy_from_slice(&s);
             }
@@ -774,7 +783,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,cross_style=None))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,cross_style=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -794,6 +803,7 @@ fn record(
     realism_pass: bool,
     composure: bool,
     aerial_ai: u8,
+    assist: bool,
     cross_style: Option<&str>,
 ) -> PyResult<String> {
     use env::{ACTION, MASK, OBS, TEAM};
@@ -839,7 +849,11 @@ fn record(
         for (o, a) in orders.iter_mut().zip(a.chunks(ACTION)) {
             *o = command(a);
         }
-        e.step(&orders);
+        if assist {
+            e.assist(&orders);
+        } else {
+            e.step(&orders);
+        }
     }
     Ok(serde_json::to_string(&e.finish()).expect("plain data"))
 }
