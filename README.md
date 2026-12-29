@@ -46,6 +46,31 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make view-a68` | 半速觀看起步、衝刺、急停、轉身、側移和傳球，顯示身高、體重及速度 |
+| `make accept-a68` | 無頭檢查選幀、變速過渡、支撐腳、轉髖、個人跑姿與觸球 |
+| `make accept-a67`、`make view-a67` | 使用本機 MotionBricks 模型烘焙六種過渡，另存同場回放 |
+| `make view-a60` | 戰術特寫顯示近柱、遠柱、後排及二點球，A60=dive 切換魚躍 |
+| `make view-a59` | 看失衡撐地，A59=188 可看側滾起身 |
+| `make view-a58` | 頭頸追球、甩頭和跟隨 |
+| `make view-a57` | 門將摘球，A57=punch 可看單拳擊球 |
+| `make accept-a60` | 無頭驗收 A56～A60 的分區跑位、接觸、骨架和回放 |
+| `make view-a56` | 傳中特寫，可用 A56=duel、glance、catch、punch、dive 切換 |
+| `make accept-a56` | 無頭比對傳中、空中受力、頭球、門將和五段回放 |
+| `make view-a52` | 半速觀看疲勞傳球與三次失衡脫球，顯示平衡與動作品質 |
+| `make accept-a52` | 無頭驗收雙方平衡、掉球後的球權、受干擾頭球與疲勞 |
+| `make view-a48` | 看犯規後倒地、撐地和起身 |
+| `make view-steps` | 查看肩撞後的失衡補步 |
+| `make view-air-pair` | 看傳中爭頂時的收肩和屈肘 |
+| `make accept-a48` | 無頭驗收全身受力、補步、撐地和空中避讓 |
+| `make view-a44` | 半速觀看雙人碰撞、失衡與回正 |
+| `make view-landing` | 觀看四次傳中爭頂的落地反應 |
+| `make accept-a44` | 無頭驗收身體反應、雙人手臂、視線、步態與特寫 |
+| `make view-shield` | 從 11 對 11 回放觀看近身護球與肩膀卡位 |
+| `make view-a35` | 半速特寫觀看低傳魚躍頭球、撐地及起身 |
+| `make accept-a35` | 無頭驗收身體對抗和魚躍碰撞 |
+| `make view-a34` | 半速特寫觀看傳中爭頂，N / B 切換 |
+| `make accept-a34` | 無頭驗收跑動、起跳、頭球接觸和落地 |
+| `make view-motionbricks` | 可選的 NVIDIA MotionBricks 離線補幀預覽，首次下載模型約 758 MB |
 | `make accept-motion` | 檢查動作片段都用得到 |
 | `make balance` | 四種戰術批次對戰，觀察平衡。目前有幾項超出範圍，會回報失敗 |
 
@@ -80,6 +105,16 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 
 **動畫**
 
+- [A61～A68 跑姿與步幅](docs/A61-A68-跑姿與步幅.md) 包含步態對照、接球預備動作和 MotionBricks 選配庫
+- [A57～A60 落地與傳中跑位](docs/A57-A60-落地與傳中跑位.md) 包含門將、追球、撐地、翻滾及二點球戰術圖示
+- [A53～A56 傳中、爭頂與門將出擊](docs/A53-A56-傳中爭頂與門將出擊.md) 包含五組實戰回放與驗收資料
+- [A49～A52 比賽平衡、脫球與爭頂](docs/A49-A52-比賽平衡與爭頂.md) 包含 Rust 判定、CLI、AI 環境與 Godot 回放
+- [A45～A48 倒地、補步與空中接觸](docs/A45-A48-倒地補步與空中接觸.md) 涵蓋全身物理、手掌支撐和雙人爭頂
+- [A41～A44 身體對抗與個人跑姿](docs/A41-A44-身體對抗與個人跑姿.md) 包含上半身受力、雙人卡位、轉頭觀察和落地回穩
+- [A37～A40 動作匹配與全身 IK](docs/A37-A40-動作匹配與全身IK.md) 使用 `make view-a40` 查看衝刺、急轉、減速和出腳特寫
+- [A36 動態傳中接應](docs/A36-動態傳中接應.md) 包含 11 對 11 的站立頭球、跳躍爭頂、魚躍和胸停
+- [A35 身體對抗與魚躍頭球](docs/A35-身體對抗與魚躍頭球.md) 包含護球、空中失衡、恢復與低傳魚躍練習
+- [A34 跑動與爭頂](docs/A34-跑動與爭頂.md) 涵蓋 Motion Matching、觸球插值與 MotionBricks 離線補幀
 - [A33 影片參考與動捕](docs/A33-影片參考與動捕.md)：8 部影片的畫風、缺少的動作和動捕計畫
 - [A25 動作匹配](docs/A25-動作匹配.md)：使用 [100STYLE](https://zenodo.org/records/8127870) 資料集（Ian Mason，CC BY 4.0）
 - [A23 跑步步態](docs/A23-跑步步態.md)

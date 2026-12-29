@@ -54,9 +54,13 @@ endif
 client/godot/player.scn: tools/bake_player.gd tools/bake_player.sh Ch38_nonPBR.fbx
 	sh tools/bake_player.sh
 
+.PHONY: motion-cli
+motion-cli:
+	cargo build --locked --release -p football-motion
+
 # Every clip of the pack has to be used by some real match.
 .PHONY: accept-motion
-accept-motion: build motion
+accept-motion: build motion motion-cli
 	python3 tools/accept_motion.py
 
 view-a3: motion duels demo
@@ -145,7 +149,7 @@ accept-a11: motion teams python-check
 	python3 tools/accept_play.py 11
 
 .PHONY: matches view-7 view-11 view-a12 view-a13 view-a14 view-a15 accept-a12 accept-a13 accept-a14 accept-a15
-matches: build
+matches: build motion-cli
 	target/release/football-cli --match 7 --replay client/godot/match-7.json >/dev/null
 	target/release/football-cli --match 11 --blue counter --red balanced --replay client/godot/match-11.json >/dev/null
 	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin client/godot/match-7.json client/godot/match-11.json >/dev/null
@@ -159,7 +163,7 @@ gait: motion build
 
 # Any replay: make poses REPLAY=target/demo.json
 .PHONY: poses
-poses: build
+poses: motion-cli
 	target/release/football-motion target/gait.bin $(REPLAY)
 
 view-7 view-a12: matches motion
@@ -171,7 +175,7 @@ view-11 view-a13 view-a14 view-a15: matches motion
 accept-a12 accept-a13 accept-a14 accept-a15: accept-match
 .PHONY: accept-match
 accept-match: matches motion python-check
-	cargo test --locked
+	cargo test --release --locked
 	python3 tools/accept_match.py
 
 .PHONY: accept-a15.5
@@ -206,3 +210,262 @@ penalties: build
 play: build motion
 	cargo build --locked --release -p football-motion
 	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://home.tscn
+
+.PHONY: aerial-demo view-a34 accept-a34
+aerial-demo: motion motion-cli
+	cargo build --locked --release -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+	PYTHONPATH=training:target/release python3 tools/aerial_demo.py
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin target/a34/headers.json
+
+view-a34: aerial-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a34/headers.json" --aerial
+
+accept-a34: aerial-demo
+	cargo test --locked -p football-motion --lib
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 30s godot --headless --path client/godot --script "$(CURDIR)/tools/check_aerial.gd" -- "$(CURDIR)/target/a34/headers.json"
+	[ ! -f target/gait.bin ] || XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 30s godot --headless --path client/godot --script "$(CURDIR)/tools/check_aerial.gd" -- "$(CURDIR)/target/a34/headers.json" --recorded
+
+# Keep the network experiment separate from the usual clips and replay poses.
+.PHONY: motionbricks view-motionbricks
+motionbricks: aerial-demo
+	[ -f target/motionbricks/.ready ] && [ -x target/motionbricks/.venv/bin/python ] || sh tools/motionbricks/setup.sh
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --path client/godot --script "$(CURDIR)/tools/dump_loops.gd" -- "$(CURDIR)/target/motionbricks/loops.json"
+	target/motionbricks/.venv/bin/python -B tools/motionbricks/check.py --source target/motionbricks/loops.json
+	target/motionbricks/.venv/bin/python tools/motionbricks/inbetween.py --source target/motionbricks/loops.json
+	python3 tools/bake_gait.py target/motionbricks/preview.json target/motionbricks/preview.bin
+	cp target/a34/headers.json target/motionbricks/headers.json
+	target/release/football-motion target/motionbricks/preview.bin target/motionbricks/headers.json
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 30s godot --headless --path client/godot --script "$(CURDIR)/tools/check_aerial.gd" -- "$(CURDIR)/target/motionbricks/headers.json" --recorded
+
+view-motionbricks: motionbricks
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/motionbricks/headers.json" --aerial
+
+.PHONY: contact-demo accept-a35 view-a35 view-shield
+contact-demo: build aerial-demo
+	PYTHONPATH=training:target/release python3 tools/aerial_demo.py --dive
+	target/release/football-cli --match 11 --seconds 60 --blue counter --red balanced --seed 0 --legacy-physics --replay target/a35/pressure.json >/dev/null
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin target/a35/pressure.json target/a35/dive.json
+
+view-a35: contact-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a35/dive.json" --aerial
+
+view-shield: contact-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a35/pressure.json" --shield
+
+CONTACT_CHECK = XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 45s godot --headless --path client/godot --script "$(CURDIR)/tools/check_contact.gd" -- "$(CURDIR)/target/a35/pressure.json" "$(CURDIR)/target/a34/headers.json" "$(CURDIR)/target/a35/dive.json"
+accept-a35: contact-demo
+	cargo test --locked --release -p football-core game::dive::
+	$(CONTACT_CHECK)
+	[ ! -f target/gait.bin ] || $(CONTACT_CHECK) --recorded
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 30s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a35/dive.json" --check
+
+.PHONY: open-crosses view-a36 accept-a36
+A36 ?= dive
+OPEN_PLAYS := stand jump chest dive
+open-crosses: build motion motion-cli
+	mkdir -p target/a36
+	@set -e; for scene in "stand 177 61" "jump 326 15" "chest 299 26" "dive 562 28"; do \
+		set -- $$scene; \
+		target/release/football-cli --match 11 --seconds 300 --blue wide --red wide \
+			--seed "$$2" --from "$$3" --length 7 --replay "target/a36/$$1.json" >/dev/null; \
+	done
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(foreach name,$(OPEN_PLAYS),target/a36/$(name).json)
+
+view-a36: open-crosses
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a36/$(A36).json" --aerial
+
+accept-a36: open-crosses
+	cargo test --release --locked -p football-core game::aerial::
+	@set -e; export XDG_DATA_HOME="$(CURDIR)/target/godot-data"; for name in $(OPEN_PLAYS); do \
+		path="$(CURDIR)/target/a36/$$name.json"; \
+		for mode in basic recorded; do \
+			flag=""; if [ "$$mode" = recorded ]; then [ -f target/gait.bin ] || continue; flag=--recorded; fi; \
+			timeout 30s godot --headless --path client/godot --script "$(CURDIR)/tools/check_aerial.gd" -- "$$path" --contacts --open-play $$flag; \
+		done; \
+		timeout 45s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$$path" --check; \
+	done
+
+# A37–A40. The fixed-seed match is independent of the optional motion bank.
+.PHONY: movement-demo view-a40 accept-a40
+movement-demo: build motion motion-cli
+	mkdir -p target/a40
+	target/release/football-cli --match 11 --seconds 60 --seed 0 --blue counter --red balanced --legacy-physics --replay target/a40/pressure.json >/dev/null
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin target/a40/pressure.json
+
+view-a40: movement-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a40/pressure.json" --movement
+
+CHECK_MOVEMENT = XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --path client/godot --script "$(CURDIR)/tools/check_kinematics.gd" -- "$(CURDIR)/target/a40/pressure.json" --pressure
+accept-a40: movement-demo
+	cargo test --release --locked -p football-motion
+	$(CHECK_MOVEMENT)
+	@if [ -f target/gait.bin ]; then $(CHECK_MOVEMENT) --recorded; else echo 'No target/gait.bin. Run make gait for recorded playback checks.'; fi
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 30s godot --headless --path client/godot --script "$(CURDIR)/tools/check_movement_gallery.gd" -- "$(CURDIR)/target/a40/pressure.json" --movement
+
+.PHONY: view-a44 view-landing accept-a44
+view-a44: movement-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a40/pressure.json" --body
+
+view-landing: aerial-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a34/headers.json" --landing
+
+PHYSICAL_CHECK = XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --path client/godot --script "$(CURDIR)/tools/$(1).gd" --
+BODY_CHECK = $(call PHYSICAL_CHECK,$(1)) "$(CURDIR)/target/a40/pressure.json"
+accept-a44: movement-demo aerial-demo
+	cargo test --release --locked -p football-core --lib game::reaction::
+	cargo test --release --locked -p football-motion
+	$(call BODY_CHECK,check_duel_pose)
+	$(call BODY_CHECK,check_body) "$(CURDIR)/target/a34/headers.json"
+	@if [ -f target/gait.bin ]; then \
+		$(call BODY_CHECK,check_duel_pose) --recorded && \
+		$(call BODY_CHECK,check_body) "$(CURDIR)/target/a34/headers.json" --recorded; \
+	else echo 'No target/gait.bin. Run make gait for recorded playback checks.'; fi
+	$(call BODY_CHECK,check_movement_gallery) --body
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 30s godot --headless --path client/godot --script "$(CURDIR)/tools/check_movement_gallery.gd" -- "$(CURDIR)/target/a34/headers.json" --landing
+
+.PHONY: fall-demo view-a48 view-steps view-air-pair accept-a48
+FALL_REPLAYS = "$(CURDIR)/target/a48/fall.json" "$(CURDIR)/target/a48/turn.json"
+fall-demo: build motion motion-cli
+	mkdir -p target/a48
+	target/release/football-cli --match 11 --seconds 300 --seed 9 --blue press --red balanced --from 166 --length 12 --legacy-physics --replay target/a48/fall.json >/dev/null
+	target/release/football-cli --match 11 --seconds 300 --seed 9 --blue press --red balanced --from 258 --length 12 --legacy-physics --replay target/a48/turn.json >/dev/null
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(FALL_REPLAYS)
+
+view-a48: fall-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a48/fall.json" --falls
+
+view-steps: movement-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a40/pressure.json" --steps
+
+view-air-pair: view-a34
+
+accept-a48: fall-demo movement-demo aerial-demo
+	$(call PHYSICAL_CHECK,check_fall) $(FALL_REPLAYS)
+	$(call BODY_CHECK,check_recovery_step)
+	$(call PHYSICAL_CHECK,check_air_pair) "$(CURDIR)/target/a34/headers.json"
+	@if [ -f target/gait.bin ]; then \
+		$(call PHYSICAL_CHECK,check_fall) $(FALL_REPLAYS) --recorded && \
+		$(call BODY_CHECK,check_recovery_step) --recorded && \
+		$(call PHYSICAL_CHECK,check_air_pair) "$(CURDIR)/target/a34/headers.json" --recorded; \
+	else echo 'No target/gait.bin. Run make gait for recorded playback checks.'; fi
+	$(call BODY_CHECK,check_movement_gallery) --steps
+	$(call PHYSICAL_CHECK,check_movement_gallery) "$(CURDIR)/target/a48/fall.json" --falls
+
+.PHONY: balance-demo view-a52 accept-a52
+balance-demo: build motion motion-cli
+	mkdir -p target/a52
+	target/release/football-cli --match 11 --seconds 90 --blue press --red counter --seed 83 --replay target/a52/duels.json >/dev/null
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin target/a52/duels.json >/dev/null
+
+view-a52: balance-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a52/duels.json" --balance
+
+accept-a52: balance-demo aerial-demo
+	cargo test --release --locked -p football-core --lib game::tests::balance_
+	python3 tools/accept_stability.py
+	$(call PHYSICAL_CHECK,check_movement_gallery) "$(CURDIR)/target/a52/duels.json" --balance
+	$(call PHYSICAL_CHECK,check_movement_gallery) "$(CURDIR)/target/a34/headers.json" --balance
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a52/duels.json" --check
+
+.PHONY: delivery-demo view-a56 accept-a56
+A56 ?= duel
+A56_GAMES = duel glance catch punch dive
+delivery-demo: build motion motion-cli
+	mkdir -p target/a56
+	@set -e; for scene in "duel 324 19" "glance 425 195" "catch 117 218" "punch 96 112" "dive 562 28"; do \
+		set -- $$scene; \
+		target/release/football-cli --match 11 --seconds 300 --blue wide --red wide --seed "$$2" \
+			--from "$$3" --length 7 --replay "target/a56/$$1.json" >/dev/null; \
+	done
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(foreach name,$(A56_GAMES),target/a56/$(name).json)
+
+view-a56: delivery-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a56/$(A56).json" --delivery
+
+accept-a56: delivery-demo
+	cargo test --release --locked -p football-core --lib -- game::air_balance:: game::heading:: game::delivery:: game::high_ball:: game::aerial:: --nocapture
+	python3 tools/accept_delivery.py
+	@set -e; for name in $(A56_GAMES); do \
+		path="$(CURDIR)/target/a56/$$name.json"; \
+		$(call PHYSICAL_CHECK,check_delivery) "$$path" --delivery --no-poses; \
+		[ ! -f target/gait.bin ] || $(call PHYSICAL_CHECK,check_delivery) "$$path" --delivery; \
+		XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$$path" --check; \
+	done
+
+.PHONY: landing-demo view-a57 view-a58 view-a59 view-a60 accept-a57 accept-a58 accept-a59 accept-a60
+A57 ?= catch
+A58 ?= duel
+A59 ?= 16
+A60 ?= glance
+A59_FILES = "$(CURDIR)/target/a59/header16.json" "$(CURDIR)/target/a59/header188.json"
+A57_FILES = "$(CURDIR)/target/a56/catch.json" "$(CURDIR)/target/a56/punch.json"
+A58_FILES = "$(CURDIR)/target/a56/duel.json" "$(CURDIR)/target/a56/glance.json" "$(CURDIR)/target/a56/dive.json" "$(CURDIR)/target/a36/stand.json"
+landing-demo: motion motion-cli
+	cargo build --locked --release -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+	PYTHONPATH=training:target/release python3 tools/aerial_demo.py --landing 16
+	PYTHONPATH=training:target/release python3 tools/aerial_demo.py --landing 188
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(A59_FILES)
+view-a57: delivery-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a56/$(A57).json" --delivery
+view-a58: delivery-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a56/$(A58).json" --delivery
+view-a59: landing-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a59/header$(A59).json" --air-landing
+view-a60: delivery-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a56/$(A60).json" --box-runs
+accept-a57: delivery-demo
+	$(call PHYSICAL_CHECK,check_keeper_air) $(A57_FILES)
+	[ ! -f target/gait.bin ] || $(call PHYSICAL_CHECK,check_keeper_air) $(A57_FILES) --recorded
+accept-a58: delivery-demo open-crosses
+	$(call PHYSICAL_CHECK,check_neck) $(A58_FILES)
+	[ ! -f target/gait.bin ] || $(call PHYSICAL_CHECK,check_neck) $(A58_FILES) --recorded
+accept-a59: landing-demo
+	$(call PHYSICAL_CHECK,check_air_landing) $(A59_FILES)
+	[ ! -f target/gait.bin ] || $(call PHYSICAL_CHECK,check_air_landing) $(A59_FILES) --recorded
+	@set -e; for path in $(A59_FILES); do \
+		XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$$path" --check; \
+	done
+accept-a60: accept-a56 accept-a57 accept-a58 accept-a59
+	cargo test --release --locked -p football-core --lib game::box_play::
+	$(call PHYSICAL_CHECK,check_box_view) "$(CURDIR)/target/a56/glance.json" --box-runs
+	$(call PHYSICAL_CHECK,check_box_view) "$(CURDIR)/target/a56/dive.json" --box-runs
+
+# A61–68. The match and the standard gait bank are kept independent of the
+# optional local neural transitions. Each bank gets its own POSE1 sidecar.
+.PHONY: stride-demo view-a68 accept-a68 accept-a67 view-a67
+STRIDE_REPLAY = "$(CURDIR)/target/a68/field.json"
+stride-demo: build motion motion-cli
+	mkdir -p target/a68
+	target/release/football-cli --match 11 --seconds 300 --blue press --red counter --seed 0 --from 0 --length 30 --replay $(STRIDE_REPLAY) >/dev/null
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(STRIDE_REPLAY)
+
+view-a68: stride-demo
+	godot --path client/godot res://match_pitch.tscn -- $(STRIDE_REPLAY) --stride
+
+accept-a68: stride-demo accept-a40 delivery-demo
+	@set -e; for mode in --no-poses --recorded; do \
+		if [ "$$mode" = --recorded ]; then \
+			if [ ! -f target/gait.bin ]; then echo "Recorded gait unavailable. Run make gait for the recorded checks."; continue; fi; \
+			view=""; \
+		else view=--no-poses; fi; \
+		$(call PHYSICAL_CHECK,check_chain) $(STRIDE_REPLAY) "$$mode"; \
+		$(call BODY_CHECK,check_foot_lock) "$$mode"; \
+		$(call PHYSICAL_CHECK,check_warp) "$(CURDIR)/target/a56/glance.json" "$$mode"; \
+		$(call PHYSICAL_CHECK,check_movement_gallery) $(STRIDE_REPLAY) --stride $$view; \
+		XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- $(STRIDE_REPLAY) --check $$view; \
+	done
+
+# Requires the local SOMA weights and Python environment (tools/motionbricks).
+accept-a67: stride-demo
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --path client/godot --script "$(CURDIR)/tools/dump_loops.gd" -- "$(CURDIR)/target/motionbricks/loops.json"
+	target/motionbricks/.venv/bin/python -B tools/motionbricks/transitions.py --check --require-model
+	python3 tools/bake_gait.py target/motionbricks/transitions.json target/motionbricks/transitions.bin
+	cp $(STRIDE_REPLAY) target/a68/bricks.json
+	target/release/football-motion target/motionbricks/transitions.bin target/a68/bricks.json
+	$(call PHYSICAL_CHECK,check_chain) "$(CURDIR)/target/a68/bricks.json" --recorded --bricks
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a68/bricks.json" --check
+
+view-a67: accept-a67
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a68/bricks.json" --stride
