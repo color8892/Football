@@ -516,7 +516,7 @@ fn matches(
 }
 
 use football_core::ground::play::game::{
-    Act, Command, CrossStyle, Jump, Options, Power, Style, env,
+    Act, Aim, Command, CrossStyle, Jump, Options, Power, Style, env,
 };
 use pyo3::types::PyBytes;
 
@@ -538,12 +538,14 @@ struct Pitches {
     starts: Vec<env::Start>,
     sides: usize,
     assist: bool,
+    aim: bool,
     threads: usize,
 }
 struct Row<'a> {
     env: &'a mut env::Env,
     start: env::Start,
     assist: bool,
+    width: usize,
     options: &'a mut Options,
     actions: &'a [f32],
     obs: &'a mut [f32],
@@ -552,6 +554,10 @@ struct Row<'a> {
     signals: &'a mut [f32],
     done: &'a mut f32,
     score: &'a mut [f32],
+}
+/// Orders with a header target carry (on, x, y) after the usual fields.
+fn order_width(aim: bool) -> usize {
+    env::ACTION + if aim { 3 } else { 0 }
 }
 fn command(a: &[f32]) -> Option<Command> {
     // A negative act leaves the player to the built-in tactics.
@@ -563,12 +569,16 @@ fn command(a: &[f32]) -> Option<Command> {
         mate: (a[4].max(0.) as usize).min(env::TEAM - 1),
         jump: Jump::ALL[(a[5].max(0.) as usize).min(Jump::ALL.len() - 1)],
         power: Power::ALL[(a[6].max(0.) as usize).min(Power::ALL.len() - 1)],
+        aim: a
+            .get(7..10)
+            .filter(|t| t[0] > 0.5)
+            .and_then(|t| Aim::new(t[1], t[2])),
     })
 }
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,cross_style=None))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -591,6 +601,7 @@ impl Pitches {
         composure: bool,
         aerial_ai: u8,
         assist: bool,
+        aim: bool,
         cross_style: Option<&str>,
     ) -> PyResult<Self> {
         if count == 0 || threads == 0 || stride == 0 {
@@ -650,6 +661,7 @@ impl Pitches {
             starts,
             sides: 1 + usize::from(both),
             assist,
+            aim,
             threads,
         })
     }
@@ -666,9 +678,10 @@ impl Pitches {
         use env::{ACTION, MASK, OBS, SIGNALS, TEAM};
         let (n, sides) = (self.envs.len(), self.sides);
         let wide = sides * TEAM;
+        let width = order_width(self.aim);
         let orders: Option<Vec<f32>> = actions.map(numbers);
         if let Some(a) = &orders {
-            if a.len() != n * wide * ACTION {
+            if a.len() != n * wide * width {
                 return Err(PyValueError::new_err("wrong number of orders"));
             }
             if a.iter().any(|x| !x.is_finite()) {
@@ -676,7 +689,7 @@ impl Pitches {
             }
         }
         let looking = orders.is_none();
-        let orders = orders.unwrap_or_else(|| vec![0.; n * wide * ACTION]);
+        let orders = orders.unwrap_or_else(|| vec![0.; n * wide * width]);
         let mut obs = vec![0.; n * wide * OBS];
         let mut mask = vec![0.; n * wide * MASK];
         let mut expert = vec![0.; n * wide * ACTION];
@@ -691,13 +704,14 @@ impl Pitches {
         let mut g = signals.chunks_mut(sides * SIGNALS.len());
         let mut d = done.iter_mut();
         let mut s = score.chunks_mut(2);
-        let actions = orders.chunks(wide * ACTION);
+        let actions = orders.chunks(wide * width);
         let envs = self.envs.iter_mut().zip(&self.starts);
         for (((env, &start), options), actions) in envs.zip(&mut self.options).zip(actions) {
             rows.push(Row {
                 env,
                 start,
                 assist: self.assist,
+                width,
                 options,
                 actions,
                 obs: o.next().unwrap(),
@@ -735,7 +749,7 @@ impl Row<'_> {
         use env::{ACTION, MASK, OBS, SIGNALS, TEAM};
         if !looking {
             let mut orders = [None; 2 * TEAM];
-            for (o, a) in orders.iter_mut().zip(self.actions.chunks(ACTION)) {
+            for (o, a) in orders.iter_mut().zip(self.actions.chunks(self.width)) {
                 *o = command(a);
             }
             let signals = if self.assist {
@@ -783,7 +797,7 @@ impl Row<'_> {
 /// Play one episode with a recorded replay. `policy` gets the observation and
 /// mask bytes and returns the orders, as in `Pitches.step`.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,cross_style=None))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -804,9 +818,10 @@ fn record(
     composure: bool,
     aerial_ai: u8,
     assist: bool,
+    aim: bool,
     cross_style: Option<&str>,
 ) -> PyResult<String> {
-    use env::{ACTION, MASK, OBS, TEAM};
+    use env::{MASK, OBS, TEAM};
     let c = Options {
         active_body,
         full_physics,
@@ -831,6 +846,7 @@ fn record(
     let start = env::Start::parse(start).map_err(PyValueError::new_err)?;
     let mut e = env::Env::new(c, start, true).map_err(PyValueError::new_err)?;
     let wide = TEAM * (1 + usize::from(both));
+    let width = order_width(aim);
     while !e.done() {
         let mut obs = vec![0.; wide * OBS];
         let mut mask = vec![0.; wide * MASK];
@@ -842,11 +858,11 @@ fn record(
             .call1((floats(py, &obs), floats(py, &mask)))?
             .extract()?;
         let a = numbers(&bytes);
-        if a.len() != wide * ACTION || a.iter().any(|x| !x.is_finite()) {
+        if a.len() != wide * width || a.iter().any(|x| !x.is_finite()) {
             return Err(PyValueError::new_err("wrong or non-finite orders"));
         }
         let mut orders = [None; 2 * TEAM];
-        for (o, a) in orders.iter_mut().zip(a.chunks(ACTION)) {
+        for (o, a) in orders.iter_mut().zip(a.chunks(width)) {
             *o = command(a);
         }
         if assist {

@@ -44,6 +44,7 @@ use combos::Wall;
 use defence::Defence;
 pub use delivery::CrossStyle;
 use fitness::Fitness;
+pub use heading::Aim;
 use laws::Laws;
 use noise::Noise;
 pub use pilot::{Act, Command, Jump, Power};
@@ -532,6 +533,8 @@ struct Match {
     pilot: Vec<Option<Command>>,
     // Orders that only bend the built-in tactics.
     assist: Vec<Option<Command>>,
+    // Header targets, locked shortly before the contact.
+    aims: Vec<Option<Aim>>,
     // What the built-in tactics want, whether or not anybody listens.
     advice: Vec<Command>,
 
@@ -681,6 +684,7 @@ impl Match {
             noise: Noise::new(c.seed),
             pilot: vec![None; 2 * n],
             assist: vec![None; 2 * n],
+            aims: vec![None; 2 * n],
             advice: vec![Command::default(); 2 * n],
         }
     }
@@ -1351,6 +1355,7 @@ impl Match {
         let f = self.field;
         self.update_approach();
         self.refresh_contest(p, v);
+        self.lock_aims();
         self.wind_up();
         self.read_high_ball(p, v);
         if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {

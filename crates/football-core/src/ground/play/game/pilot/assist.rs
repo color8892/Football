@@ -33,7 +33,9 @@ impl Match {
 
     /// An aim or effort that takes the place of the built-in header plan.
     pub(in super::super) fn assisted_header(&self, i: usize) -> Option<Command> {
-        self.assist[i].filter(|c| matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual)
+        self.assist[i].filter(|c| {
+            matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual || c.aim.is_some()
+        })
     }
 
     pub(in super::super) fn header_order(&self, i: usize) -> Option<Command> {

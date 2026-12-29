@@ -39,7 +39,7 @@ def replay(actions, start, args, first):
     text = football_sim.record(lambda *_: next(stream), seconds=args.seconds,
                                start=start, blue="balanced", red="balanced",
                                seed=args.seed, composure=True,
-                               aerial_ai=getattr(args, "aerial_ai", 0))
+                               aerial_ai=getattr(args, "aerial_ai", 0), **getattr(args, "env", {}))
     outcome = json.loads(text)["outcome"]
     mechanics = outcome["mechanics"]
     if (next(stream, None) is not None or outcome["score"][0] != first["points"]
@@ -63,7 +63,7 @@ def replay(actions, start, args, first):
 def run(args, start, policy, *, controller=None):
     env = FootballEnv(args.count, start=start, seconds=args.seconds, seed=args.seed,
                       threads=args.threads, composure=True,
-                      aerial_ai=getattr(args, "aerial_ai", 0))
+                      aerial_ai=getattr(args, "aerial_ai", 0), **getattr(args, "env", {}))
     obs, mask = env.reset()
     ended = np.zeros(args.count, bool)
     signals = np.zeros((args.count, len(SIGNALS)))

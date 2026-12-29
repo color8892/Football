@@ -454,7 +454,9 @@ impl Match {
             // as a standing header even below the standing height threshold.
             let ordered_dive = self.dive.is_some_and(|d| d.can_head(i, self.tick))
                 && self.header_order(i).is_some_and(|c| {
-                    matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual
+                    matches!(c.act, Act::Pass | Act::Shot)
+                        || c.power != Power::Usual
+                        || c.aim.is_some()
                 });
             let diving = self.approach_for(i).is_some_and(aerial::Approach::diving);
             let down = self.drives.get(i).is_some_and(active::Drive::down);

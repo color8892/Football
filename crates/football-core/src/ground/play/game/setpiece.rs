@@ -752,7 +752,9 @@ impl Match {
         let order = self.header_order(i);
         let act = order.map_or(Act::Keep, |c| c.act);
         let mate = order.map(|c| team * f.n + c.mate);
-        let wish = if let Some((target, _)) = self.heading_plan(i, p) {
+        let wish = if let Some(target) = self.aim_point(i, p) {
+            target - p
+        } else if let Some((target, _)) = self.heading_plan(i, p) {
             target - p
         } else if act == Act::Pass
             && let Some(j) = mate.filter(|&j| j != i && j < (team + 1) * f.n)

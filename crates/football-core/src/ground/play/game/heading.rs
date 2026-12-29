@@ -1,6 +1,8 @@
 //! The swept contact fixes the point on the skull before any aiming assistance.
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
+mod aim;
+pub use aim::Aim;
 mod neck;
 mod plan;
 mod transfer;
@@ -122,7 +124,9 @@ impl Match {
         let cmd = self.header_order(i).unwrap_or_default();
         let mate = i / self.field.n * self.field.n + cmd.mate.min(self.field.n - 1);
         let plan = self.heading_plan(i, ball);
-        let target = if let Some((target, _)) = plan {
+        let target = if let Some(target) = self.aim_point(i, ball) {
+            target
+        } else if let Some((target, _)) = plan {
             target
         } else if cmd.act == Act::Pass && mate != i {
             self.players[mate].pos

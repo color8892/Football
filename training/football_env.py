@@ -52,6 +52,10 @@ class FootballEnv:
     it: across and ahead shift the wanted spot (0.12 m at a planned header),
     jump overrides the takeoff, act (pass, shot), mate and power aim headers.
     NEUTRAL, all zeros, then plays exactly the built-in match.
+    With `aim` every order carries three more values (on, x, y): the point of
+    the goalmouth a header goes for, from the left (-1) to the right (1) post
+    and from the ground (-1) to the bar (1). It is fixed 0.10 s before the
+    contact. Zeros leave the choice to the player.
     `victory` and `defeat` come with the last step. With `decide` a draw goes to
     penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.
@@ -61,7 +65,7 @@ class FootballEnv:
                  red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
                  decide=False, active_body=False, full_physics=False, cross_style=None,
                  realistic_physics=False, calibrated=False, contact_physics=False,
-                 match_tuning=False, realism_pass=False, composure=False, aerial_ai=0, assist=False):
+                 match_tuning=False, realism_pass=False, composure=False, aerial_ai=0, assist=False, aim=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
@@ -72,7 +76,8 @@ class FootballEnv:
                                         realistic_physics=realistic_physics, calibrated=calibrated,
                                         contact_physics=contact_physics, match_tuning=match_tuning,
                                         realism_pass=realism_pass, composure=composure,
-                                        aerial_ai=aerial_ai, assist=assist)
+                                        aerial_ai=aerial_ai, assist=assist, aim=aim)
+        self.width = ACTION + 3 * bool(aim)
 
     def _step(self, orders):
         obs, mask, expert, signals, done, score = (
@@ -88,7 +93,7 @@ class FootballEnv:
 
     def step(self, orders):
         orders = np.ascontiguousarray(orders, np.float32)
-        if orders.shape != (self.count, self.sides, TEAM, ACTION):
+        if orders.shape != (self.count, self.sides, TEAM, self.width):
             raise ValueError(f"orders have shape {orders.shape}")
         obs, mask, expert, signals, done, score = self._step(orders.tobytes())
         info = {"expert": expert, "signals": signals, "score": score}

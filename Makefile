@@ -788,3 +788,20 @@ holdout-a191: realism-build
 
 accept-a191-full: build
 	python3 -B tools/accept_a191.py --full --jobs $(A191_JOBS) $(if $(filter 1,$(STRICT)),--strict)
+
+# A192. Header target apart from the run. The core part needs no Godot.
+.PHONY: accept-a192-core accept-a192 measure-a192
+A195_DIR ?= target/a195
+
+accept-a192-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,heading pilot live dive,game::$(part))
+	$(A171_PY) training/check_env.py
+	$(A171_PY) -m unittest discover -s training -p 'test_aim_headers.py'
+	python3 -B tools/check_header_aim.py
+
+accept-a192: accept-a192-core
+	$(call PHYSICAL_CHECK,check_live_input)
+	$(call PHYSICAL_CHECK,check_live_match) --composure
+
+measure-a192: realism-build
+	$(A171_PY) training/aim_headers.py $(A195_DIR)/aims.json --seed 8700000

@@ -636,6 +636,10 @@ impl Env {
             ]
         })
     }
+    #[cfg(test)]
+    pub(super) fn game(&self) -> &Match {
+        &self.sim.m
+    }
     /// What the built-in tactics would order each player of a team now, also
     /// while somebody else gives the orders. Examples to learn from.
     pub fn expert(&self, team: usize) -> [Command; TEAM] {
