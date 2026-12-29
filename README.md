@@ -46,6 +46,10 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 | `python3 tools/champions.py` | 踢完一整個歐冠賽季 |
 | `make gait` | 準備真人跑步動作，只需一次 |
 | `make accept-a15.5` | 比賽驗收 |
+| `make view-a99` | 爭頂改向後接球，可用 A99=duel、flick、spill、crowd 切換場景 |
+| `make accept-a99-core` | 純無頭快速驗收，無需 Godot 或動作素材 |
+| `make accept-a99` | 加入 Godot 骨架、著地、選幀及接觸對齊檢查 |
+| `make accept-a99-full` | 30 場 90 分鐘賽事與 200 組練習，預設四個並行賽事 |
 | `make view-a91` | 完整物理傳中破門，A91=save 看魚躍撲救，A91=crowd 看多人爭頂 |
 | `make accept-a91` | 無頭驗收 16 關節、腳底摩擦、五種傳中、頭球、門將和 AI 並行 |
 | `make view-a75` | 主動式身體物理特寫，A75=cross 看傳中頭球，A75=fall 看碰撞起身 |
@@ -109,6 +113,7 @@ godot --path client/godot res://match_pitch.tscn -- "$PWD/target/match.json"
 
 **動畫**
 
+- [A92～A99 身體支撐、多人爭頂與無頭驗收](docs/A92-A99-爭頂與比賽驗收.md) 使用 `--realistic-physics`，包含 A91 全身物理
 - [A76～A91 全身物理、傳中與頭球](docs/A76-A91-全身物理與頭球.md) 使用 `--full-physics`，包含 A75 主動身體控制
 - [A69～A75 主動式身體物理](docs/A69-A75-主動式身體物理.md) 可用 `--active-body` 開啟，支援 CLI 與 Python 訓練
 - [A61～A68 跑姿與步幅](docs/A61-A68-跑姿與步幅.md) 包含步態對照、接球預備動作和 MotionBricks 選配庫

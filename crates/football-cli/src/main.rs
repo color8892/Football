@@ -123,8 +123,11 @@ struct Args {
     /// Enable the articulated skeleton, foot grip, crossing and heading model.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     full_physics: bool,
+    /// Include dynamic support, shoulder duels, aerial challenges and glove deflections.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    realistic_physics: bool,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
-    #[arg(long, requires = "full_physics")]
+    #[arg(long, requires = "size")]
     cross_style: Option<String>,
     /// balanced, press, counter or wide
     #[arg(long, requires = "size")]
@@ -234,8 +237,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options {
             size,
             legacy_physics: args.legacy_physics,
-            active_body: args.active_body || args.full_physics,
+            active_body: args.active_body,
             full_physics: args.full_physics,
+            realistic_physics: args.realistic_physics,
             cross_style: args
                 .cross_style
                 .as_deref()

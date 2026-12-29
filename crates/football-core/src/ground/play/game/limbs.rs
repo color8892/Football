@@ -4,6 +4,9 @@
 use super::*;
 use articulation::Skeleton;
 
+mod pressure;
+pub(super) use pressure::ground_duel;
+
 #[derive(Default)]
 pub(super) struct State {
     // Reuse storage, not contact history. No warm start through a restart.
@@ -22,6 +25,11 @@ struct Frame {
     budget: f32,
     strongest: f32,
     other: usize,
+    realistic: bool,
+    stance: pressure::Stance,
+    shift: V,
+    room: f32,
+    deepest: V,
 }
 
 impl Frame {
@@ -191,20 +199,29 @@ fn contact(
         // impulses cancel at the root and never consume the duel budget.
         (2. * (ia + ib), 0., 1.8)
     } else {
-        let mu = if fa.air || fb.air {
-            0.18
+        let (mu, cap) = if fa.air || fb.air {
+            (0.18, 10.)
+        } else if fa.realistic {
+            pressure::resistance(left, right, frames, n)
         } else if fa.shield || fb.shield {
-            0.47
+            (0.47, 10.)
         } else {
-            0.32
+            (0.32, 10.)
         };
         (
             ia + ib + fa.inv_mass + fb.inv_mass,
             mu,
-            fa.budget.min(fb.budget).min(10.),
+            fa.budget.min(fb.budget).min(cap),
         )
     };
-    let jn = impulse(vb - va, n, delta.length() - radius, inv, mu, limit);
+    let clearance = delta.length() - radius;
+    if !internal && fa.realistic && !fa.air && !fb.air && clearance < -0.006 {
+        let correction = pressure::overlap(fa, fb, delta, -clearance);
+        if correction.length_squared() > fa.deepest.length_squared() {
+            frames[i].deepest = correction;
+        }
+    }
+    let jn = impulse(vb - va, n, clearance, inv, mu, limit);
     if jn.length_squared() < 0.01 * 0.01 {
         return false;
     }
@@ -250,6 +267,13 @@ impl Match {
                 shield: self.owner == Some(i) && self.roles[i] == "shield",
                 inv_mass: 1. / active::mass(i),
                 budget: 18.,
+                realistic: self.realistic_physics,
+                stance: if self.realistic_physics {
+                    pressure::Stance::new(&self.players[i], self.owner == Some(i), self.sight.0)
+                } else {
+                    Default::default()
+                },
+                room: 0.24 * DT,
                 ..Default::default()
             });
         }
@@ -289,6 +313,11 @@ impl Match {
                         count += u32::from(contact(&mut self.skeletons, frames, i, j, a, b));
                     }
                 }
+                if frames[i].deepest != V::ZERO {
+                    let shift = std::mem::take(&mut frames[i].deepest);
+                    let (l, r) = frames.split_at_mut(j);
+                    pressure::project(&mut l[i], &mut r[0], shift);
+                }
                 frames[i].budget += reserve_i;
                 frames[j].budget += reserve_j;
                 external += count;
@@ -302,6 +331,12 @@ impl Match {
         }
         for i in 0..self.limb_state.frames.len() {
             let f = &self.limb_state.frames[i];
+            if f.shift != V::ZERO {
+                // Shift the skeleton with its root, without feeding the
+                // projection into the next step's velocity estimate.
+                self.players[i].pos += f.shift;
+                self.skeletons[i].translate(f.shift);
+            }
             if f.dv == V::ZERO {
                 continue;
             }

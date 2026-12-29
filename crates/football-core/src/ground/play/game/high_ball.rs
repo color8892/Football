@@ -101,6 +101,9 @@ impl Match {
                 self.high_ball = None;
             }
         }
+        if self.realistic_physics {
+            self.read_challenge(p, v);
+        }
     }
 
     pub(super) fn intercept_for(&self, i: usize) -> Option<Claim> {

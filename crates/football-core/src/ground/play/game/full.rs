@@ -14,6 +14,18 @@ pub struct Stats {
     pub contested_jumps: u32,
     pub check_runs: u32,
     pub header_reads: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub challenge_leaps: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub keeper_tips: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub keeper_spills: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub keeper_pushes: u32,
+}
+
+fn zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Serialize)]

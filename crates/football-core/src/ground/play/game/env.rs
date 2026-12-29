@@ -541,6 +541,15 @@ impl Env {
             ball.set_linvel(setpiece::launch(from, to, time, V::ZERO), true);
             m.crossed(crosser, striker, &near, height);
         }
+        // A practice release skips the winger's kick. Give the built-in
+        // receiver the same trajectory read as a live cross, including
+        // spin, without choosing the contact point or forcing a header.
+        if m.realistic_physics {
+            m.approach = m.read_cross(striker, from, ball.linvel(), ball.angvel());
+            if let Some(a) = m.approach {
+                m.data.aerials.push(a.attempt);
+            }
+        }
         m.bump();
         m.capture(old);
         self.tries += 1;

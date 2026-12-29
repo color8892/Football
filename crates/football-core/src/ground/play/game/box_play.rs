@@ -2,6 +2,9 @@
 //! runners and read the ball again after each deflection.
 use super::*;
 
+mod challenge;
+pub(super) use challenge::Challenge;
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Run {
     pub player: usize,
@@ -307,6 +310,9 @@ impl Match {
     pub(super) fn box_duty(&self, i: usize, chaser: Option<Run>) -> Option<(&'static str, V)> {
         if self.trial.is_some() || self.owner.is_some() {
             return None;
+        }
+        if let Some(order) = self.challenge_duty(i) {
+            return Some(order);
         }
         if self.full_physics && i.is_multiple_of(self.field.n) && self.pilot[i].is_none() {
             if let Some(at) = self.header_position(i) {

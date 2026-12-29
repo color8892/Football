@@ -12,6 +12,83 @@ pub(super) struct Feet {
     pending: V,
     slide: V,
     capture: V,
+    // Downward velocity to absorb after a jump (m/s), not running flight.
+    landing: f32,
+}
+
+/// Approximate mass-weighted centre relative to the moving pelvis. Use the
+/// previous physical pose, never an interpolated replay. The pelvis carries
+/// the remaining 30% of the lumped mass. Limit velocity to the relative
+/// trunk motion so an ordinary swing foot doesn't look like a body impact.
+fn centre(body: &articulation::Skeleton) -> (V, V, f32) {
+    if !body.ready() {
+        return (V::ZERO, V::ZERO, 0.95);
+    }
+    let p = body.points();
+    let link = |i: usize| p[i] - p[0];
+    let offset = link(1) * 0.24
+        + link(3) * 0.08
+        + (link(5) + link(8)) * 0.05
+        + (link(11) + link(14)) * 0.10
+        + (link(12) + link(15)) * 0.04;
+    let sway = flat(body.velocity(1) - body.velocity(0)) * 0.42;
+    (
+        flat(offset),
+        sway.clamp_length_max(1.2),
+        (p[0].y + offset.y).clamp(0.65, 1.12),
+    )
+}
+
+/// The desired centre of pressure is behind the COM for propulsion and
+/// ahead for braking. Project it onto the line between grounded ankles.
+/// Outside the boot patch, the player has to wait for a better plant to
+/// apply full force. Constants are gameplay tuning, not calibrated anatomy.
+fn support(
+    r: Runner,
+    toes: [V; 2],
+    target: V,
+    body: &articulation::Skeleton,
+    landing: f32,
+) -> (f32, V) {
+    let delta = flat(target - r.vel);
+    let (com, sway, height) = centre(body);
+    let span_time = (height / G).sqrt();
+    // Only unspent braking and lateral velocity belong to the capture
+    // point. A forward sprint must not place the next foot behind the hips.
+    let along = r.vel.normalize_or_zero();
+    let cut = delta - along * delta.dot(along).max(0.);
+    let braking = -delta.dot(along) > 0.2;
+    let drift = if braking || r.vel.length_squared() > 0.64 {
+        cut.clamp_length_max(1.25)
+    } else {
+        V::ZERO
+    };
+    let capture = (com + (sway - drift) * span_time).clamp_length_max(0.42);
+    let reach = if capture.length_squared() > 0.13 * 0.13 {
+        capture
+    } else {
+        V::ZERO
+    };
+    let ankle = |j: usize| flat(toes[j] - r.pos) - r.face * 0.11;
+    let (a, b, single) = match toes.map(|toe| toe.y <= CONTACT) {
+        [true, true] => (ankle(0), ankle(1), false),
+        [true, false] => (ankle(0), ankle(0), true),
+        [false, true] => (ankle(1), ankle(1), true),
+        [false, false] => return (1., reach), // push stores demand until the next stance
+    };
+    let span = b - a;
+    let desired = com + sway * span_time - delta.clamp_length_max(1.) * 0.12;
+    let t = ((desired - a).dot(span) / span.length_squared().max(1e-6)).clamp(0., 1.);
+    let miss = desired - a.lerp(b, t);
+    let outside = (miss.length() - 0.09).max(0.);
+    let side_load = delta.normalize_or_zero().dot(side(r.face)).abs();
+    // Less reserve for a cut on one leg, especially on landing. Longitudinal
+    // acceleration on a running stride remains close to the gait model.
+    let effort = 0.08 + 0.17 * side_load + if braking { 0.10 } else { 0. };
+    let leverage = effort * (outside / 0.24).min(1.);
+    let reserve = if single { 0.05 + 0.09 * side_load } else { 0. };
+    let compression = (landing / 3.2).min(1.) * if single { 0.39 } else { 0.25 };
+    ((1. - leverage - reserve) * (1. - compression), reach)
 }
 
 impl Feet {
@@ -125,10 +202,22 @@ impl Match {
         if self.jump_height(i) > 0. || self.drives[i].down() {
             return (r.vel, 0.);
         }
-        let toes = [0, 1].map(|j| r.toes[j] + self.drives[i].foot_offset(j));
+        let mut toes = [0, 1].map(|j| r.toes[j] + self.drives[i].foot_offset(j));
         let feet = &mut self.feet[i];
         let old = feet.slide;
-        let push = feet.push(r, toes, target, accel, self.data.fitness[i].fatigue());
+        let fatigue = self.data.fitness[i].fatigue();
+        let push = if self.realistic_physics {
+            // A striking boot in follow-through cannot also push on the turf.
+            if r.cooldown > 0. {
+                toes[r.active].y = CONTACT + 0.01;
+            }
+            let (capacity, reach) = support(r, toes, target, &self.skeletons[i], feet.landing);
+            let push = feet.push(r, toes, target, accel * capacity, fatigue);
+            feet.capture = reach;
+            push
+        } else {
+            feet.push(r, toes, target, accel, fatigue)
+        };
         if old == V::ZERO && feet.slide != V::ZERO {
             self.data.mechanics.full.as_mut().unwrap().slips += 1;
         }
@@ -143,12 +232,23 @@ impl Match {
             if i.is_multiple_of(self.field.n) {
                 continue;
             }
+            let height = self.jump_height(i);
             if self.field.gone(i)
-                || self.jump_height(i) > 0.
+                || height > 0.
                 || self.drives[i].down()
                 || self.approach_for(i).is_some()
             {
-                self.feet[i] = Feet::default();
+                // At touchdown v² = 2gh. Keep peak height across the entire
+                // flight but release the old boot anchors and pending push.
+                let landing = if self.realistic_physics && height > 0. {
+                    self.feet[i].landing.max((2. * G * height).sqrt())
+                } else {
+                    0.
+                };
+                self.feet[i] = Feet {
+                    landing,
+                    ..Default::default()
+                };
                 continue;
             }
             let r = &mut self.players[i];
@@ -164,6 +264,19 @@ impl Match {
             });
             let feet = &mut self.feet[i];
             let (plants, catches) = feet.place(r, free);
+            if self.realistic_physics && feet.landing > 0. {
+                // Absorb vertical momentum over several supported steps.
+                // A boot released for ball control still bears weight when
+                // grounded unless it is following through after a strike.
+                let loaded = (0..2)
+                    .filter(|&j| {
+                        !(r.cooldown > 0. && j == r.active)
+                            && (r.toes[j] + self.drives[i].foot_offset(j)).y <= CONTACT
+                    })
+                    .count();
+                let decel = [0., 17., 24.][loaded] * (1. - 0.25 * self.data.fitness[i].fatigue());
+                feet.landing = (feet.landing - decel * DT).max(0.);
+            }
             r.balance = (r.balance - feet.slide.length() * DT * 0.65).max(0.);
             let stats = self.data.mechanics.full.as_mut().unwrap();
             stats.plants += plants;
@@ -313,5 +426,211 @@ mod tests {
             samples > 900 && mean < 0.05,
             "{samples} samples at {mean} m/s"
         );
+    }
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+
+    fn pitch() -> Match {
+        let mut m = Match::new(Options {
+            realistic_physics: true,
+            ..Default::default()
+        });
+        m.sight.0 = F * 12.;
+        m
+    }
+
+    #[test]
+    fn the_opposite_leg_drives_a_cut_with_greater_leverage() {
+        let mut m = pitch();
+        let s = side(F);
+        let both = m.grip(2, s * 5., 8.).1;
+        m.players[2].toes[0].y += 0.10;
+        let push = m.grip(2, s * 5., 8.).1;
+        let across = m.grip(2, -s * 5., 8.).1;
+        assert!(both > push && push > across && across > 0.);
+    }
+
+    #[test]
+    fn kicking_foot_cannot_act_as_the_last_support() {
+        let mut m = pitch();
+        m.players[2].active = 0;
+        m.players[2].cooldown = 0.1;
+        m.players[2].toes[1].y += 0.10;
+        assert_eq!(m.grip(2, F * 5., 9.).1, 0.);
+        m.players[2].cooldown = 0.;
+        assert!(m.grip(2, F * 5., 9.).1 > 0.);
+    }
+
+    #[test]
+    fn foot_ahead_brakes_better_than_a_trailing_foot() {
+        let mut m = pitch();
+        m.players[2].vel = F * 6.;
+        m.players[2].toes[0].y += 0.10;
+        m.players[2].toes[1] += F * 0.12;
+        let ahead = m.grip(2, V::ZERO, 10.).1;
+        m.players[2].toes[1] -= F * 0.35;
+        let behind = m.grip(2, V::ZERO, 10.).1;
+        assert!(behind < ahead && behind > 0.);
+        assert!(m.feet[2].capture.dot(F) > 0.3);
+    }
+
+    #[test]
+    fn accelerated_forward_run_does_not_reach_backward() {
+        let mut m = pitch();
+        m.players[2].vel = F * 3.;
+        m.grip(2, F * 7., 10.);
+        assert_eq!(m.feet[2].capture, V::ZERO);
+        m.grip(2, side(F) * 5., 10.);
+        let reach = m.feet[2].capture;
+        assert!(reach.dot(F) > 0. && reach.dot(side(F)) < 0.);
+        assert!(reach.length() < 0.421);
+    }
+
+    #[test]
+    fn live_torso_velocity_moves_capture_point_before_the_next_step() {
+        let mut m = pitch();
+        let mut rig = Rig::runner_pose(m.players[2], "player", "run", 0.015);
+        let body = &mut m.skeletons[2];
+        body.step(&rig, 75., 1., false, false);
+        let (old, _, _) = centre(body);
+        let s = side(F);
+        rig.points[1] += s * 0.04;
+        body.step(&rig, 75., 1., false, false);
+        let (new, sway, _) = centre(body);
+        assert!((new - old).dot(s) > 0. && sway.dot(s) > 0.);
+        m.grip(2, V::ZERO, 9.);
+        assert!(m.feet[2].capture.dot(s) > 0.13);
+    }
+
+    #[test]
+    fn touchdown_improves_a_sideways_miss_once() {
+        let mut m = pitch();
+        m.players[2].vel = side(F) * 3.;
+        m.players[2].balance = 0.7;
+        m.grip(2, V::ZERO, 9.);
+        let before = m.players[2].toes;
+        m.plant();
+        assert!((m.players[2].toes[0] - before[0]).dot(side(F)) > 0.);
+        assert_eq!(m.players[2].toes[1], before[1]);
+        let balance = m.players[2].balance;
+        assert!(balance > 0.7);
+        m.plant();
+        assert_eq!(m.players[2].balance, balance);
+        assert_eq!(m.data.mechanics.full.unwrap().saves_by_step, 1);
+    }
+
+    #[test]
+    fn jump_removes_the_anchor_then_temporarily_reduces_push() {
+        let mut m = pitch();
+        let push = m.grip(2, F * 6., 9.).1;
+        m.plant();
+        assert!(m.feet[2].anchors[0].is_some());
+        m.jump[2] = Some(0);
+        m.tick = 38;
+        m.plant();
+        assert_eq!(m.feet[2].anchors, [None; 2]);
+        let peak = m.feet[2].landing;
+        assert!((2.9..3.2).contains(&peak));
+        m.tick = 70;
+        m.plant();
+        assert_eq!(m.feet[2].landing, peak);
+        m.jump[2] = None;
+        let first = m.grip(2, F * 6., 9.).1;
+        assert!(first > 0. && first < push);
+        for _ in 0..25 {
+            m.plant();
+        }
+        assert_eq!(m.grip(2, F * 6., 9.).1, push);
+    }
+
+    #[test]
+    fn landing_requires_support_and_two_feet_recover_faster() {
+        let mut m = pitch();
+        for feet in &mut m.feet[2..5] {
+            feet.landing = 3.;
+        }
+        m.players[2].toes[0].y += 0.10;
+        m.players[2].toes[1].y += 0.10;
+        m.players[3].toes[1].y += 0.10;
+        m.plant();
+        assert_eq!(m.feet[2].landing, 3.);
+        assert!(m.feet[4].landing < m.feet[3].landing && m.feet[3].landing < 3.);
+        m.reset_full();
+        assert_eq!(m.feet[2].landing, 0.);
+    }
+
+    #[test]
+    fn tired_legs_take_longer_to_absorb_the_same_landing() {
+        let mut m = pitch();
+        m.data.fitness[2].energy = 0.3;
+        m.data.fitness[2].burst = 0.1;
+        m.feet[2].landing = 3.;
+        m.feet[3].landing = 3.;
+        for _ in 0..16 {
+            m.plant();
+        }
+        assert!(m.feet[2].landing > 0.);
+        assert_eq!(m.feet[3].landing, 0.);
+    }
+
+    #[test]
+    fn a_sprinting_player_needs_ground_contact_and_distance_to_reverse() {
+        let mut m = pitch();
+        let mut distance = 0_f32;
+        let mut turning = 0;
+        let mut free_steps = 0;
+        for tick in 0..480 {
+            let target = if tick < 180 { F * 7. } else { -F * 7. };
+            let old = m.players[2];
+            if tick == 180 {
+                assert!(old.vel.dot(F) > 6.8);
+                distance = old.pos.dot(F);
+            }
+            let (_, accel) = m.grip(2, target, 10.5);
+            let r = &mut m.players[2];
+            r.steer(target, accel);
+            if old.toes.iter().all(|toe| toe.y > CONTACT) {
+                assert_eq!(old.vel, r.vel);
+                free_steps += 1;
+            }
+            if tick >= 180 && old.vel.dot(F) > 0. && r.vel.dot(F) <= 0. {
+                turning += 1;
+                let braking = r.pos.dot(F) - distance;
+                assert!((1.8..5.5).contains(&braking), "{braking} m");
+            }
+            r.run_feet(false);
+            m.plant();
+            m.advance_skeletons();
+        }
+        assert_eq!(turning, 1);
+        assert!(free_steps > 10);
+        assert!(m.players[2].vel.dot(F) < -6.8);
+    }
+
+    #[test]
+    fn translating_runner_and_boot_world_coordinates_preserves_leverage() {
+        let mut m = pitch();
+        m.players[2].vel = F * 5.;
+        m.players[2].toes[0].y += 0.10;
+        let target = -side(F) * 4.;
+        let first = m.grip(2, target, 9.).1;
+        let shift = F * 27. + side(F) * 12.;
+        m.players[2].pos += shift;
+        m.players[2].toes = m.players[2].toes.map(|p| p + shift);
+        assert!((m.grip(2, target, 9.).1 - first).abs() < 1e-4);
+    }
+
+    #[test]
+    fn full_mode_keeps_original_follow_through_traction() {
+        let mut m = Match::new(Options {
+            full_physics: true,
+            ..Default::default()
+        });
+        m.players[2].cooldown = 0.1;
+        m.players[2].toes[1].y += 0.10;
+        assert_eq!(m.grip(2, F * 5., 9.).1, 9.);
     }
 }

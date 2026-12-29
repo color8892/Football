@@ -472,6 +472,13 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 	var joints:PackedVector3Array=plan.full.sample(idx,int(cursor),u)
 	if not joints.is_empty():
 		drive.y=maxf(drive.y,plan.full.transfer(idx,int(cursor),u))
+	var support:=Vector4.ZERO
+	if plan.support!=null and not joints.is_empty() and (move==null or move.has("flight")):
+		support=plan.support.at(idx,int(cursor),u)
+		# Ease out of matched running before the last plant and back into
+		# the matched stride only after the physical landing.
+		drive.x=maxf(drive.x,support.x)
+		drive.y=maxf(drive.y,maxf(support.y,support.z))
 	var muscle:float=0. if joints.is_empty() else plan.full.influence(idx,int(cursor),u,drive)
 	var recorded:bool=plan.recorded!=null and not keeper
 	free_legs=0.
@@ -551,7 +558,7 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 			recoil=Contest.recoil(move.flight,cursor)*w*(1.-smoothstep(0.,0.24,motion.y))
 			var drop:=(Aerial.sink(move.flight,cursor)+0.04*recoil.length()*smoothstep(move.flight.end-2.,move.flight.end+2.,cursor))*w
 			for j in 3:
-				targets[j].y-=drop*(1.-held[j])
+				targets[j].y-=drop*(1.-held[j])*(1.-support.w)
 		root=targets[2]
 	var clip:Array[Vector3]=[]
 	var posed_by:=turned
@@ -652,6 +659,8 @@ func pose_target(a:Dictionary,b:Dictionary,u:float,cursor:float,plan,idx:int,mov
 		var approach:float=plan.Warp.apply(plan.warps,idx,cursor,targets,hips,ankles,feet,pinned,toe_y,maxf(w,minf(free_trunk,free_legs)))
 		hips=hips.rotated(Vector3.UP,approach)
 		plan.FootLock.apply(plan,idx,cursor,move,targets[2],hips,ankles,feet,pinned,toe_y,free_legs)
+		if support.y>0. or support.z>0.:
+			plan.FlightSupport.plant(support,targets,ankles,feet,pinned,toe_y)
 		BodyIK.solve(targets,hips,ankles,feet,pinned,maxf(free_trunk,w))
 		torso_axis=(targets[0]-targets[2]).normalized()
 		hips=hips.slide(torso_axis).normalized()

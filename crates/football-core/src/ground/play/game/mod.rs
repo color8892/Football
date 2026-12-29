@@ -66,6 +66,9 @@ pub struct Options {
     /// Dynamic segments, boot traction, advanced crosses and keeper reads.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full_physics: bool,
+    /// Adds dynamic support, duels, contested aerials and keeper reactions to full physics.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub realistic_physics: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -107,12 +110,21 @@ impl Stage {
         }
     }
 }
+impl Options {
+    fn physics_modes(mut self) -> Self {
+        self.full_physics |= self.realistic_physics;
+        self.active_body |= self.full_physics;
+        self
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             legacy_physics: false,
             active_body: false,
             full_physics: false,
+            realistic_physics: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -393,6 +405,7 @@ struct Match {
     bodies: Vec<reaction::Body>,
     drives: Vec<active::Drive>,
     full_physics: bool,
+    realistic_physics: bool,
     cross_style: Option<CrossStyle>,
     skeletons: Vec<articulation::Skeleton>,
     limb_state: limbs::State,
@@ -457,6 +470,7 @@ struct Match {
     ready: Vec<u32>,
     trial: Option<(usize, u32)>,
     high_ball: Option<high_ball::Claim>,
+    challenge: Option<box_play::Challenge>,
     keepers: [Keeper; 2],
     sway: Vec<air_balance::Sway>,
     held: bool,
@@ -488,6 +502,7 @@ fn turn(face: V, to: V) -> V {
 }
 impl Match {
     fn new(c: Options) -> Self {
+        let c = c.physics_modes();
         let n = c.size;
         let (x, z) = if n == 7 { (21., 32.) } else { (34., 52.5) };
         let field = Pitch {
@@ -516,6 +531,7 @@ impl Match {
             jump: vec![None; 2 * n],
             bodies: Vec::new(),
             full_physics: c.full_physics,
+            realistic_physics: c.realistic_physics,
             cross_style: c.cross_style,
             header_read: None,
             skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
@@ -594,6 +610,7 @@ impl Match {
             },
             trial: None,
             high_ball: None,
+            challenge: None,
             keepers: [Keeper::default(); 2],
             sway: vec![Default::default(); 2 * n],
             held: false,
@@ -768,6 +785,7 @@ impl Match {
         self.strike = None;
         self.held = false;
         self.high_ball = None;
+        self.challenge = None;
         self.keepers = [Keeper::default(); 2];
         self.last = taker;
         self.owner = None;
@@ -1312,6 +1330,7 @@ impl Match {
                 continue;
             }
             let able = self.can_jump(i, p);
+            let contest_jump = self.challenge_jump(i, p, v);
             let claim = self.intercept_for(i);
             let approach = self.approach_for(i);
             let balance = self.players[i].balance;
@@ -1387,13 +1406,21 @@ impl Match {
             let takeoff = claim.is_some_and(|c| c.lift_off(self.tick)) && self.jump[i].is_none();
             let order = self.pilot[i].map_or(Jump::Reflex, |c| c.jump);
             if match order {
-                Jump::Reflex => takeoff || approach.map_or(reflex, |a| a.jump(self.tick)),
+                Jump::Reflex => {
+                    takeoff
+                        || approach.map_or(contest_jump.unwrap_or(reflex), |a| a.jump(self.tick))
+                }
                 Jump::Stay => false,
                 Jump::Now => able,
             } {
                 self.jump[i] = Some(self.tick);
                 if takeoff {
                     self.data.mechanics.claim_jumps[i / f.n] += 1;
+                } else if contest_jump == Some(true)
+                    && matches!(order, Jump::Reflex)
+                    && approach.is_none()
+                {
+                    self.data.mechanics.full.as_mut().unwrap().challenge_leaps += 1;
                 }
             }
             self.data.fitness[i].step(
@@ -1478,6 +1505,9 @@ impl Match {
                     });
                 let collided = if airborne {
                     active::collide(i, j, a, b)
+                } else if self.realistic_physics && !i.is_multiple_of(f.n) && !j.is_multiple_of(f.n)
+                {
+                    limbs::ground_duel([(i, a), (j, b)], self.owner, p)
                 } else {
                     balance::collide(a, b, self.legacy_physics)
                 };
@@ -2125,11 +2155,11 @@ struct Sim {
     extended: bool,
 }
 impl Sim {
-    fn new(mut c: Options) -> Result<Self, &'static str> {
+    fn new(c: Options) -> Result<Self, &'static str> {
+        let c = c.physics_modes();
         if c.cross_style.is_some() && (!c.full_physics || c.size != 11) {
             return Err("cross style requires 11-a-side full physics");
         }
-        c.active_body |= c.full_physics;
         if c.legacy_physics && c.active_body {
             return Err("active body requires current physics");
         }
@@ -2500,3 +2530,6 @@ pub fn excerpt(
 mod law_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod realism_tests;

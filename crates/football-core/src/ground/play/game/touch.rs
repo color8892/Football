@@ -1,4 +1,5 @@
 use super::*;
+use goalkeeper::handling::{self, Glove, Handling};
 
 /// Control available at the instant of a deliberate kick or header.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -38,6 +39,7 @@ pub(super) struct Keeper {
     lean: V,
     hands: [V; 2],
     ready: bool,
+    last_push: Option<u32>,
     pub(super) recover: u32,
 }
 impl Keeper {
@@ -208,6 +210,33 @@ impl Match {
                 } else {
                     r.pos + dir * 0.45 + UP * 1.04
                 };
+                if self.realistic_physics
+                    && active
+                    && high.is_none()
+                    && !dive
+                    && self.jump[i].is_none()
+                    && self.pilot[i].is_none()
+                    && self.owner.is_none()
+                    && v.dot(dir) < -2.
+                {
+                    let react = self
+                        .header_read
+                        .and_then(|h| h.reaction(i))
+                        .unwrap_or(self.since + 16);
+                    let eta = ((p - r.pos).dot(dir) - 0.44) / -v.dot(dir);
+                    if let Some(age) = self.tick.checked_sub(react) {
+                        let fit = self.data.fitness[i].capacity();
+                        let push = handling::push(*r, target, eta, fit, age);
+                        if push != 0. {
+                            r.vel.x += push;
+                            if k.last_push != Some(react) {
+                                k.last_push = Some(react);
+                                self.data.mechanics.full.as_mut().unwrap().keeper_pushes += 1;
+                                self.data.fitness[i].explode();
+                            }
+                        }
+                    }
+                }
                 k.track(
                     base,
                     target,
@@ -506,6 +535,18 @@ impl Match {
             let action = if down {
                 "block"
             } else if j >= 5 {
+                let handling = self.realistic_physics.then(|| {
+                    let other = 11 - j;
+                    let far = old[i].points[other].lerp(self.pose(i).points[other], first);
+                    Glove {
+                        incoming: v,
+                        hand: speed,
+                        normal: n,
+                        spin: ball.angvel(),
+                        far_distance: far.distance(p),
+                        support: r.balance * self.data.fitness[i].capacity(),
+                    }
+                });
                 let k = &mut self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
@@ -535,14 +576,21 @@ impl Match {
                         self.data.saves[team] += 1;
                     }
                 }
-                if catch {
+                let handling = handling.map(|g| g.handle(catch, crowd || high_save));
+                if handling
+                    .as_ref()
+                    .map_or(catch, |h| matches!(h, Handling::Catch))
+                {
                     out = r.vel;
                     self.held = true;
                     self.data.mechanics.claim_catches[team] += u32::from(high_save);
                     self.data.mechanics.smothers[team] +=
                         u32::from(old_owner.is_some_and(|o| o / f.n != team));
                     "catch"
-                } else if crowd || high_save {
+                } else if handling
+                    .as_ref()
+                    .map_or(crowd || high_save, |h| matches!(h, Handling::Punch))
+                {
                     // Out and away to the side it came down on.
                     k.recover = self.tick + 60;
                     let wide = V::X * if p.x < 0. { -0.7 } else { 0.7 };
@@ -554,6 +602,29 @@ impl Match {
                     };
                     self.data.mechanics.punches[team] += 1;
                     "punch"
+                } else if let Some(rebound) = handling {
+                    let stats = self.data.mechanics.full.as_mut().unwrap();
+                    let (velocity, ticks) = match rebound {
+                        Handling::Spill(v) => {
+                            stats.keeper_spills += 1;
+                            (v, 36)
+                        }
+                        Handling::Tip(v) => {
+                            stats.keeper_tips += 1;
+                            (v, 66)
+                        }
+                        Handling::Parry(v) => (v, 55),
+                        _ => unreachable!(),
+                    };
+                    out = velocity;
+                    k.recover = self.tick + ticks;
+                    // A loose save can also follow a shot without a service.
+                    self.box_play = Some(box_play::Phase::Loose {
+                        hit: self.tick,
+                        cause: "parry",
+                        read: false,
+                    });
+                    "parry"
                 } else {
                     k.recover = self.tick + 76;
                     let face = f.dir(team);

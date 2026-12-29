@@ -523,3 +523,38 @@ accept-a91: full-demo
 			XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a91/$$name.json" --check "$$mode"; \
 		done; \
 	done
+
+# A92–A99. Native batch acceptance does not require Godot, a GPU, or local assets.
+.PHONY: realism-build realism-demo view-a99 accept-a99-core accept-a99 accept-a99-full
+A99 ?= catch
+A99_JOBS ?= 4
+REALISM_FILES = $(foreach name,duel catch flick spill crowd,"$(CURDIR)/target/a99/$(name).json")
+REALISM_BANK ?= $(firstword $(wildcard target/motionbricks/transitions.bin target/gait.bin))
+REALISM_PY = PYTHONPATH=training:target/release OPENBLAS_NUM_THREADS=1 python3 -B
+
+realism-build:
+	cargo build --locked --release -p football-cli -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+
+realism-demo: realism-build motion motion-cli
+	$(REALISM_PY) tools/realism_gallery.py
+	@if [ -n "$(REALISM_BANK)" ]; then target/release/football-motion "$(REALISM_BANK)" $(REALISM_FILES); fi
+
+view-a99: realism-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a99/$(A99).json" --full-body $(if $(REALISM_BANK),,--no-poses)
+
+accept-a99-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,realism_tests traction limbs box_play heading goalkeeper,game::$(part)::)
+	python3 -B -m unittest tools.test_analyze_realism tools.test_accept_a99
+	$(REALISM_PY) tools/accept_a99.py --jobs $(A99_JOBS)
+
+accept-a99: accept-a99-core realism-demo
+	cargo test --release --locked -p football-motion --lib
+	@set -e; for mode in --no-poses $(if $(REALISM_BANK),--recorded); do \
+		$(call PHYSICAL_CHECK,check_realism) $(REALISM_FILES) "$$mode"; \
+		$(call PHYSICAL_CHECK,check_full_body) $(REALISM_FILES) "$$mode"; \
+		XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a99/catch.json" --check "$$mode"; \
+	done
+
+accept-a99-full: realism-build
+	$(REALISM_PY) tools/accept_a99.py --full --jobs $(A99_JOBS)

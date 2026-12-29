@@ -1,6 +1,7 @@
 //! The swept contact fixes the point on the skull before any aiming assistance.
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
+mod transfer;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Heading {
@@ -16,6 +17,8 @@ pub struct Heading {
     pub technique: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<transfer::Transfer>,
 }
 
 impl Heading {
@@ -52,6 +55,7 @@ impl Heading {
             patch: None,
             technique: None,
             normal: None,
+            transfer: None,
             alignment,
             timing,
             drive_mps: snap * alignment * timing,
@@ -62,6 +66,9 @@ impl Heading {
     }
 
     pub(super) fn impulse(self, rel: V, n: V) -> V {
+        if let Some(t) = self.transfer {
+            return t.impulse(rel, n, self.effective_mass_kg);
+        }
         header::impulse_with_mass(rel, n, self.effective_mass_kg)
     }
 }
@@ -173,6 +180,11 @@ impl Match {
                 .get(i)
                 .map_or(V::ZERO, |d| UP.cross(d.neck_rate()))
         };
+        let omega = if self.realistic_physics {
+            self.header_transfer(i, &mut strike, surface, grazing, dive, omega)
+        } else {
+            omega
+        };
         // Subtract the ball radius from the centre-to-centre arm.
         let distance = scale_skull(face, n).length().recip();
         let arm = n * distance - surface * R;
@@ -181,6 +193,14 @@ impl Match {
         // Aim once, with no synthetic snap term in the steering solve.
         strike.drive_mps = 0.;
         let aligned = self.aim_header(i, p, v, surface, contact, Some(strike));
+        let aligned = if let Some(t) = strike.transfer {
+            // A grazing hit retains more of the incoming line. Limit
+            // steering before applying the measured change in brow pitch.
+            let steered = aligned.lerp(surface, 0.65 * t.brush).normalize_or(surface);
+            t.press(steered, face)
+        } else {
+            aligned
+        };
         let hit = if (v - contact).dot(aligned) < 0. {
             aligned
         } else {

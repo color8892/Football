@@ -1,0 +1,413 @@
+//! Select a defender for the descending cross. The plan changes the run and
+//! takeoff only. Ground traction, airborne momentum and swept contacts still
+//! decide whether the ball is won, glanced or missed entirely.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(in super::super) struct Challenge {
+    player: usize,
+    meet: u32,
+    target: V,
+    cover: Option<(usize, V)>,
+}
+
+impl Match {
+    // Keep the plan scoped to the original service, including header drills.
+    fn service_tick(&self) -> Option<u32> {
+        if self.held || self.owner.is_some() || self.trial.is_some() || self.dead.is_some() {
+            return None;
+        }
+        match self.box_play {
+            Some(Phase::Service(k)) => Some(self.data.box_runs[k].tick),
+            Some(_) => None,
+            None => {
+                self.routine
+                    .as_ref()
+                    .filter(|r| r.taker == self.last && r.height > 1.5)?
+                    .kicked
+            }
+        }
+    }
+
+    fn available_marker(&self, i: usize) -> bool {
+        self.pilot[i].is_none()
+            && (!self.header_drill
+                || self
+                    .routine
+                    .as_ref()
+                    .is_some_and(|r| r.jobs.iter().any(|j| j.player == i)))
+            && !self.field.gone(i)
+            && self.recovery[i] <= self.tick
+            && !self.drives[i].down()
+            && self.players[i].balance >= 0.58
+    }
+
+    pub(in super::super) fn read_challenge(&mut self, p: V, v: V) {
+        // Give a keeper coming for a high catch the lane to the ball.
+        if self.high_ball.is_some() || self.service_tick().is_none_or(|s| self.tick < s + 14) {
+            self.challenge = None;
+            return;
+        }
+        if let Some(c) = self.challenge {
+            if self.tick > c.meet + 5 || !self.available_marker(c.player) {
+                self.challenge = None;
+            } else if self.jump[c.player].is_some() || self.tick + 44 >= c.meet {
+                // Do not switch runners in the plant step.
+                return;
+            }
+        }
+        if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
+            self.challenge = self.pick_challenge(p, v);
+        }
+    }
+
+    fn pick_challenge(&self, p: V, v: V) -> Option<Challenge> {
+        let f = self.field;
+        let team = 1 - self.last / f.n;
+        let d = f.dir(1 - team);
+        let (at, time) = setpiece::drop_point(p, v, self.spin, 2.02)?;
+        let depth = f.z - at.dot(d);
+        if !(0.32..=2.4).contains(&time)
+            || !(0.15..=22.).contains(&depth)
+            || at.x.abs() > f.box_width()
+        {
+            return None;
+        }
+        // Occupy the goal side of the flight, just inside the attacker's
+        // path. Delay the second defender for a flick or a loose ball.
+        let goalward = (d * f.z - at).normalize_or(d);
+        let target = at + goalward * 0.29 + flat(p - at).normalize_or_zero() * 0.09;
+        let available = || {
+            f.ids(team)
+                .skip(1)
+                .filter(|&i| self.available_marker(i) && self.jump[i].is_none())
+        };
+        let cost = |i: usize| {
+            let r = self.players[i];
+            let cap = self.data.fitness[i].capacity();
+            let max = 7.35 * cap * self.skills[i].pace;
+            let ground = (time - 0.30).max(0.);
+            // Required velocity change before launch, followed by coasting.
+            // Using a vector residual also rejects a runner moving rapidly
+            // across the flight who would have to reverse too late.
+            let change = (target - r.pos - r.vel * time).length();
+            let accel = 10.5 * cap * (0.75 + 0.25 * r.balance);
+            let reach = accel * ground * (time - 0.5 * ground);
+            let distance = target.distance(r.pos);
+            if change > reach + 0.88 || distance > max * time + 0.88 {
+                return None;
+            }
+            let prior = self.challenge.is_some_and(|c| c.player == i);
+            Some((
+                i,
+                (change * 0.65 + distance * 0.35) / max + 0.35 * (1. - r.balance)
+                    - if prior { 0.15 } else { 0. },
+            ))
+        };
+        let (player, _) = available()
+            .filter_map(cost)
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let behind = f.clamp(at + goalward * 1.55 + flat(at - p).normalize_or_zero() * 1.75);
+        let cover = available()
+            .filter(|&i| i != player)
+            .map(|i| {
+                (
+                    i,
+                    (self.players[i].pos + self.players[i].vel * 0.2).distance(behind),
+                )
+            })
+            .filter(|&(_, distance)| distance < 2. + time * 5.)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| (i, behind));
+        Some(Challenge {
+            player,
+            target,
+            meet: self.tick + (time * HZ as f32).round() as u32,
+            cover,
+        })
+    }
+
+    pub(super) fn challenge_duty(&self, i: usize) -> Option<(&'static str, V)> {
+        let c = self.challenge?;
+        if !self.available_marker(i) {
+            return None;
+        }
+        if c.player == i {
+            let r = self.players[i];
+            let left = (c.meet.saturating_sub(self.tick) as f32 * DT).max(0.29);
+            // Convert desired arrival velocity into the race controller's
+            // target. Leave space to brake on long runs.
+            let pace = (c.target - r.pos) / (left * 0.86).max(0.29);
+            return Some(("race", r.pos + pace / 3.6));
+        }
+        c.cover
+            .filter(|&(j, _)| j == i)
+            .map(|(_, target)| ("cover", target))
+    }
+
+    // None leaves the existing reflex and manual-control paths untouched.
+    pub(in super::super) fn challenge_jump(&self, i: usize, p: V, v: V) -> Option<bool> {
+        let c = self.challenge.filter(|c| c.player == i)?;
+        if !self.available_marker(i) {
+            return None;
+        }
+        let left = c.meet.saturating_sub(self.tick);
+        let cap = self.data.fitness[i].capacity();
+        let launch = (37. * cap).round() as u32;
+        if left != launch || !self.can_jump(i, p) {
+            return Some(false);
+        }
+        // Re-read the live ball on the last planted step. Reject a late
+        // deflection, a lost stride, or a higher flight than we can reach.
+        let r = self.players[i];
+        let height = 1.57 + (3.03 * cap).powi(2) / 19.62;
+        let possible = setpiece::drop_point(p, v, self.spin, height).is_some_and(|(at, time)| {
+            (time - left as f32 * DT).abs() < 0.10 && at.distance(r.pos + r.vel * time) < 0.94
+        });
+        Some(possible)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The cross is already in flight. Use the real drag predictor, including
+    // interpolation onto the 120 Hz step of the descending branch.
+    fn setup(flank: f32, half: u8, time: f32) -> (Match, V, V, V) {
+        let mut m = Match::new(Options {
+            size: 11,
+            realistic_physics: true,
+            ..Default::default()
+        });
+        m.field.half = half;
+        let d = m.field.dir(0);
+        let at = d * (m.field.z - 8.);
+        let p = at + V::X * (14. * time * flank) + UP * 2.8;
+        let v = setpiece::launch(p, at + UP * 2.02, time, V::ZERO);
+        m.players[9] = Runner::new(at - d * 0.7, d, 0);
+        m.players[13] = Runner::new(at + d * 0.4, -d, 0);
+        m.players[14] = Runner::new(at + d * 2.5, -d, 0);
+        m.crossed(10, 9, &[9, 13, 14], 2.02);
+        m.tick = 18;
+        (m, p, v, at)
+    }
+
+    #[test]
+    fn open_play_chooses_a_marker_on_the_actual_spinning_cross() {
+        let mut m = Match::new(Options {
+            size: 11,
+            realistic_physics: true,
+            cross_style: Some(CrossStyle::Inswing),
+            ..Default::default()
+        });
+        let d = m.field.dir(0);
+        let at = d * (m.field.z - 11.);
+        let from = at + V::X * 21. + UP * R;
+        m.players[9] = Runner::new(at, d, 0);
+        m.players[10] = Runner::new(flat(from), -V::X, 0);
+        m.players[13] = Runner::new(at + d * 0.85, -d, 0);
+        m.players[11] = Runner::new(d * (m.field.z - 1.), -d, 0);
+        m.owner = Some(10);
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let ball = &mut world.bodies[id];
+        ball.set_translation(from, true);
+        ball.set_linvel(V::ZERO, true);
+        ball.set_angvel(V::ZERO, true);
+        m.kick(
+            ball,
+            10,
+            Plan {
+                kind: "cross",
+                target: at,
+                receiver: Some(9),
+            },
+        );
+        assert!(matches!(m.box_play, Some(Phase::Service(_))));
+        let mut poses = (0..22).map(|i| m.pose(i)).collect::<Vec<_>>();
+        for tick in 1..200 {
+            m.tick = tick;
+            if m.live(&mut world, id, &mut poses).is_some() || m.jump[13].is_some() {
+                break;
+            }
+        }
+        assert_eq!(m.data.mechanics.full.unwrap().challenge_leaps, 1);
+        assert_eq!(m.jump[13], Some(m.tick));
+    }
+
+    #[test]
+    fn header_practice_puts_live_defenders_in_the_air_only_when_present() {
+        let mut contested = 0;
+        let mut clearances = 0;
+        for level in [2, 4] {
+            for seed in [0, 5, 7, 8] {
+                let mut sim = env::Env::new(
+                    Options {
+                        size: 11,
+                        realistic_physics: true,
+                        seconds: 4,
+                        seed,
+                        ..Default::default()
+                    },
+                    env::Start::Header(level),
+                    false,
+                )
+                .unwrap();
+                while !sim.done() {
+                    sim.step(&[None; 22]);
+                }
+                let data = sim.finish().outcome;
+                if level == 2 {
+                    assert_eq!(data.mechanics.full.unwrap().challenge_leaps, 0);
+                } else {
+                    contested += data.mechanics.contested_headers.iter().sum::<u32>();
+                    clearances += data
+                        .contacts
+                        .iter()
+                        .filter(|c| c.action == "header" && c.player > 11)
+                        .count();
+                }
+            }
+        }
+        assert!(contested > 0 && clearances > 0);
+    }
+
+    #[test]
+    fn reads_only_after_seeing_the_service_and_only_in_realism_mode() {
+        let (mut m, p, v, _) = setup(1., 0, 0.95);
+        m.tick = 12;
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_none());
+        m.tick = 18;
+        m.realistic_physics = false;
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_none());
+        m.realistic_physics = true;
+        m.read_high_ball(p, v);
+        assert_eq!(m.challenge.unwrap().player, 13);
+    }
+
+    #[test]
+    fn both_flanks_and_halves_leave_cover_beyond_the_first_challenge() {
+        for side in [-1., 1.] {
+            for half in [0, 1] {
+                let (mut m, p, v, at) = setup(side, half, 0.85);
+                m.read_high_ball(p, v);
+                let c = m.challenge.unwrap();
+                let (back, cover) = c.cover.unwrap();
+                assert_eq!((c.player, back), (13, 14));
+                assert!((c.target - at).dot(m.field.dir(0)) > 0.);
+                assert!((cover - c.target).dot(m.field.dir(0)) > 0.);
+                assert!(cover.x * side < -1.);
+                m.plan(p, v);
+                assert_eq!((m.roles[13], m.roles[14]), ("race", "cover"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_runner_cannot_accelerate_after_takeoff() {
+        let (mut m, p, v, at) = setup(1., 0, 0.43);
+        m.players[13].pos = at + V::X * 2.;
+        assert!(m.pick_challenge(p, v).is_none());
+        m.players[13].vel = -V::X * 4.7;
+        assert_eq!(m.pick_challenge(p, v).unwrap().player, 13);
+        m.players[13].vel *= -1.;
+        assert!(m.pick_challenge(p, v).is_none());
+    }
+
+    #[test]
+    fn recovery_balance_and_absence_filter_out_the_nearest_marker() {
+        let (mut m, p, v, _) = setup(1., 0, 0.95);
+        m.recovery[13] = m.tick + 1;
+        assert_eq!(m.pick_challenge(p, v).unwrap().player, 14);
+        m.field.away = 1 << 14;
+        assert!(m.pick_challenge(p, v).is_none());
+        m.recovery[13] = m.tick;
+        m.players[13].balance = 0.31;
+        assert!(m.pick_challenge(p, v).is_none());
+    }
+
+    #[test]
+    fn a_manual_command_releases_the_assignment_immediately() {
+        let (mut m, p, v, _) = setup(1., 0, 0.8);
+        m.read_high_ball(p, v);
+        m.tick += 1;
+        m.pilot[13] = Some(Command {
+            jump: Jump::Stay,
+            ..Default::default()
+        });
+        assert_eq!(m.challenge_jump(13, p, v), None);
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_none());
+        assert!(m.challenge_duty(13).is_none());
+    }
+
+    #[test]
+    fn a_keeper_claim_owns_the_approach_lane() {
+        let (mut m, p, v, at) = setup(1., 0, 0.95);
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_some());
+        m.high_ball = Some(high_ball::Claim {
+            player: 11,
+            meet: 125,
+            ball: at + UP * 2.35,
+            base: at,
+        });
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_none());
+    }
+
+    #[test]
+    fn low_service_and_excess_depth_have_no_aerial_assignment() {
+        let (m, p, v, _) = setup(-1., 1, 0.75);
+        assert!(m.pick_challenge(flat(p) + UP * 1.3, flat(v)).is_none());
+        assert!(m.pick_challenge(p - m.field.dir(0) * 40., v).is_none());
+    }
+
+    #[test]
+    fn a_deflection_releases_both_markers_before_the_next_planning_tick() {
+        let (mut m, p, v, _) = setup(-1., 1, 0.75);
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_some());
+        m.tick += 1;
+        m.last = 9;
+        m.read_high_ball(p, v);
+        assert!(m.challenge.is_none());
+        assert!(m.challenge_duty(14).is_none());
+    }
+
+    #[test]
+    fn takeoff_requires_a_reachable_live_flight() {
+        let (mut m, p, v, _) = setup(1., 1, 37. * DT);
+        m.challenge = Some(Challenge {
+            player: 13,
+            meet: m.tick + 37,
+            target: m.players[13].pos,
+            cover: None,
+        });
+        assert_eq!(m.challenge_jump(13, p, v), Some(true));
+        assert_eq!(m.challenge_jump(13, p, -v), Some(false));
+        m.players[13].vel = V::X * 6.;
+        assert_eq!(m.challenge_jump(13, p, v), Some(false));
+        m.players[13].vel = V::ZERO;
+        m.tick -= 1;
+        assert_eq!(m.challenge_jump(13, p, v), Some(false));
+    }
+
+    #[test]
+    fn the_movement_loop_launches_the_marker_without_warping_to_the_ball() {
+        let (mut m, p, v, at) = setup(1., 1, 37. * DT);
+        m.challenge = Some(Challenge {
+            player: 13,
+            meet: m.tick + 37,
+            target: at,
+            cover: None,
+        });
+        let start = m.players[13].pos;
+        m.movement(p, v);
+        assert_eq!(m.jump[13], Some(m.tick));
+        assert!(m.players[13].pos.distance(start) < 0.02);
+        assert!(m.jump[14].is_none());
+    }
+}

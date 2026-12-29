@@ -1,5 +1,6 @@
 use super::*;
 use skills::chance;
+pub(super) mod handling;
 /// Rough place of a rolling ball after some time.
 fn roll(p: V, v: V, t: f32) -> V {
     let speed = flat(v).length();
@@ -344,6 +345,12 @@ pub(super) struct HeaderRead {
     guard: V,
 }
 
+impl HeaderRead {
+    pub(super) fn reaction(self, keeper: usize) -> Option<u32> {
+        (self.keeper == keeper).then_some(self.react)
+    }
+}
+
 impl Match {
     pub(super) fn waiting_for_header(&self, i: usize) -> bool {
         self.full_physics
@@ -455,7 +462,11 @@ impl Match {
             keeper: i,
             contact: c.tick,
             react: c.tick + (delay * HZ as f32).round() as u32,
-            set: r.pos + r.vel * 0.14,
+            set: if self.realistic_physics {
+                handling::set_position(r, delay)
+            } else {
+                r.pos + r.vel * 0.14
+            },
             guard,
         });
         self.data.mechanics.full.as_mut().unwrap().header_reads += 1;
@@ -596,5 +607,99 @@ mod tests {
             (V::from_array(saved.ball).distance(V::from_array(saved.center)) - 0.205).abs()
                 < 0.0001
         );
+    }
+
+    #[test]
+    fn realistic_push_waits_for_the_read_and_uses_one_burst() {
+        let mut m = threat(false, 1.);
+        m.realistic_physics = true;
+        let react = m.header_read.unwrap().react;
+        let (p, v) = m.sight;
+        m.tick = react - 1;
+        m.reach(p, v);
+        assert_eq!(m.players[11].vel.x, 0.);
+        m.tick += 1;
+        m.jump[11] = Some(react - 10);
+        m.reach(p, v);
+        assert_eq!(m.players[11].vel.x, 0.);
+        m.jump[11] = None;
+        for _ in 0..6 {
+            m.tick += 1;
+            m.reach(p, v);
+        }
+        assert!(m.players[11].vel.x > 0.);
+        assert_eq!(m.data.mechanics.full.as_ref().unwrap().keeper_pushes, 1);
+        assert_eq!(m.data.fitness[11].burst, 0.85);
+    }
+
+    fn save_contact(offset: f32, speed: f32) -> Match {
+        let mut m = threat(false, 0.);
+        m.realistic_physics = true;
+        let d = m.field.dir(1);
+        m.tick = m.header_read.unwrap().react;
+        for _ in 0..32 {
+            m.reach(m.sight.0, m.sight.1);
+            m.tick += 1;
+        }
+        let old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+        let hand = old[11].points[5];
+        let away = (hand.x - old[11].points[6].x).signum();
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let ball = &mut world.bodies[id];
+        let start =
+            hand + d * ((0.205_f32.powi(2) - offset * offset).sqrt() + 0.04) + V::X * away * offset;
+        ball.set_translation(start - d * (speed * DT), true);
+        ball.set_linvel(-d * speed, true);
+        assert!(m.contacts(ball, start, &old).is_none());
+        assert_eq!(m.data.contacts.last().unwrap().player, 11);
+        assert!(m.data.contacts.last().unwrap().part.ends_with("glove"));
+        m
+    }
+
+    #[test]
+    fn grazing_contact_can_still_cross_the_goal_line() {
+        let mut m = save_contact(0.19, 15.);
+        assert_eq!(m.data.mechanics.full.as_ref().unwrap().keeper_tips, 1);
+        assert!(!m.held && m.owner.is_none() && m.loose);
+        let c = *m.data.contacts.last().unwrap();
+        assert_eq!(c.action, "parry");
+        assert!(V::from_array(c.after).dot(m.field.dir(1)) < -8.);
+        m.tick += 8;
+        assert!(
+            m.pursue(V::from_array(c.ball), V::from_array(c.after))
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(m.data.pursuits.is_empty());
+    }
+
+    #[test]
+    fn an_in_field_spill_starts_one_race_for_both_sides() {
+        let mut m = save_contact(0., 24.);
+        let c = *m.data.contacts.last().unwrap();
+        let p = V::from_array(c.ball);
+        let v = V::from_array(c.after);
+        m.tick += 7;
+        assert!(m.pursue(p, v).iter().all(Option::is_none));
+        m.tick += 1;
+        assert!(
+            m.pursue(V::from_array(c.ball), V::from_array(c.after))
+                .iter()
+                .all(Option::is_some)
+        );
+        m.tick += 1;
+        m.pursue(p, v);
+        assert_eq!(m.data.pursuits.len(), 1);
+        assert_eq!(m.data.pursuits.last().unwrap().cause, "parry");
+    }
+
+    #[test]
+    fn swept_glove_spill_and_catch_have_distinct_possession() {
+        let held = save_contact(0., 9.);
+        assert!(held.held && held.owner == Some(11));
+        let spill = save_contact(0., 24.);
+        assert_eq!(spill.data.mechanics.full.as_ref().unwrap().keeper_spills, 1);
+        assert!(!spill.held && spill.owner.is_none() && spill.loose);
+        assert_eq!(spill.data.contacts.last().unwrap().action, "parry");
     }
 }

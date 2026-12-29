@@ -35,6 +35,7 @@ fn pick(bank: &Bank, path: fn(usize) -> V2, cut: Option<usize>) -> u32 {
                 points: [[x, HIP, z]; 7],
                 strides: 0.25,
                 hard: false,
+                touchdown: None,
             }
         })
         .collect();
@@ -120,4 +121,38 @@ fn short_pivots_distinguish_chest_rotation_from_a_sideways_push() {
 fn turns_across_the_yaw_seam_are_neighbours() {
     let turn = |yaw| route(|k| ([0.; 2], if k == 0 { 0. } else { yaw }));
     assert!(distance(&turn(3.13), &turn(-3.13)) < 0.002);
+}
+
+#[test]
+fn touchdown_reselects_even_between_regular_searches() {
+    let mut bank = clips(&[|_| [0.; 2], |_| [0.; 2]]);
+    for clip in &mut bank.clips {
+        clip.last = clip.range.end - 1;
+    }
+    let mut actor = vec![
+        At {
+            face: [0., 1.],
+            points: [[0., HIP, 0.]; 7],
+            strides: 0.25,
+            hard: false,
+            touchdown: None
+        };
+        40
+    ];
+    actor[3].touchdown = Some([false, true]);
+    let r = Replay {
+        players: vec![actor],
+        ball: vec![[60., 0., 0.]; 40],
+        cuts: vec![false; 40],
+        touches: vec![],
+    };
+    let result = body::follow(&r, 0, &bank);
+    assert_eq!(
+        bank.frames[result[2].source as usize].planted,
+        [true, false]
+    );
+    assert_eq!(
+        bank.frames[result[3].source as usize].planted,
+        [false, true]
+    );
 }
