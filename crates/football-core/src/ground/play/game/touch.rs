@@ -1,5 +1,14 @@
 use super::*;
 
+/// Control available at the instant of a deliberate kick or header.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Execution {
+    pub balance: f32,
+    pub fatigue: f32,
+    pub contest: f32,
+    pub quality: f32,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Contact {
     pub tick: u32,
@@ -11,6 +20,10 @@ pub struct Contact {
     pub center: [f32; 3],
     pub before: [f32; 3],
     pub after: [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading: Option<heading::Heading>,
 }
 /// What the keeper does with the hands.
 #[derive(Clone, Copy, PartialEq)]
@@ -25,7 +38,7 @@ pub(super) struct Keeper {
     lean: V,
     hands: [V; 2],
     ready: bool,
-    recover: u32,
+    pub(super) recover: u32,
 }
 impl Keeper {
     pub fn apply(&self, rig: &mut Rig) {
@@ -69,6 +82,23 @@ impl Keeper {
     }
 }
 impl Match {
+    fn execution(&self, i: usize, header: bool) -> Option<Execution> {
+        if self.legacy_physics {
+            return None;
+        }
+        let contest = if header { self.contest(i) } else { 0. };
+        Some(Execution {
+            balance: self.players[i].balance,
+            fatigue: self.data.fitness[i].fatigue(),
+            contest,
+            quality: if header {
+                self.head_quality(i)
+            } else {
+                self.technique(i)
+            },
+        })
+    }
+
     // Yield the animated extremities after impact, including the backswing
     // during recovery. Never push the ball a second time to correct a pose.
     pub(super) fn separate_limbs(&mut self, p: V) {
@@ -76,10 +106,7 @@ impl Match {
             if flat(p - r.pos).length_squared() > 4. {
                 continue;
             }
-            let h = self.jump[i].map_or(0., |start| {
-                let t = (self.tick - start) as f32 * DT;
-                (3.1 * self.data.fitness[i].capacity() * t - 4.905 * t * t).max(0.)
-            });
+            let h = self.data.fitness[i].lift(self.jump[i], self.tick);
             for (j, toe) in r.toes.iter_mut().enumerate() {
                 let delta = *toe + UP * h - p;
                 if delta.length_squared() < (R + TOE).powi(2) {
@@ -92,9 +119,10 @@ impl Match {
             if i.is_multiple_of(self.field.n) {
                 let k = &mut self.keepers[i / self.field.n];
                 for (j, hand) in k.hands.iter_mut().enumerate() {
-                    let delta = *hand - p;
+                    let local = if self.legacy_physics { p } else { p - UP * h };
+                    let delta = *hand - local;
                     if delta.length_squared() < (R + 0.095).powi(2) {
-                        *hand = p + delta.normalize_or(side(r.face) * sign(j)) * (R + 0.0951);
+                        *hand = local + delta.normalize_or(side(r.face) * sign(j)) * (R + 0.0951);
                         hand.y = hand.y.max(0.10);
                     }
                 }
@@ -137,7 +165,15 @@ impl Match {
                     && near_foe[team]
                     && flat(p).distance(r.pos) < 2.4
                     && (p - r.pos).dot(dir) > 0.2;
-                let target = if dive {
+                let high = self
+                    .high_ball
+                    .filter(|c| c.player == i && active && c.meet <= self.tick + 47);
+                let target = if let Some(c) = high {
+                    // Track in the pre-jump coordinates of Keeper::track.
+                    // Match::pose adds the actual lift to the complete rig.
+                    let lift = self.data.fitness[i].lift(self.jump[i], self.tick);
+                    c.ball - UP * lift
+                } else if dive {
                     let at = p + v * 0.08;
                     let far = flat(at - r.pos).clamp_length_max(1.);
                     r.pos + far + UP * 0.17
@@ -263,6 +299,8 @@ impl Match {
         }
         if let Some((i, j, center, mut speed)) = hit {
             let p = start.lerp(end, first);
+            let high_save =
+                self.high_ball.take().is_some_and(|c| c.player == i) && self.jump[i].is_some();
             let team = i / f.n;
             if self.offside & (1 << i) != 0 {
                 return Some(Restart::new("offside", 1 - team, p));
@@ -284,6 +322,8 @@ impl Match {
                     player: i,
                     part: if j == 5 { "left_hand" } else { "right_hand" },
                     action: "handball",
+                    execution: None,
+                    heading: None,
                     ball: p.to_array(),
                     center: center.to_array(),
                     before: v.to_array(),
@@ -295,10 +335,40 @@ impl Match {
             let r = self.players[i];
             let v = ball.linvel();
             let mut n = (p - center).normalize_or(f.dir(team));
-            if j == 0 && p.y > 1.45 {
-                n = self.head_towards(i, p, v, n, speed);
-                // Effective moving forehead: trunk and neck behind the ball.
-                speed += n * self.head_snap(i, p);
+            // Low headers use the measured diving motion by default. An
+            // explicit aiming or power order can add the same neck action
+            // as a standing header even below the standing height threshold.
+            let ordered_dive = self.dive.is_some_and(|d| d.can_head(i, self.tick))
+                && self.pilot[i].is_some_and(|c| {
+                    matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual
+                });
+            let diving = self.approach_for(i).is_some_and(aerial::Approach::diving);
+            let active_header = j == 0 && (p.y > 1.45 || ordered_dive || diving);
+            let heading = (j == 0 && !self.legacy_physics).then(|| {
+                let face = old[i].face.lerp(r.face, first).normalize_or(r.face);
+                heading::Heading::measure(
+                    face,
+                    n,
+                    v - speed,
+                    if active_header {
+                        self.head_snap(i, p)
+                    } else {
+                        0.
+                    },
+                    self.neck_timing(i, first),
+                )
+            });
+            let mut execution = None;
+            if active_header {
+                execution = self.execution(i, true);
+                self.data.mechanics.contested_headers[team] += u32::from(self.contest(i) > 0.);
+                if let Some(strike) = heading {
+                    n = self.aim_header(i, p, v, n, speed, heading);
+                    speed += n * strike.drive_mps;
+                } else {
+                    n = self.head_towards(i, p, v, n, speed);
+                    speed += n * self.head_snap(i, p);
+                }
             }
             let arm = -R * n;
             let rel = v + ball.angvel().cross(arm) - speed;
@@ -308,6 +378,9 @@ impl Match {
                 && self.tick >= t + 6
             {
                 ball.set_translation(p, true);
+                // A knock spends sprint reserve. Record the state that
+                // produced the kick, before charging for the ensuing run.
+                let execution = self.execution(i, false);
                 self.kick(ball, i, plan);
                 let after = ball.linvel();
                 let mut q = p + after * (DT * (1. - first));
@@ -319,6 +392,8 @@ impl Match {
                     player: i,
                     part: PARTS[j],
                     action: plan.kind,
+                    execution,
+                    heading: None,
                     ball: p.to_array(),
                     center: center.to_array(),
                     before: v.to_array(),
@@ -331,6 +406,7 @@ impl Match {
                     return Some(call);
                 }
                 ball.set_translation(p, true);
+                let execution = self.execution(i, false);
                 self.kick(ball, i, self.volley_plan(i));
                 self.data.mechanics.volleys[team] += 1;
                 let after = ball.linvel();
@@ -341,6 +417,8 @@ impl Match {
                     player: i,
                     part: PARTS[j],
                     action: "shot",
+                    execution,
+                    heading: None,
                     ball: p.to_array(),
                     center: center.to_array(),
                     before: v.to_array(),
@@ -348,7 +426,9 @@ impl Match {
                 });
                 return None;
             }
-            let mut impulse = if j == 0 {
+            let mut impulse = if let Some(strike) = heading {
+                strike.impulse(rel, n)
+            } else if j == 0 {
                 header::impulse(rel, n)
             } else {
                 header::contact_impulse(rel, n, if j >= 5 { 0.32 } else { 0.24 }, 8.)
@@ -362,7 +442,9 @@ impl Match {
             {
                 self.data.mechanics.deliveries_won[team] += 1;
             }
-            if j == 0 && self.jump[i].is_some() {
+            if j == 0
+                && (self.jump[i].is_some() || self.dive.is_some() || self.approach_for(i).is_some())
+            {
                 let t = (f.z - p.dot(f.dir(team))) / out.dot(f.dir(team)).max(0.1);
                 let x = p.x + out.x * t;
                 self.data.mechanics.headed_shots[team] += u32::from(t < 1.6 && x.abs() < 5.);
@@ -390,7 +472,14 @@ impl Match {
                         } else {
                             7.
                         };
-                let catch = both && k.recover <= self.tick && pace < firm && low && !crowd;
+                let secure = !high_save
+                    || (r.balance > 0.62
+                        && pace < 18.
+                        && [5, 6]
+                            .iter()
+                            .all(|&hand| old[i].points[hand].distance(p) < 0.42));
+                let catch =
+                    secure && both && k.recover <= self.tick && pace < firm && low && !crowd;
                 if v.dot(f.dir(team)) < -1. {
                     let t = (-f.z - p.dot(f.dir(team))) / v.dot(f.dir(team));
                     let goal_line = p + v * t - UP * (4.905 * t * t);
@@ -401,14 +490,20 @@ impl Match {
                 if catch {
                     out = r.vel;
                     self.held = true;
+                    self.data.mechanics.claim_catches[team] += u32::from(high_save);
                     self.data.mechanics.smothers[team] +=
                         u32::from(old_owner.is_some_and(|o| o / f.n != team));
                     "catch"
-                } else if crowd {
+                } else if crowd || high_save {
                     // Out and away to the side it came down on.
                     k.recover = self.tick + 60;
                     let wide = V::X * if p.x < 0. { -0.7 } else { 0.7 };
-                    out = (f.dir(team) + wide).normalize() * 12. + UP * 5.;
+                    self.data.mechanics.claim_punches[team] += u32::from(high_save);
+                    out = if self.legacy_physics {
+                        (f.dir(team) + wide).normalize() * 12. + UP * 5.
+                    } else {
+                        high_ball::punch(v, r, n, f.dir(team), wide.x.signum())
+                    };
                     self.data.mechanics.punches[team] += 1;
                     "punch"
                 } else {
@@ -464,7 +559,12 @@ impl Match {
                 } else {
                     15. * self.data.fitness[i].capacity()
                 };
-                out = v + (desired - v).clamp_length_max(limit);
+                let quality = self.technique(i);
+                if quality < 1. && self.data.fitness[i].fatigue() > 0. {
+                    self.data.mechanics.tired_touches[team] += 1;
+                }
+                // A tired or unsteady ankle absorbs less of the incoming pace.
+                out = v + (desired - v).clamp_length_max(limit) * quality;
                 if controlling { "dribble" } else { "trap" }
             } else if self.cushions(i, j, v, p) {
                 out = self.cushioned(i, v);
@@ -502,6 +602,8 @@ impl Match {
                 player: i,
                 part: PARTS[j],
                 action,
+                execution,
+                heading,
                 ball: p.to_array(),
                 center: center.to_array(),
                 before: v.to_array(),
@@ -555,6 +657,7 @@ impl Match {
                 self.last = i;
                 self.locked = self.tick + 10;
                 self.loose = true;
+                self.deflected(action);
                 let mask = f.offside(team, p, &self.players) & !(1 << i);
                 self.offside = if j == 0 {
                     mask

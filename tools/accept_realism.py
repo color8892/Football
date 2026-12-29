@@ -53,12 +53,21 @@ for swapped in (False, True):
     # No live foot strike without a corresponding swept boot contact.
     impacts = {(c["tick"],c["player"],c["action"]) for c in r["contacts"]}
     held = set()
-    for prev,e in zip(history,history[1:]):
+    for index,e in enumerate(history[1:], start=1):
+        prev = history[index-1]
         if e["kind"] == "catch":
             held.add(e["player"])
         if e["kind"] in ("pass","through","cutback","one_two","knock","cross","long","shot"):
+            # A countdown leaves the same restart pending. A 'too_slow'
+            # decision instead awards a new restart to the other team.
+            if prev["kind"] == "countdown" and index >= 2:
+                restart = history[index-2]
+                if (restart["kind"] in ("goal_kick", "throw")
+                        and restart["player"] == prev["player"] == e["player"]
+                        and restart["team"] == prev["team"] == e["team"]):
+                    prev = restart
             if prev["kind"] not in ("kickoff","halftime","goal_kick","free_kick","corner","offside","penalty","throw","indirect","drop") and e["player"] not in held:
-                assert (e["tick"],e["player"],e["kind"]) in impacts
+                assert (e["tick"],e["player"],e["kind"]) in impacts, e
             held.clear()
     summary=dict(blue=blue,red=red,red_starts=swapped,score=r["score"],passes=passes,
                  completed=completed,completion=completed/passes,turnovers=r["turnovers"],

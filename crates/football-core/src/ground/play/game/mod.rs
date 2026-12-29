@@ -2,18 +2,27 @@
 use super::*;
 use sprint::RUSH;
 use swerve::Swerve;
+mod aerial;
+mod air_balance;
+mod balance;
 mod body;
+mod box_play;
 mod combos;
 mod counter;
 mod defence;
+mod delivery;
+mod dive;
 pub mod env;
 mod fitness;
 mod gait;
 mod goalkeeper;
+mod heading;
+mod high_ball;
 mod laws;
 mod noise;
 pub mod penalty;
 mod pilot;
+mod reaction;
 mod referee;
 mod rules;
 mod setpiece;
@@ -43,6 +52,8 @@ pub use tactics::Style;
 
 #[derive(Clone, Copy, Serialize, Debug)]
 pub struct Options {
+    /// Compatibility with the original, fixed-seed animation fixtures.
+    pub legacy_physics: bool,
     pub size: usize,
     pub seconds: u32,
     pub blue: Style,
@@ -84,6 +95,7 @@ impl Stage {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            legacy_physics: false,
             size: 7,
             seconds: 60,
             blue: Style::Wide,
@@ -172,6 +184,14 @@ pub struct ResultData {
     pub events: Vec<Entry>,
     pub fitness: Vec<Fitness>,
     pub contacts: Vec<Contact>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aerials: Vec<aerial::Attempt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_crosses: Vec<delivery::Delivery>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub box_runs: Vec<box_play::BoxRuns>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pursuits: Vec<box_play::Pursuit>,
     pub holds: Vec<u32>,
     pub saves: [u32; 2],
     pub mechanics: Mechanics,
@@ -188,6 +208,16 @@ pub struct ResultData {
 /// What the pressing game produced, per team.
 #[derive(Serialize, Default, PartialEq, Debug)]
 pub struct Mechanics {
+    /// Crossings below 70% stability, per side.
+    pub stumbles: [u32; 2],
+    /// Players whose upper body was displaced in an aerial challenge.
+    pub aerial_impacts: [u32; 2],
+    /// Substantial challenges on a ball carrier, including those ridden out.
+    pub carrier_hits: [u32; 2],
+    pub balance_losses: [u32; 2],
+    pub contested_headers: [u32; 2],
+    pub tired_kicks: [u32; 2],
+    pub tired_touches: [u32; 2],
     pub through: [u32; 2],
     pub through_completed: [u32; 2],
     /// Passes released with an opponent within three metres.
@@ -293,6 +323,9 @@ pub struct Mechanics {
     /// Of those, hit away first time.
     pub keeper_clears: [u32; 2],
     pub punches: [u32; 2],
+    pub claim_jumps: [u32; 2],
+    pub claim_catches: [u32; 2],
+    pub claim_punches: [u32; 2],
     /// Shots lifted over a keeper off the line.
     pub chips: [u32; 2],
     /// Balls put down by the keeper to play on with the feet.
@@ -309,8 +342,11 @@ pub struct Sample {
     owner: Option<usize>,
     players: Vec<Actor>,
     energy: Vec<f32>,
+    balance: Vec<f32>,
     /// Strides completed since the last restart, per player.
     strides: Vec<f32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reactions: Vec<reaction::Reaction>,
 }
 #[derive(Serialize)]
 pub struct Game {
@@ -320,18 +356,24 @@ pub struct Game {
     frames: Vec<Sample>,
 }
 struct Match {
+    legacy_physics: bool,
     field: Pitch,
     styles: [Style; 2],
     players: Vec<Runner>,
     roles: Vec<&'static str>,
     targets: Vec<V>,
     jump: Vec<Option<u32>>,
+    // Allocated only while recording a replay.
+    bodies: Vec<reaction::Body>,
+    dive: Option<dive::Dive>,
+    approach: Option<aerial::Approach>,
     recovery: Vec<u32>,
     winded: Vec<bool>,
     // Last pass: through the line, under pressure, cutback.
     delivery: (bool, bool, bool, bool),
     // Side of a cross or cutback still in flight.
     crossing: Option<f32>,
+    box_play: Option<box_play::Phase>,
     at_byline: bool,
     // The present carrier has cut inside.
     has_cut: bool,
@@ -369,6 +411,7 @@ struct Match {
     sight: (V, V),
     spin: V,
     victim: Option<usize>,
+    header_drill: bool,
     volley: Option<(usize, u32)>,
     // Earliest tick of each player's next feint.
     tricks: Vec<u32>,
@@ -380,7 +423,9 @@ struct Match {
     // Earliest tick of the next sprint.
     ready: Vec<u32>,
     trial: Option<(usize, u32)>,
+    high_ball: Option<high_ball::Claim>,
     keepers: [Keeper; 2],
+    sway: Vec<air_balance::Sway>,
     held: bool,
     strike: Option<(usize, Plan, u32)>,
     noise: Noise,
@@ -431,14 +476,19 @@ impl Match {
         Self {
             field,
             styles: [c.blue, c.red],
+            legacy_physics: c.legacy_physics,
             players: vec![Runner::new(V::ZERO, F, 0); 2 * n],
             roles: vec!["shape"; 2 * n],
             targets: vec![V::ZERO; 2 * n],
             jump: vec![None; 2 * n],
+            bodies: Vec::new(),
+            dive: None,
+            approach: None,
             recovery: vec![0; 2 * n],
             winded: vec![false; 2 * n],
             delivery: (false, false, false, false),
             crossing: None,
+            box_play: None,
             at_byline: false,
             has_cut: false,
             rush: 0,
@@ -468,6 +518,7 @@ impl Match {
             sight: (V::ZERO, V::ZERO),
             spin: V::ZERO,
             victim: None,
+            header_drill: false,
             volley: None,
             tricks: vec![0; 2 * c.size],
             swerves: vec![0; 2 * c.size],
@@ -493,7 +544,9 @@ impl Match {
                 ..Default::default()
             },
             trial: None,
+            high_ball: None,
             keepers: [Keeper::default(); 2],
+            sway: vec![Default::default(); 2 * n],
             held: false,
             strike: None,
             noise: Noise::new(c.seed),
@@ -520,6 +573,9 @@ impl Match {
         });
     }
     fn restart(&mut self, s: Restart, ball: &mut RigidBody) {
+        self.dive = None;
+        self.approach = None;
+        self.bodies.fill(Default::default());
         let f = self.field;
         let spot = flat(s.spot);
         let dir = f.dir(s.team);
@@ -650,6 +706,7 @@ impl Match {
             occupied.push(pos);
             self.players[i] = Runner::new(pos, f.dir(t), 0);
             self.jump[i] = None;
+            self.sway[i] = Default::default();
             self.recovery[i] = 0;
             self.roles[i] = if i == taker { "restart" } else { "set" };
         }
@@ -659,6 +716,7 @@ impl Match {
         self.trial = None;
         self.strike = None;
         self.held = false;
+        self.high_ball = None;
         self.keepers = [Keeper::default(); 2];
         self.last = taker;
         self.owner = None;
@@ -668,6 +726,7 @@ impl Match {
         self.fed = None;
         self.loose = false;
         self.crossing = None;
+        self.box_play = None;
         self.at_byline = false;
         self.has_cut = false;
         self.wall = None;
@@ -704,6 +763,7 @@ impl Match {
             .filter(|r| r.kicked.is_some() && r.height > 0.)
             .and_then(|r| setpiece::drop_point(p, v, self.spin, r.height));
         let contenders = self.contenders(drop);
+        let pursuits = self.pursue(p, v);
         for team in 0..2 {
             let dir = f.dir(team);
             let style = self.styles[team];
@@ -736,7 +796,9 @@ impl Match {
                     })
             });
             let mut area = [None; 3];
-            if let Some(s) = flank.filter(|_| depth > f.z - 32. || self.crossing.is_some()) {
+            if self.box_play.is_none()
+                && let Some(s) = flank.filter(|_| depth > f.z - 32. || self.crossing.is_some())
+            {
                 for (k, (role, spot)) in f.zones(team, s).into_iter().enumerate() {
                     let pick = f
                         .ids(team)
@@ -920,6 +982,8 @@ impl Match {
                             r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6
                         })
                     }
+                } else if let Some(duty) = self.box_duty(i, pursuits[team]) {
+                    duty
                 } else if let Some(duty) = self.duty(i, drop, &contenders) {
                     duty
                 } else if keeper
@@ -959,7 +1023,7 @@ impl Match {
                     ("trap", flat(p) + flat(v) * 0.22 - dir * 0.12)
                 } else if self.owner.is_none()
                     && self.trial.is_none()
-                    && (hunt[0] == i || self.pending == Some(i))
+                    && (hunt[0] == i && pursuits[team].is_none() || self.pending == Some(i))
                 {
                     let t = (dist / (6. + flat(v).length())).clamp(0.02, 0.78);
                     let target = if self.chase.is_some() {
@@ -1131,8 +1195,14 @@ impl Match {
             .fold(10., f32::min)
     }
     fn movement(&mut self, p: V, v: V) -> Option<Restart> {
+        if let Some(dive) = self.dive {
+            dive.advance(self);
+            return None;
+        }
         let f = self.field;
+        self.update_approach();
         self.wind_up();
+        self.read_high_ball(p, v);
         if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
             self.plan(p, v);
             self.choose_sprints(p);
@@ -1183,19 +1253,42 @@ impl Match {
             let factor = self.data.fitness[i].capacity();
             let look = self.watches(i, p);
             let able = self.can_jump(i, p);
+            let claim = self.intercept_for(i);
+            let approach = self.approach_for(i);
+            let balance = self.players[i].balance;
+            let stability = if self.legacy_physics {
+                1.
+            } else {
+                1. - 0.36 * (0.85 - balance).max(0.)
+            };
+            let old = self.players[i].vel;
+            let face = self.players[i].face;
+            if let Some(a) = approach {
+                a.steer(self, 7.35 * factor * self.skills[i].pace, factor);
+            }
             let r = &mut self.players[i];
-            let old = r.vel;
-            let face = r.face;
             let delta = self.targets[i] - r.pos;
             let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
                 0.8
             } else {
                 3.6
             };
-            r.steer((delta * gain).clamp_length_max(max * factor), 10.5 * factor);
+            if approach.is_none() {
+                let mut target = delta * gain;
+                if let Some(c) = claim {
+                    let left = (c.meet.saturating_sub(self.tick) as f32 * DT).max(0.2);
+                    target = (c.base - r.pos) / left;
+                }
+                if i.is_multiple_of(f.n) && self.jump[i].is_some() && !self.legacy_physics {
+                    target = r.vel;
+                } else {
+                    target = target.clamp_length_max(max * factor);
+                }
+                r.steer(target, 10.5 * factor * stability);
 
-            if let Some(look) = look {
-                r.face = turn(face, look);
+                if let Some(look) = look {
+                    r.face = turn(face, look);
+                }
             }
             // Near the goal keepers face the field, with or without the ball.
             if i.is_multiple_of(f.n) {
@@ -1217,18 +1310,22 @@ impl Match {
                     || self.routine.is_some() && !i.is_multiple_of(f.n))
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
                 && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4;
+            let takeoff = claim.is_some_and(|c| c.lift_off(self.tick)) && self.jump[i].is_none();
             let order = self.pilot[i].map_or(Jump::Reflex, |c| c.jump);
             if match order {
-                Jump::Reflex => reflex,
+                Jump::Reflex => takeoff || approach.map_or(reflex, |a| a.jump(self.tick)),
                 Jump::Stay => false,
                 Jump::Now => able,
             } {
                 self.jump[i] = Some(self.tick);
+                if takeoff {
+                    self.data.mechanics.claim_jumps[i / f.n] += 1;
+                }
             }
             self.data.fitness[i].step(
                 r.vel.length(),
                 (r.vel - old).length() / DT,
-                self.jump[i] == Some(self.tick),
+                self.jump[i] == Some(self.tick) || approach.is_some_and(|a| a.launches(self.tick)),
             );
             let fit = &mut self.data.fitness[i];
             if self.roles[i] == "press" {
@@ -1240,6 +1337,7 @@ impl Match {
             } else if fit.burst > 0.7 {
                 self.winded[i] = false;
             }
+            self.regain(i, balance);
             if self.jump[i].is_some_and(|t| self.tick - t > 78) {
                 self.jump[i] = None;
             }
@@ -1247,6 +1345,7 @@ impl Match {
         let mut foul = None;
         let mut hit = None;
         let mut knock = None;
+        let mut spill = None;
         for i in 0..2 * f.n {
             for j in i + 1..2 * f.n {
                 let (l, r) = self.players.split_at_mut(j);
@@ -1293,9 +1392,22 @@ impl Match {
                         knock = Some((i, j, speed));
                     }
                 }
-                pressure(a, b, 0.);
+                let incoming = (a.vel, b.vel);
+                if balance::collide(a, b, self.legacy_physics) {
+                    let opponent = i / f.n != j / f.n;
+                    let changes = [(i, a.vel - incoming.0), (j, b.vel - incoming.1)];
+                    for (id, dv) in changes {
+                        if opponent && !self.bodies.is_empty() {
+                            self.bodies[id].impact(id, i + j - id, dv);
+                        }
+                        if !self.legacy_physics && self.absorb(id, dv, p, opponent) {
+                            spill = Some(id);
+                        }
+                    }
+                }
             }
         }
+        self.advance_sway();
         if let Some((by, victim, speed)) = hit {
             self.offence(by, victim, speed);
         } else if let Some((a, b, speed)) = knock
@@ -1308,27 +1420,45 @@ impl Match {
         }
         self.sweep(p);
         self.reach(p, v);
-        self.try_volley(p, v);
+        // A volley can be selected and hit in one tick, before the header
+        // drill can end on first foot control.
+        if !self.header_drill {
+            self.try_volley(p, v);
+        }
         self.swing(p, v);
-        foul.or_else(|| self.whistle())
+        let call = foul.or_else(|| self.whistle());
+        if call.is_none()
+            && let Some(id) = spill
+            && self.owner == Some(id)
+        {
+            self.spill(id, p);
+        }
+        call
     }
     fn pose(&self, i: usize) -> Rig {
         let r = self.players[i];
         let mut rig = Rig::runner_pose(r, "player", self.roles[i], 0.015);
         rig.boot = TOE;
         gait::settle_hips(&mut rig, &r);
+        if let Some(dive) = self.dive {
+            dive.apply(self, i, &mut rig);
+        }
         if i.is_multiple_of(self.field.n) {
             self.keepers[i / self.field.n].apply(&mut rig);
         }
+        if let Some(a) = self.approach_for(i) {
+            a.pose(self.tick, r, self.field.dir(i / self.field.n), &mut rig);
+        }
         if let Some(start) = self.jump[i] {
             let t = (self.tick - start) as f32 * DT;
-            let h = (3.1 * self.data.fitness[i].capacity() * t - 4.905 * t * t).max(0.);
+            let h = self.jump_height(i);
             for pt in &mut rig.points {
                 *pt += UP * h;
             }
             rig.points[0] += self.field.dir(i / self.field.n) * header::nod(t - 0.30, 0.85);
             rig.phase = if t < 0.31 { "rise" } else { "descend" };
         }
+        self.sway[i].apply(&mut rig);
         rig
     }
     fn capture(&self, poses: &mut [Rig]) {
@@ -1439,11 +1569,23 @@ impl Match {
             .flatten();
         let (speed, lift, spin) = chip.map_or((speed, lift, spin), |(s, l)| (s, l, 6.));
         self.data.mechanics.chips[team] += u32::from(chip.is_some());
-        let speed = if chip.is_some() {
-            speed
-        } else {
-            speed * (0.78 + 0.22 * self.data.fitness[i].capacity())
-        };
+        let power = 0.78 + 0.22 * self.data.fitness[i].capacity();
+        let speed = if chip.is_some() { speed } else { speed * power };
+        let receiver = plan.receiver.filter(|_| {
+            f.n == 11 && plan.kind == "cross" && restart.is_none() && self.routine.is_none()
+        });
+        let service = receiver
+            .filter(|_| self.pilot[i].is_none())
+            .map(|j| self.delivery_plan(p, i, j));
+        let (dir, speed, lift) = service.map_or((dir, speed, lift), |cross| {
+            let v = cross.velocity;
+            // A far-post delivery can fall short as the winger tires.
+            (
+                flat(v).normalize_or(dir),
+                flat(v).length().min(28. * power),
+                v.y,
+            )
+        });
         let (dir, speed, lift) = serve.map_or((dir, speed, lift), |(v, _)| {
             (flat(v).normalize_or(dir), flat(v).length(), v.y)
         });
@@ -1463,6 +1605,18 @@ impl Match {
             .filter(|_| serve.is_some())
         {
             (dir, lift) = self.noise.aim(dir, lift, shot.risk());
+        }
+        if restart.is_none() && !self.legacy_physics {
+            let quality = self.technique(i);
+            if quality < 1. {
+                self.data.mechanics.tired_kicks[team] +=
+                    u32::from(self.data.fitness[i].fatigue() > 0.);
+                let plant = (flat(p) - self.players[i].pos).dot(side(dir));
+                let skew = plant.clamp(-0.42, 0.42) * 0.43 * (1. - quality);
+                dir = (dir + side(dir) * skew).normalize_or(dir);
+                speed *= 1. - 0.36 * (1. - quality);
+                lift *= 1. - 0.25 * (1. - quality);
+            }
         }
         if plan.kind == "throw_in" {
             ball.set_translation(flat(p) + UP * 1.94, true);
@@ -1494,10 +1648,13 @@ impl Match {
             impulse
         };
         ball.apply_impulse(impulse, true);
-        ball.set_angvel(
-            serve.map_or(side(dir) * spin + ball.angvel() * 0.08, |s| s.1),
-            true,
-        );
+        let spin = service
+            .and_then(|cross| cross.spin)
+            .unwrap_or(side(dir) * spin);
+        ball.set_angvel(serve.map_or(spin + ball.angvel() * 0.08, |s| s.1), true);
+        if let Some(cross) = service {
+            self.record_delivery(cross, ball);
+        }
         self.offside = if matches!(restart, Some("throw" | "goal_kick" | "corner")) {
             0
         } else {
@@ -1505,6 +1662,13 @@ impl Match {
         };
         self.owner = None;
         self.pending = plan.receiver;
+        if !self.approach.is_some_and(aerial::Approach::diving) {
+            self.approach =
+                receiver.and_then(|j| self.read_cross(j, p, ball.linvel(), ball.angvel()));
+            if let Some(a) = self.approach {
+                self.data.aerials.push(a.attempt);
+            }
+        }
         self.last = i;
         self.since = self.tick;
         // A pushed ball has to get away before the same foot may take it again.
@@ -1532,6 +1696,14 @@ impl Match {
         }
         let served = restart.is_none() && matches!(plan.kind, "cross" | "cutback");
         self.crossing = served.then_some(p.x.signum());
+        // A first-time volley can itself be parried before anyone controls it.
+        self.box_play = (plan.kind == "shot" && self.box_play.is_some())
+            .then_some(box_play::Phase::Volley(self.tick));
+        if !self.legacy_physics
+            && let Some(j) = receiver
+        {
+            self.start_runs(p, ball, j);
+        }
         let tracked = plan.receiver.is_some_and(|j| {
             self.roles[j] == "overlap"
                 && (self.players[j].pos - p).dot(f.dir(team)) > 1.
@@ -1609,6 +1781,7 @@ impl Match {
         }
         self.control = Some(team);
         self.crossing = None;
+        self.box_play = None;
         self.at_byline = false;
         self.has_cut = false;
         self.rush = 0;
@@ -2030,12 +2203,13 @@ impl Sim {
                 }
             }
             if let Some(s) = *next
-                && Match::aftermath(s.kind) > 0
+                && (Match::aftermath(s.kind) > 0 || m.dive.is_some())
             {
                 m.stop(s, &mut world.bodies[id]);
                 *next = None;
             }
         }
+        m.advance_bodies();
         self.tick += 1;
     }
     fn sample(&self) -> Sample {
@@ -2044,8 +2218,10 @@ impl Sim {
             tick: m.tick,
             ball: self.ball().translation().to_array(),
             owner: m.owner,
+            balance: m.players.iter().map(|r| r.balance).collect(),
             energy: m.data.fitness.iter().map(|a| a.energy).collect(),
             strides: m.players.iter().map(Runner::strides).collect(),
+            reactions: m.reactions(),
             players: (0..2 * self.c.size).map(|i| m.pose(i).snapshot()).collect(),
         }
     }
@@ -2108,6 +2284,9 @@ pub fn simulate_with(
     }
     let mut sim = Sim::new(c)?;
     sim.m.books = books;
+    if record {
+        sim.m.record_reactions();
+    }
     let mut frames = Vec::new();
     while !sim.done() {
         sim.advance();
@@ -2132,6 +2311,7 @@ pub fn excerpt(
     }
     let mut sim = Sim::new(c)?;
     sim.m.books = books;
+    sim.m.record_reactions();
     let (first, last) = (from * HZ, (from + length) * HZ);
     let mut frames = Vec::new();
     while !sim.done() && sim.tick <= last {
@@ -2153,6 +2333,23 @@ pub fn excerpt(
         .retain(|e| e.tick >= first || matches!(e.kind, "goal"));
     for e in &mut data.events {
         e.tick = e.tick.saturating_sub(first);
+    }
+    data.aerials.retain(|a| a.tick >= first);
+    for a in &mut data.aerials {
+        a.tick -= first;
+        a.meet -= first;
+    }
+    data.open_crosses.retain(|a| a.tick >= first);
+    for a in &mut data.open_crosses {
+        a.tick -= first;
+    }
+    data.box_runs.retain(|a| a.tick >= first);
+    for a in &mut data.box_runs {
+        a.tick -= first;
+    }
+    data.pursuits.retain(|a| a.tick >= first);
+    for a in &mut data.pursuits {
+        a.tick -= first;
     }
     data.contacts.retain(|c| c.tick >= first);
     for c in &mut data.contacts {

@@ -114,6 +114,9 @@ struct Args {
     size: Option<usize>,
     #[arg(long, requires = "size")]
     seconds: Option<u32>,
+    /// Reproduce pre-A49 match seeds used by the old motion galleries.
+    #[arg(long, requires = "size")]
+    legacy_physics: bool,
     /// balanced, press, counter or wide
     #[arg(long, requires = "size")]
     blue: Option<String>,
@@ -142,9 +145,12 @@ struct Args {
     /// Shirts worn by squad players from the start, as 3,14. Red begins at 11
     #[arg(long, requires = "size", value_delimiter = ',')]
     benched: Vec<u32>,
-    /// With --replay: show 120 seconds of a long match from this second on
+    /// With --replay, start a match excerpt at this second
     #[arg(long, requires_all = ["size", "replay"])]
     from: Option<u32>,
+    /// Duration of the excerpt in seconds (4 to 300, default 120)
+    #[arg(long, requires = "from")]
+    length: Option<u32>,
     /// Learned penalties for both teams, from training/penalties.py
     #[arg(long, requires = "size")]
     penalties: Option<PathBuf>,
@@ -218,6 +224,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let options = Options {
             size,
+            legacy_physics: args.legacy_physics,
             seconds: args.seconds.unwrap_or(60),
             blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
             red: Style::parse(args.red.as_deref().unwrap_or("press"))?,
@@ -234,7 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let books = [book.clone(), book];
         let game = match args.from {
-            Some(from) => excerpt(options, from, 120, books)?,
+            Some(from) => excerpt(options, from, args.length.unwrap_or(120), books)?,
             None => simulate_with(options, args.replay.is_some(), books)?,
         };
         if let Some(path) = args.replay {

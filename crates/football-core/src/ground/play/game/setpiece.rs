@@ -46,6 +46,24 @@ fn fly(mut p: V, mut v: V, mut w: V, steps: u32, mut stop: impl FnMut(V, V) -> b
     }
     p
 }
+/// First turf contact of an unobstructed delivery. Interpolate inside the
+/// final tick so a fast cross does not overshoot the grass by a full step.
+pub(super) fn landing(p: V, v: V, w: V) -> (V, f32) {
+    let mut time = 0.;
+    let mut point = p;
+    fly(p, v, w, 4 * HZ, |a, b| {
+        if b.y <= R && a.y > b.y {
+            let fraction = ((a.y - R) / (a.y - b.y)).clamp(0., 1.);
+            point = a.lerp(b, fraction);
+            time += DT * fraction;
+            return true;
+        }
+        point = b;
+        time += DT;
+        false
+    });
+    (point, time)
+}
 /// Launch velocity that brings a spinning ball to `to` after `time` seconds.
 pub(super) fn launch(from: V, to: V, time: f32, w: V) -> V {
     let mut v = (to - from) / time + UP * (4.905 * time);
@@ -684,7 +702,7 @@ impl Match {
     /// put everything into headers at goal and clearances.
     pub(super) fn head_snap(&self, i: usize, p: V) -> f32 {
         let order = self.pilot[i].unwrap_or_default();
-        match order.power {
+        let snap = match order.power {
             Power::Soft => 0.,
             Power::Firm => 3.5,
             Power::Hard => 7.,
@@ -700,11 +718,24 @@ impl Match {
                     0.
                 }
             }
-        }
+        };
+        snap * self.head_quality(i)
     }
     /// The forehead turns the ball towards goal, or away from the own one.
     /// The neck can only correct so much of where the ball strikes the head.
     pub(super) fn head_towards(&self, i: usize, p: V, v: V, n: V, head: V) -> V {
+        self.aim_header(i, p, v, n, head, None)
+    }
+
+    pub(super) fn aim_header(
+        &self,
+        i: usize,
+        p: V,
+        v: V,
+        n: V,
+        head: V,
+        strike: Option<heading::Heading>,
+    ) -> V {
         let f = self.field;
         let team = i / f.n;
         let d = f.dir(team);
@@ -729,17 +760,27 @@ impl Match {
         };
         // Turn the forehead until the ball would leave along the wish.
         let wish = wish.normalize_or(d);
-        let snap = self.head_snap(i, p);
+        let snap = strike.map_or_else(|| self.head_snap(i, p), |s| s.drive_mps);
         let mut best = (wish * 11. - v).normalize_or(n);
         for _ in 0..12 {
-            let out = v + header::impulse(v - head - best * snap, best) / MASS;
+            let rel = v - head - best * snap;
+            let impulse = match strike {
+                Some(s) => s.impulse(rel, best),
+                None => header::impulse(rel, best),
+            };
+            let out = v + impulse / MASS;
             best = (best + (wish - out.normalize_or(wish)) * 0.5).normalize_or(best);
         }
         let angle = n.angle_between(best);
         if angle < 0.001 {
             return n;
         }
-        n.lerp(best, (0.75 / angle).min(1.)).normalize_or(n)
+        let control = strike.map_or(1., |s| s.alignment * s.timing);
+        n.lerp(
+            best,
+            (0.75 * self.head_quality(i) * control / angle).min(1.),
+        )
+        .normalize_or(n)
     }
 }
 impl Routine {

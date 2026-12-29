@@ -267,12 +267,22 @@ impl Runner {
     }
 }
 
+// The solo drills have one designated attacker. Full matches use the
+// same collision response and handle both players' stability separately.
 fn pressure(a: &mut Runner, d: &mut Runner, brace: f32) -> bool {
+    let Some(change) = resolve_pressure(a, d, brace) else {
+        return false;
+    };
+    a.balance = (a.balance - change * 0.13).max(0.);
+    true
+}
+
+fn resolve_pressure(a: &mut Runner, d: &mut Runner, brace: f32) -> Option<f32> {
     let delta = d.pos - a.pos;
     if delta.length() >= duel::WIDTH {
-        return false;
+        return None;
     }
-    let n = delta.normalize();
+    let n = delta.normalize_or(Vector::X);
     let correction = n * (duel::WIDTH - delta.length());
     let closing = (a.vel - d.vel).dot(n).max(0.);
     let share = 0.5 - 0.30 * brace;
@@ -280,8 +290,7 @@ fn pressure(a: &mut Runner, d: &mut Runner, brace: f32) -> bool {
     d.pos += correction * (1. - share);
     a.vel -= n * closing * share;
     d.vel += n * closing * (1. - share);
-    a.balance = (a.balance - closing * share * 0.13).max(0.);
-    true
+    Some(closing * share)
 }
 
 #[derive(Clone, Copy)]

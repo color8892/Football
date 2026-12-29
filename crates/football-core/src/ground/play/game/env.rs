@@ -47,8 +47,13 @@ pub enum Start {
     /// Crosses that come down near a blue player in front of goal. Level 1 has
     /// nobody else there, 2 a keeper, 3 also a marker, 4 three against three.
     Header(u8),
+    /// A low cross for a single diving attacker.
+    HeaderDive,
     /// A blue player with the ball and only the keeper to beat, close to the
-    /// goal at level 1 and further out at level 2.
+    /// goal at level 1 and further out at level 2. At level 3 a teammate comes
+    /// along and a defender is in the way. At level 4 the ball is already on
+    /// its way to the teammate with the defender left behind, at level 5 the
+    /// same without a defender.
     Solo(u8),
     /// The same with a red player on the ball and the blue keeper.
     Guard(u8),
@@ -73,12 +78,17 @@ impl Start {
             "header-2" => Ok(Self::Header(2)),
             "header-3" => Ok(Self::Header(3)),
             "header-4" => Ok(Self::Header(4)),
+            "header-dive" => Ok(Self::HeaderDive),
             "solo-1" => Ok(Self::Solo(1)),
             "solo-2" => Ok(Self::Solo(2)),
+            "duo" => Ok(Self::Solo(3)),
+            "feed-1" => Ok(Self::Solo(5)),
+            "feed-2" => Ok(Self::Solo(4)),
+            "guard-duo" => Ok(Self::Guard(3)),
             "guard-1" => Ok(Self::Guard(1)),
             "guard-2" => Ok(Self::Guard(2)),
             _ => Err(
-                "expected kickoff, open, attack, defend, corner, header-1 to header-4, solo-1, solo-2, guard-1 or guard-2",
+                "expected kickoff, open, attack, defend, corner, header-1 to header-4, header-dive, solo-1, solo-2, guard-1, guard-2, duo, guard-duo, feed-1 or feed-2",
             ),
         }
     }
@@ -114,6 +124,19 @@ pub struct Env {
 }
 /// Height at which a ball can be headed.
 const HEAD: f32 = 1.95;
+impl Match {
+    /// Clear the practice area before placing the participants. Each side
+    /// waits in its own row, at the given distance back from halfway.
+    pub(super) fn line_up_away(&mut self, team: usize, own: f32, other: f32) {
+        let f = self.field;
+        for (i, player) in self.players.iter_mut().enumerate() {
+            let depth = if i / f.n == team { own } else { other };
+            let at = V::X * ((i % f.n) as f32 * 5. - 25.) - f.dir(team) * depth;
+            *player = Runner::new(at, f.dir(i / f.n), 0);
+        }
+    }
+}
+
 impl Env {
     pub fn new(c: Options, start: Start, record: bool) -> Result<Self, &'static str> {
         if c.size != TEAM {
@@ -122,7 +145,11 @@ impl Env {
         if record && c.seconds > 300 {
             return Err("replay limit 300 seconds");
         }
-        let sim = Sim::new(c)?;
+        let mut sim = Sim::new(c)?;
+        sim.m.header_drill = matches!(start, Start::Header(_)) && !c.legacy_physics;
+        if record {
+            sim.m.record_reactions();
+        }
         let mut env = Self {
             whole: sim.m.field,
             sim,
@@ -137,6 +164,7 @@ impl Env {
         match start {
             Start::Kickoff
             | Start::Corner
+            | Start::HeaderDive
             | Start::Header(_)
             | Start::Solo(_)
             | Start::Guard(_) => {}
@@ -262,6 +290,11 @@ impl Env {
                 self.void_try();
                 match self.start {
                     Start::Header(level) => self.next_header(level),
+                    Start::HeaderDive => {
+                        self.sim.start_dive(self.tries);
+                        self.tries += 1;
+                        self.since = self.sim.m.tick;
+                    }
                     Start::Solo(level) => self.next_solo(level, 0),
                     Start::Guard(level) => self.next_solo(level, 1),
                     _ => self.next_corner(),
@@ -277,7 +310,8 @@ impl Env {
         let whistle = |s: Option<Restart>| s.is_some_and(|s| s.kind == "halftime");
         if whistle(self.sim.next) || whistle(self.sim.m.dead) {
             match self.start {
-                Start::Header(_) => {
+                Start::HeaderDive if self.sim.m.tick - self.since >= dive::PERIOD => {}
+                Start::Header(_) | Start::HeaderDive => {
                     let n = &mut self.sim.m.data.mechanics.deliveries[0];
                     *n = n.saturating_sub(1);
                 }
@@ -304,6 +338,7 @@ impl Env {
                     || m.dead.is_some_and(|s| s.kind != "corner")
                     || self.live() && m.served.is_none_or(|(_, t)| m.tick - t >= DRILL)
             }
+            Start::HeaderDive => m.dead.is_some() || m.tick - self.since >= dive::PERIOD,
             Start::Header(_) => {
                 self.sim.next.is_some()
                     || m.dead.is_some()
@@ -381,15 +416,37 @@ impl Env {
         m.restart(Restart::new("solo", team, spot), ball);
         m.dead = None;
         m.routine = None;
-        for i in 0..2 * f.n {
-            // Everybody else is too far away to matter.
-            let far =
-                V::X * ((i % f.n) as f32 * 5. - 25.) - d * if i / f.n == team { 46. } else { 50. };
-            m.players[i] = Runner::new(far, f.dir(i / f.n), 0);
-        }
+        m.line_up_away(team, 46., 50.);
         let striker = team * f.n + 1 + (roll(0., 9.999) as usize);
         let keeper = (1 - team) * f.n;
         m.players[striker] = Runner::new(spot - d * 0.3, d, 0);
+        let mut to = None;
+        if level >= 3 {
+            // Never offside: the teammate starts level with the ball or behind.
+            let side = if spot.x.abs() > 6. {
+                -spot.x.signum()
+            } else if roll(0., 1.) < 0.5 {
+                -1.
+            } else {
+                1.
+            };
+            let mate = team * f.n + 1 + (striker - team * f.n + (roll(0., 8.999) as usize)) % 10;
+            let at = spot + V::X * side * roll(7., 13.) - d * roll(0., 3.);
+            m.players[mate] = Runner::new(at, d, 0);
+            if level >= 4 {
+                to = Some((mate, at + d * roll(0., 6.), roll(9., 13.)));
+            }
+            let marker = keeper + 1 + (roll(0., 9.999) as usize);
+            let at = if level == 4 {
+                // The pass has just left the defender behind.
+                spot + d * roll(0.5, 3.) - V::X * side * roll(1., 4.)
+            } else {
+                spot + d * roll(4., 8.) + V::X * side * roll(0., 5.)
+            };
+            if level < 5 {
+                m.players[marker] = Runner::new(at, -d, 0);
+            }
+        }
         let line = d * (f.z - roll(0.5, 3.)) + V::X * roll(-1., 1.);
         m.players[keeper] = Runner::new(line, -d, 0);
         ball.set_translation(spot + UP * R, true);
@@ -399,6 +456,14 @@ impl Env {
         m.owner = Some(striker);
         m.control = Some(team);
         m.since = m.tick;
+        if let Some((mate, at, speed)) = to {
+            // Just kicked, clear of the passer's feet.
+            let way = (at - spot).normalize_or(d);
+            ball.set_translation(spot + way * 0.6 + UP * R, true);
+            ball.set_linvel(way * speed, true);
+            m.owner = None;
+            m.pending = Some(mate);
+        }
         m.bump();
         m.capture(old);
         self.tries += 1;
@@ -432,11 +497,7 @@ impl Env {
         // Any of the ten may be the one in front of goal.
         let striker = 1 + (roll(0., 9.999) as usize);
         let crosser = 1 + striker % 10;
-        for i in 0..2 * f.n {
-            // Out of the way, each side in its own column near halfway.
-            let far = V::X * ((i % f.n) as f32 * 5. - 25.) - d * if i < f.n { 14. } else { 20. };
-            m.players[i] = Runner::new(far, f.dir(i / f.n), 0);
-        }
+        m.line_up_away(0, 14., 20.);
         let mut near = Vec::new();
         let mut put = |i: usize, p: V| {
             m.players[i] = Runner::new(p, f.dir(i / f.n), 0);
@@ -663,7 +724,12 @@ impl Env {
             });
         }
         for j in 0..TEAM {
-            out[Act::ALL.len() + j] = f32::from(j != k);
+            // In a drill those who wait far away take no part.
+            let part = self.runner().is_none() || {
+                let mate = m.players[team * TEAM + j].pos;
+                mate.distance(m.players[i].pos) < 45.
+            };
+            out[Act::ALL.len() + j] = f32::from(j != k && part);
         }
         for (a, x) in Jump::ALL.into_iter().zip(&mut out[Act::ALL.len() + TEAM..]) {
             *x = f32::from(a == Jump::Reflex || m.can_jump(i, p));
@@ -1096,6 +1162,63 @@ mod tests {
             // The one at halftime is taken again.
             assert_eq!((e.runs, signalled), (tries - 1, e.runs as f32));
             assert_eq!(e.sim.m.data.shots[1 - team], 0);
+        }
+    }
+
+    #[test]
+    fn a_pair_meets_one_defender_and_the_keeper() {
+        for team in 0..2 {
+            let start = [Start::Solo(3), Start::Guard(3)][team];
+            let mut e = Env::new(options(120, 5), start, false).unwrap();
+            let mut tries = 0;
+            while !e.done() {
+                if e.tries != tries {
+                    tries = e.tries;
+                    let m = &e.sim.m;
+                    let f = m.field;
+                    let owner = m.owner.unwrap();
+                    let ball = flat(e.sim.ball().translation());
+                    let near = |t: usize| {
+                        f.ids(t)
+                            .filter(|&i| m.players[i].pos.distance(ball) < 40.)
+                            .collect::<Vec<_>>()
+                    };
+                    let (us, them) = (near(team), near(1 - team));
+                    assert_eq!((us.len(), them.len()), (2, 2), "{us:?} {them:?}");
+                    assert!(us.contains(&owner) && them.contains(&((1 - team) * TEAM)));
+                    let mate = us.into_iter().find(|&i| i != owner).unwrap();
+                    let off = f.offside(team, ball, &m.players);
+                    assert_eq!(off & (1 << mate), 0, "offside at the start");
+                    let mut mask = vec![0.; MASK];
+                    e.mask(team, owner % TEAM, &mut mask);
+                    let to = &mask[Act::ALL.len()..Act::ALL.len() + TEAM];
+                    assert_eq!((to[mate % TEAM], to.iter().sum::<f32>()), (1., 1.));
+                }
+                e.step(&NOBODY);
+            }
+            assert!(tries >= 8, "{tries}");
+        }
+    }
+
+    #[test]
+    fn a_feed_reaches_the_teammate() {
+        for level in [4, 5] {
+            let mut e = Env::new(options(120, 5), Start::Solo(level), false).unwrap();
+            let (mut tries, mut got, mut mate) = (0, 0, None);
+            while !e.done() {
+                if e.tries != tries {
+                    tries = e.tries;
+                    assert_eq!(e.sim.m.owner, None);
+                    mate = e.sim.m.pending;
+                    assert!(mate.is_some_and(|i| i < TEAM && i != e.sim.m.last));
+                }
+                e.step(&NOBODY);
+                if e.tries == tries && mate.is_some() && e.sim.m.owner == mate {
+                    got += 1;
+                    mate = None;
+                }
+            }
+            assert!(tries >= 8 && got * 4 > tries * 3, "{got} of {tries}");
         }
     }
 

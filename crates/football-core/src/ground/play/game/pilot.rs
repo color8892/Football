@@ -138,12 +138,16 @@ impl Match {
         self.owner.is_none()
             && !self.held
             && !i.is_multiple_of(self.field.n)
-            && p.y > 1.2
+            && self.dive.map_or(p.y > 1.2, |d| d.can_head(i, self.tick))
             && flat(p).distance(self.players[i].pos) < 8.
     }
     /// The same ball, for a player who stands on the ground and could jump.
     pub(super) fn can_jump(&self, i: usize, p: V) -> bool {
-        self.can_head(i, p) && self.jump[i].is_none() && self.tick >= self.recovery[i]
+        self.dive.is_none()
+            && !self.approach_for(i).is_some_and(aerial::Approach::diving)
+            && self.can_head(i, p)
+            && self.jump[i].is_none()
+            && self.tick >= self.recovery[i]
     }
     pub(super) fn ordered_pace(&self, i: usize) -> f32 {
         let way = self.pilot[i].map_or(0., |c| V::new(c.across, 0., c.ahead).length());

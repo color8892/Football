@@ -5,7 +5,7 @@ use flight::INERTIA;
 
 const HEAD_RADIUS: f32 = 0.115;
 const SEPARATION: f32 = R + HEAD_RADIUS;
-const EFFECTIVE_MASS: f32 = 5.0;
+pub(super) const EFFECTIVE_MASS: f32 = 5.0;
 const FRICTION: f32 = 0.23;
 
 pub(super) fn nod(phase: f32, power: f32) -> f32 {
@@ -73,9 +73,13 @@ pub(super) fn sweep_radius(start: Vector, delta: Vector, radius: f32) -> (f32, O
 }
 
 pub(super) fn impulse(relative: Vector, normal: Vector) -> Vector {
+    impulse_with_mass(relative, normal, EFFECTIVE_MASS)
+}
+
+pub(super) fn impulse_with_mass(relative: Vector, normal: Vector, effective_mass: f32) -> Vector {
     let vn = relative.dot(normal);
     let restitution = 0.74 - 0.12 * (-vn / 25.).clamp(0., 1.);
-    contact_impulse(relative, normal, restitution, EFFECTIVE_MASS)
+    contact_impulse(relative, normal, restitution, effective_mass)
 }
 
 pub(super) fn contact_impulse(

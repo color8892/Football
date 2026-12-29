@@ -63,9 +63,17 @@ impl Match {
         self.halt = Some(Halt {
             call,
             victim: self.victim.take(),
-            until: self.tick + Self::aftermath(call.kind),
+            until: self
+                .dive
+                .map_or(self.tick + Self::aftermath(call.kind), |d| {
+                    d.start + dive::PERIOD
+                }),
         });
         self.jump.fill(None);
+        self.high_ball = None;
+        self.box_play = None;
+        self.sway.fill(Default::default());
+        self.approach = self.approach.filter(|a| a.diving());
         self.owner = None;
         ball.set_gravity_scale(1., true);
         for i in 0..self.players.len() {
@@ -90,8 +98,16 @@ impl Match {
         // The goal net is part of the world and catches the ball.
         let ball = &mut world.bodies[id];
         ball.set_linvel(ball.linvel() * (1. - 1.4 * DT), true);
+        if let Some(dive) = self.dive {
+            dive.advance(self);
+            return;
+        }
         let f = self.field;
         for i in 0..self.players.len() {
+            if let Some(a) = self.approach_for(i).filter(|a| a.diving()) {
+                a.steer(self, 7.35, 1.);
+                continue;
+            }
             let r = &mut self.players[i];
             r.steer(V::ZERO, if self.roles[i] == "down" { 7. } else { 4.5 });
             if i.is_multiple_of(f.n) {
@@ -125,7 +141,7 @@ impl Match {
                 let (l, r) = self.players.split_at_mut(j);
                 let (a, b) = (&mut l[i], &mut r[0]);
                 if (b.pos - a.pos).length_squared() <= duel::WIDTH.powi(2) {
-                    pressure(a, b, 0.);
+                    balance::collide(a, b, self.legacy_physics);
                 }
             }
         }
@@ -183,6 +199,7 @@ impl Match {
                 let gap = flat(at) - r.pos - r.vel * dt;
                 i != self.last
                     && self.offside & (1 << i) == 0
+                    && self.approach_for(i).is_none()
                     && self.jump[i].is_none()
                     && self.tick >= self.recovery[i]
                     && (0.2..0.85).contains(&gap.length())

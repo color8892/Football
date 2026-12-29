@@ -2887,3 +2887,171 @@ fn a_closed_down_defender_can_use_the_keeper() {
     m.players[20].pos = p + d * 9.;
     assert!(m.back_pass(2, p, plan).is_none());
 }
+
+#[test]
+fn balance_is_symmetric_and_recovers_on_support() {
+    let (mut m, _, _) = setup_game();
+    m.dead = None;
+    m.tick = 71;
+    m.players[4] = Runner::new(V::ZERO, F, 0);
+    m.players[9] = Runner::new(V::X * 0.53, -F, 0);
+    m.players[4].vel = V::X * 2.;
+    m.players[9].vel = -V::X * 2.;
+    m.skills[9] = m.skills[4];
+    let (a, b) = m.players.split_at_mut(9);
+    assert!(balance::collide(&mut a[4], &mut b[0], false));
+    for (i, velocity) in [(4, V::X * 2.), (9, -V::X * 2.)] {
+        m.absorb(i, m.players[i].vel - velocity, V::ZERO, true);
+    }
+    let level = m.players[4].balance;
+    assert!((0.2..0.9).contains(&level));
+    assert_eq!(level, m.players[9].balance);
+    m.jump[9] = Some(m.tick);
+    m.regain(4, level);
+    m.regain(9, level);
+    assert!(m.players[4].balance > m.players[9].balance && m.players[9].balance >= level);
+    let fresh = m.players[4].balance;
+    m.data.fitness[4].burst = 0.;
+    m.data.fitness[4].energy = 0.52;
+    m.regain(4, level);
+    assert!(m.players[4].balance < fresh);
+    for _ in 0..2 * HZ {
+        m.regain(4, m.players[4].balance);
+    }
+    assert_eq!(m.players[4].balance, 1.);
+}
+
+#[test]
+fn balance_loss_releases_a_free_ball_only_after_a_legal_hit() {
+    let (mut m, mut w, id) = setup_game();
+    m.dead = None;
+    m.tick = 61;
+    m.since = 1;
+    m.owner = Some(4);
+    m.control = Some(0);
+    m.last = 4;
+    let pos = F * 13.;
+    let p = pos + V::X * 0.48 + UP * R;
+    m.players[4] = Runner::new(pos, F, 0);
+    m.players[9] = Runner::new(pos + V::X * 0.53, -V::X, 0);
+    m.players[9].vel = -V::X * 5.4;
+    m.roles[4] = "carry";
+    m.skills[4].grit = 1.;
+    let b = &mut w.bodies[id];
+    b.set_translation(p, true);
+    b.set_linvel(F * 2., true);
+    assert_eq!(m.movement(p, b.linvel()).map(|s| s.kind), None);
+    m.play_ball(b);
+    assert!(m.owner.is_none() && m.loose && m.recovery[4] > m.tick);
+    assert!(m.strike.is_none() && m.data.contacts.is_empty());
+    assert_eq!(m.data.mechanics.balance_losses, [1, 0]);
+    assert_eq!(m.data.events.last().unwrap().kind, "off_balance");
+    assert_eq!(b.translation(), p);
+    assert_eq!(b.linvel(), F * 2.);
+    assert_eq!(m.data.turnovers, 0);
+    m.acquire(9, b);
+    assert_eq!(m.data.turnovers, 1);
+    assert_eq!(m.data.events.last().unwrap().kind, "second_ball");
+}
+
+#[test]
+fn balance_shielding_and_a_whistle_protect_the_carrier() {
+    let (mut m, _, _) = setup_game();
+    m.dead = None;
+    m.tick = 61;
+    m.owner = Some(4);
+    m.roles[4] = "shield";
+    let pos = F * 13.;
+    let p = pos + V::X * 0.37 + UP * R;
+    m.players[4] = Runner::new(pos, F, 0);
+    let runner = m.players[4];
+    assert!(!m.absorb(4, V::X * 2.1, p, true));
+    let defended = m.players[4].balance;
+    m.players[4] = runner;
+    m.roles[4] = "carry";
+    m.absorb(4, V::X * 2.1, p, true);
+    assert!(m.players[4].balance < defended);
+    m.players[4] = runner;
+    m.players[9] = Runner::new(pos - F * 0.53, F, 0);
+    m.players[9].vel = F * 7.;
+    let call = m.movement(pos + F * 0.5, V::ZERO).unwrap();
+    assert_eq!(call.kind, "free_kick");
+    assert_eq!(m.data.mechanics.balance_losses, [0; 2]);
+    assert_eq!(m.owner, Some(4));
+}
+
+#[test]
+fn balance_contested_header_uses_less_neck_speed_at_the_same_contact() {
+    let (mut m, mut w, id) = setup_game();
+    m.dead = None;
+    m.tick = 100;
+    let origin = F * (m.field.z - 9.);
+    m.players[6] = Runner::new(origin, F, 0);
+    m.players[9] = Runner::new(origin + V::X * 0.6, -F, 0);
+    m.jump[6] = Some(63);
+    let center = m.pose(6).points[0];
+    let free = m.head_snap(6, center);
+    assert_eq!(free, 7.);
+    let mut hits = Vec::new();
+    for contested in [false, true] {
+        m.jump[9] = contested.then_some(63);
+        m.locked = 0;
+        let old: Vec<_> = (0..14).map(|i| m.pose(i)).collect();
+        let b = &mut w.bodies[id];
+        let start = center + F * (R + 0.125);
+        b.set_translation(start - F * 0.06, true);
+        b.set_linvel(-F * 7.2, true);
+        b.set_angvel(V::ZERO, true);
+        assert!(m.contacts(b, start, &old).is_none());
+        hits.push(*m.data.contacts.last().unwrap());
+    }
+    assert_eq!(m.data.contacts.len(), 2);
+    let (a, b) = (hits[0], hits[1]);
+    assert_eq!(a.action, "header");
+    assert_eq!(b.center, a.center);
+    assert_eq!(b.ball, a.ball);
+    assert_eq!(a.execution.unwrap().contest, 0.);
+    assert!(b.execution.unwrap().contest > 0.8);
+    assert!(V::from_array(b.after).length() < V::from_array(a.after).length());
+    assert_eq!(m.data.mechanics.contested_headers, [1, 0]);
+}
+
+#[test]
+fn balance_fatigue_reduces_boot_control_and_delivery() {
+    let run = |tired: bool| {
+        let (mut m, mut w, id) = setup_game();
+        m.dead = None;
+        m.tick = 120;
+        m.roles[4] = "race";
+        m.owner = None;
+        if tired {
+            m.data.fitness[4].energy = 0.55;
+            m.data.fitness[4].burst = 0.10;
+        }
+        let ball = &mut w.bodies[id];
+        roll_onto_boot(&mut m, ball, 4);
+        let after = ball.linvel().length();
+        assert_eq!(m.data.contacts.last().unwrap().action, "trap");
+        let p = m.players[4].pos + V::X * 0.23 + UP * R;
+        ball.set_translation(p, true);
+        ball.set_linvel(V::ZERO, true);
+        m.owner = Some(4);
+        m.kick(
+            ball,
+            4,
+            Plan {
+                kind: "cross",
+                target: flat(p) + F * 20.,
+                receiver: None,
+            },
+        );
+        assert_eq!(m.data.mechanics.tired_kicks[0], u32::from(tired));
+        assert_eq!(m.data.mechanics.tired_touches[0], u32::from(tired));
+        (after, ball.linvel())
+    };
+    let (clean, fresh) = run(false);
+    let (heavy, tired) = run(true);
+    assert!(heavy > clean);
+    assert!(tired.length() < fresh.length());
+    assert!(tired.x.abs() > fresh.x.abs());
+}
