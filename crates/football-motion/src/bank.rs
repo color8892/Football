@@ -7,8 +7,11 @@ pub const HZ: f32 = 30.;
 const COLUMNS: usize = JOINTS * 3 + 5;
 /// Frames ahead at which the way to go is compared.
 pub const AHEAD: [usize; 3] = [8, 16, 28];
-/// Way ahead, turn ahead, both feet and how they move, place in the stride.
-pub const SIZE: usize = 6 + 6 + 6 + 6 + 2;
+/// Within the current search interval a player can start, brake or pivot.
+pub(crate) const NEAR: usize = 5;
+/// Route, feet, support, beat, local velocities, short impulse and yaw.
+pub const SIZE: usize = 12 + 12 + 2 + 2 + 6 + 4;
+pub(crate) const STANCE: Range<usize> = 12..26;
 /// Hips of a player standing upright, as in the physics.
 pub const HIP: f32 = 0.935;
 
@@ -71,11 +74,37 @@ pub fn route(at: impl Fn(usize) -> (V2, f32)) -> [f32; 12] {
         let pace = HZ / n as f32;
         out[2 * k] = way[0] * pace;
         out[2 * k + 1] = way[1] * pace;
-        let h = wrap(h - facing).clamp(-2.5, 2.5);
+        let h = wrap(h - facing);
         out[6 + 2 * k] = 0.8 * h.sin();
         out[7 + 2 * k] = 0.8 * h.cos();
     }
     out
+}
+
+/// A short sideways step into a turn and braking to a stop can have the
+/// same average path. Compare velocity relative to the chest at each instant,
+/// including the entry velocity before the first trajectory sample.
+pub(crate) fn motion(phase: f32, now: V2, near: V2, next: V2, yaw: f32) -> [f32; 12] {
+    let [c, s] = beat(phase, dot(now, now).sqrt());
+    // Express both velocities in the entry frame. Turning the chest while
+    // running straight changes local velocity, but is not a push sideways.
+    let exit = turn(near, yaw);
+    // Entry matters most for continuity. The three route samples already
+    // carry a strong vote for the destination.
+    [
+        c,
+        s,
+        now[0] * 1.45,
+        now[1] * 1.45,
+        next[0] * 0.65,
+        next[1] * 0.65,
+        near[0] * 0.85,
+        near[1] * 0.85,
+        (exit[0] - now[0]) * 0.75,
+        (exit[1] - now[1]) * 0.75,
+        yaw.sin(),
+        yaw.cos(),
+    ]
 }
 
 impl Bank {
@@ -184,7 +213,18 @@ impl Bank {
                 &self.frames[first + b].pose,
             ));
             let here = &self.frames[first + i];
-            f[24..].copy_from_slice(&beat(here.phase, dot(here.vel, here.vel).sqrt()));
+            // Prefer to keep the support foot, even if the two candidate
+            // poses are close to one another at the end of a stride.
+            f[24..26].copy_from_slice(&here.planted.map(|down| if down { 0.9 } else { 0. }));
+            let next = &self.frames[first + (i + AHEAD[0]).min(n - 1)];
+            let near = (i + NEAR).min(n - 1);
+            f[STANCE.end..].copy_from_slice(&motion(
+                here.phase,
+                here.vel,
+                self.frames[first + near].vel,
+                next.vel,
+                path[near].1 - path[i].1,
+            ));
             self.features.push(f);
             self.clip_of.push(id);
             if i < last {
@@ -203,11 +243,16 @@ impl Bank {
     /// Closest frame, and its distance. `best` is what it has to beat.
     /// Without `feet` any stance will do, as after everybody has been moved.
     pub fn search(&self, want: &Feature, mut best: f32, feet: bool) -> Option<usize> {
-        let rest = if feet { 12 } else { 24 };
+        let rest = if feet { STANCE.start } else { STANCE.end };
         let mut found = None;
         for &i in &self.usable {
             let f = &self.features[i as usize];
-            // The way to go decides most, so it rejects nearly every frame.
+            // Reject most candidates on displacement alone before reading
+            // future facing, stance and the extra velocity features.
+            if distance(&want[..6], &f[..6]) >= best {
+                continue;
+            }
+            // Preserve the summation order for close decisions at a tie.
             let mut cost = distance(&want[..12], &f[..12]);
             if cost < best {
                 cost += distance(&want[rest..], &f[rest..]);
@@ -272,3 +317,6 @@ fn phases(frames: &mut [Frame]) {
         frames[i].phase = if falling { angle } else { TAU - angle };
     }
 }
+
+#[cfg(test)]
+mod search_tests;

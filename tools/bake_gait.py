@@ -210,6 +210,17 @@ def main(loops, out):
         joints = raw[:, :57].reshape(-1, 19, 3)
         length = loops[k]["duration"]
         track = raw[:, 57:]
+        # A finite transition has distinct entry/exit poses. Repeating this
+        # track as a cycle would introduce a discontinuity in the search data.
+        if loops[k].get("loop", True) is False:
+            if abs(length * 60 - (len(raw) - 1)) > 1e-4 or length <= 1:
+                raise ValueError(f"{k}: expected a finite 60 Hz motion over one second")
+            at = joints.copy()
+            at[:, :, 0] += track[:, None, 0]
+            at[:, :, 2] += track[:, None, 1]
+            data = pack(at)
+            add(k, data, len(data) - HZ)
+            continue
         ends = track[-1]
         cycles = 1 if "idle" in k else CYCLES
         # Exact 60 Hz over many cycles, whatever the length of the clip is.

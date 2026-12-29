@@ -37,7 +37,7 @@ const MADE: [Made; 4] = [
     },
 ];
 
-fn library() -> Vec<u8> {
+pub(crate) fn library() -> Vec<u8> {
     let (mut names, mut rows) = (vec![], Vec::<f32>::new());
     const LEN: usize = 240;
     for (c, m) in MADE.iter().enumerate() {
@@ -191,6 +191,49 @@ fn prepares_before_the_player_sets_off() {
 }
 
 #[test]
+fn a_switch_has_no_first_frame_snap() {
+    let r = replay(150, |f| ([0., 3.6 * (f as f32 - 60.).max(0.) / 30.], 0.));
+    let mut bank = Bank::parse(&library()).unwrap();
+    // A different arm position in every moving clip makes an early decay of
+    // the transition offset visible, independently of the foot search.
+    for (frame, &id) in bank.frames.iter_mut().zip(&bank.clip_of) {
+        frame.pose[7][0] = if bank.clips[id as usize].name == MADE[0].name {
+            0.2
+        } else {
+            0.4
+        };
+    }
+    let s = &animate(&r, &bank).players[0];
+    let switch = s
+        .iter()
+        .position(|p| bank.clips[bank.clip_of[p.source as usize] as usize].name != MADE[0].name)
+        .unwrap();
+    assert!(switch > 0);
+    assert!((s[switch].pose[7][0] - s[switch - 1].pose[7][0]).abs() < 1e-5);
+    assert!((s[switch + 20].pose[7][0] - 0.4).abs() < 0.01);
+}
+
+#[test]
+fn a_planted_boot_pivots_on_the_contact_as_the_heel_rises() {
+    let r = replay(120, |_| ([0., 0.], 0.));
+    let mut bank = Bank::parse(&library()).unwrap();
+    for (i, f) in bank.frames.iter_mut().enumerate() {
+        let clip = &bank.clips[bank.clip_of[i] as usize];
+        let roll = 0.35 * (1. + (0.2 * i as f32).sin());
+        let pitch = clip.pitch + roll;
+        f.pose[14] = add(f.pose[13], [0., -0.15 * pitch.sin(), 0.15 * pitch.cos()]);
+    }
+    let s = &animate(&r, &bank).players[0];
+    let anchor = boot(&r, s, 0, 0);
+    let mut lift = 0_f32;
+    for f in 0..s.len() {
+        lift = lift.max(s[f].pose[13][1]);
+        assert!(len(sub(boot(&r, s, f, 0), anchor)) < 1e-5, "slip at {f}");
+    }
+    assert!(lift > 0.13, "the heel never rose");
+}
+
+#[test]
 fn feet_on_the_ground_do_not_slide() {
     for pace in [1.2, 2.4, 3.6, 5.5, 7.5] {
         let r = replay(240, |f| ([0., pace * f as f32 / 30.], 0.));
@@ -294,6 +337,39 @@ fn legs_never_stretch_and_the_result_is_repeatable() {
 }
 
 #[test]
+fn replay_marks_restarts_and_delayed_training_resets() {
+    let frames: Vec<_> = [0., 0., 5., 5., 0., 0., 0., 0., 0., 0., 0.]
+        .into_iter()
+        .map(|x| {
+            let players: Vec<_> = [0., x]
+                .into_iter()
+                .map(|z| {
+                    serde_json::json!({
+                        "face":[0,0,1], "points": vec![[0.,0.9,z]; 7]
+                    })
+                })
+                .collect();
+            serde_json::json!({"players":players, "strides":[0,0], "ball":[0,0,0]})
+        })
+        .collect();
+    let data = serde_json::json!({
+        "pitch":{"n":1}, "frames":frames,
+        "outcome":{"events":[
+            {"tick":4,"kind":"drill"}, {"tick":12,"kind":"solo"},
+            {"tick":20,"kind":"solo"}, {"tick":25,"kind":"indirect"},
+            {"tick":33,"kind":"drop"}, {"tick":40,"kind":"drill"}
+        ], "contacts":[]}
+    });
+    let r = Replay::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        r.cuts,
+        [
+            false, true, true, true, true, true, false, true, false, true, true
+        ]
+    );
+}
+
+#[test]
 fn broken_files_are_refused() {
     let good = library();
     assert!(Bank::parse(&good).is_ok());
@@ -351,4 +427,36 @@ fn a_hard_stop_leans_back_over_bent_knees() {
     for f in (0..52).chain(90..120) {
         assert!(len(sub(a[f].pose[0], b[f].pose[0])) < 0.01, "frame {f}");
     }
+}
+
+#[test]
+fn same_run_different_stature_changes_cadence_but_keeps_the_ball_and_feet() {
+    // Slots 5 and 15 have the same search schedule, but are 1.86 and 1.70 m.
+    let mut r = replay(600, |f| ([0., 3.6 * f as f32 / 30.], 0.));
+    r.players.resize(22, r.players[0].clone());
+    let bank = Bank::parse(&library()).unwrap();
+    let mut steps = [0; 2];
+    for (row, i) in [5, 15].into_iter().enumerate() {
+        r.touches.push((580, i, 3));
+        let run = crate::body::follow(&r, i, &bank);
+        assert_eq!(run[580].legs, 1.);
+        let (mut planted, mut still) = (0, 0);
+        for f in 30..550 {
+            for j in 0..2 {
+                let a = boot(&r, &run, f - 1, j);
+                let b = boot(&r, &run, f, j);
+                assert!(b[1] > 0.084);
+                if b[1] < 0.095 {
+                    if a[1] >= 0.095 {
+                        steps[row] += 1;
+                    } else {
+                        planted += 1;
+                        still += usize::from((b[0] - a[0]).hypot(b[2] - a[2]) < 0.01);
+                    }
+                }
+            }
+        }
+        assert!(planted > 100 && still * 10 >= planted * 9);
+    }
+    assert!(steps[1] > steps[0], "footfalls {steps:?}");
 }

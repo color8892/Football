@@ -30,7 +30,7 @@ pub const PARTS: [&str; 7] = [
     "left_glove",
     "right_glove",
 ];
-const RESTARTS: [&str; 11] = [
+const RESTARTS: [&str; 13] = [
     "kickoff",
     "halftime",
     "goal_kick",
@@ -42,6 +42,8 @@ const RESTARTS: [&str; 11] = [
     "offside",
     "free_kick",
     "throw_in",
+    "indirect",
+    "drop",
 ];
 
 fn number(v: &Value) -> Result<f32, Box<dyn Error>> {
@@ -95,9 +97,24 @@ impl Replay {
         let tick = |v: &Value| v["tick"].as_u64().ok_or("replay: event without a tick");
         for e in list(&data["outcome"]["events"], "events")? {
             // The first frame drawn after everybody has been moved.
-            let at = tick(e)?.div_ceil(4) as usize;
-            if e["kind"].as_str().is_some_and(|k| RESTARTS.contains(&k)) && at < out.cuts.len() {
+            let t = tick(e)?;
+            let at = t.div_ceil(4) as usize;
+            let kind = e["kind"].as_str().unwrap_or_default();
+            if RESTARTS.contains(&kind) && at < out.cuts.len() {
                 out.cuts[at] = true;
+                // Training can reset a drill after the frame at this exact
+                // tick has already been recorded. Never blend across the warp.
+                if matches!(kind, "drill" | "solo")
+                    && t.is_multiple_of(4)
+                    && at + 1 < out.cuts.len()
+                    && out.players.iter().any(|track| {
+                        let a = track[at].points[2];
+                        let b = track[at + 1].points[2];
+                        (b[0] - a[0]).hypot(b[2] - a[2]) > 2.
+                    })
+                {
+                    out.cuts[at + 1] = true;
+                }
             }
         }
         for c in list(&data["outcome"]["contacts"], "contacts")? {
