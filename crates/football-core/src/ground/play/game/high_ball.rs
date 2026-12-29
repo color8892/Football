@@ -77,6 +77,9 @@ impl Match {
     }
 
     pub(super) fn read_high_ball(&mut self, p: V, v: V) {
+        if self.full_physics {
+            self.read_header();
+        }
         let started = self.routine.as_ref().is_some_and(|r| {
             r.kicked == self.tick.checked_sub(1)
                 && r.kicked.is_some()

@@ -3,6 +3,14 @@
 //! are integrated before the ball sweep, even without a replay or renderer.
 use super::*;
 
+mod flight;
+mod grounding;
+use grounding::Grounding;
+
+pub(super) fn lift(drive: Option<&Drive>, fitness: Fitness, jump: Option<u32>, tick: u32) -> f32 {
+    flight::height(drive, fitness, jump, tick)
+}
+
 #[derive(Default, Debug, PartialEq, Serialize)]
 pub struct Stats {
     pub impacts: u32,
@@ -27,9 +35,13 @@ pub(super) struct SampleDrive {
     compression_m: f32,
     weight: f32,
     opponent: Option<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    roll: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_mps: Option<f32>,
 }
 
-fn mass(i: usize) -> f32 {
+pub(super) fn mass(i: usize) -> f32 {
     68. + ((i * 13 + 5) % 19) as f32
 }
 
@@ -107,6 +119,10 @@ pub(super) struct Drive {
     margin: f32,
     strength: f32,
     recovery: Recovery,
+    flight: Option<flight::Flight>,
+    grounding: Option<Grounding>,
+    twist: f32,
+    twist_rate: f32,
 }
 
 struct Input {
@@ -119,6 +135,8 @@ struct Input {
     phase: Option<f32>,
     power: f32,
     can_fall: bool,
+    full: bool,
+    axis: V,
 }
 
 impl Drive {
@@ -154,6 +172,10 @@ impl Drive {
             self.neck.v += flat(impulse) * (0.15 / 0.36);
         }
         self.load = self.load.max((impulse.length() / 22.).min(1.));
+    }
+
+    pub(super) fn neck_rate(&self) -> V {
+        self.neck.v
     }
 
     pub(super) fn neck_speed(&self, normal: V) -> f32 {
@@ -218,9 +240,11 @@ impl Drive {
             // spent part of the available leg extension on the descent.
             let limit = if landing { 1.25 } else { 3.9 };
             if -margin > capacity && r.balance < 0.40 && self.disturbance.length() > limit {
-                self.recovery = Recovery::Falling {
-                    dir: miss.normalize_or(r.face),
-                };
+                let dir = miss.normalize_or(r.face);
+                self.recovery = Recovery::Falling { dir };
+                if cmd.full {
+                    self.grounding = Some(Grounding::new(dir, r));
+                }
                 stats.falls += 1;
             } else if margin < -0.085
                 && self.disturbance.length() > 0.5
@@ -251,6 +275,12 @@ impl Drive {
                 strength = 0.48;
                 lean = dir * 1.45;
                 neck = -dir * 0.18;
+                if let Some(g) = &mut self.grounding {
+                    let braced = matches!(self.recovery, Recovery::Braced { .. });
+                    let bearing = g.lean(r, braced, self.strength);
+                    lean = bearing * 1.45;
+                    neck = -bearing * 0.24;
+                }
             }
             Recovery::Step { t, leg, offset } => {
                 self.recovery = if t >= 30 {
@@ -276,9 +306,10 @@ impl Drive {
             let load = smooth((t + 0.23) / 0.11) * (1. - smooth((t + 0.065) / 0.05));
             let send = smooth((t + 0.065) / 0.05) * (1. - smooth((t - 0.04) / 0.14));
             let pulse = (send - load) * cmd.power;
-            neck += r.face * (0.27 * pulse);
+            neck += cmd.axis * (0.27 * pulse);
             lean += r.face * (0.10 * pulse);
         }
+        self.turn();
         let old_v = self.trunk.v;
         let frequency = if self.down() {
             10.
@@ -319,7 +350,10 @@ impl Drive {
             }
         }
         if let Recovery::Braced { dir, ticks } = self.recovery {
-            self.recovery = if ticks >= 24 && self.disturbance.length() < 0.6 {
+            self.recovery = if ticks >= 24
+                && self.disturbance.length() < 0.6
+                && self.grounding.is_none_or(|g| !g.moving())
+            {
                 Recovery::Rising
             } else {
                 Recovery::Braced {
@@ -333,7 +367,20 @@ impl Drive {
             && self.trunk.q.length() < 0.10
         {
             self.recovery = Recovery::Free;
+            self.grounding = None;
             stats.stood_up += 1;
+        }
+        if self.grounding.is_some() && matches!(self.recovery, Recovery::Braced { .. }) {
+            let mut rig = Rig::runner_pose(r, "player", "recover", 0.015);
+            // Use the moving shoulder as a reach bound, before the palm lock.
+            Self {
+                grounding: None,
+                ..*self
+            }
+            .apply(&mut rig);
+            if let Some(g) = &mut self.grounding {
+                g.update(&rig);
+            }
         }
         self.disturbance *= 1. - DT * (if self.air { 1.8 } else { 6. + 5. * cmd.support });
         self.load *= 1. - 4. * DT;
@@ -356,7 +403,10 @@ impl Drive {
         }
         let hip = rig.points[2];
         let chest = rig.points[1];
-        let spine = Rotation::from_scaled_axis(UP.cross(self.trunk.q));
+        let mut spine = Rotation::from_scaled_axis(UP.cross(self.trunk.q));
+        if self.twist != 0. {
+            spine *= Rotation::from_rotation_y(self.twist);
+        }
         let neck = Rotation::from_scaled_axis(UP.cross(self.neck.q));
         let sink = self.drop.min((hip.y - 0.19).max(0.));
         rig.points[2] -= UP * sink;
@@ -370,6 +420,9 @@ impl Drive {
             rig.points[5 + j] = hand.lerp(palm, w);
             rig.points[5 + j].y = rig.points[5 + j].y.max(0.068);
             rig.points[3 + j] += self.foot_offset(j);
+        }
+        if let Some(g) = self.grounding {
+            g.pose(rig, sink);
         }
         if self.down() {
             rig.phase = if matches!(self.recovery, Recovery::Rising) {
@@ -402,6 +455,9 @@ impl Drive {
             compression_m: self.drop,
             weight,
             opponent: self.opponent,
+            roll: matches!(self.recovery, Recovery::Braced { .. })
+                && self.grounding.is_some_and(|g| g.roll()),
+            launch_mps: self.flight.filter(|_| self.air).map(|f| f.speed),
         })
     }
 }
@@ -414,6 +470,13 @@ impl Match {
         let airborne = self.jump_height(i) > 0.;
         let support = if airborne { 0. } else { self.brace(i) };
         self.drives[i].impact(i, other, dv, support);
+        if airborne && self.full_physics {
+            let diff = self.jump_height(other) - self.jump_height(i);
+            let opponent = i / self.field.n != other / self.field.n;
+            if self.drives[i].challenge(dv, self.players[i].face, diff, opponent) {
+                self.data.mechanics.full.as_mut().unwrap().contested_jumps += 1;
+            }
+        }
         let stats = self.data.mechanics.active.get_or_insert_default();
         stats.impacts += 1;
         stats.airborne_impacts += u32::from(airborne);
@@ -464,6 +527,21 @@ impl Match {
             // After the whistle only finish reactions already in progress.
             // Nobody should begin a header, a fall or a new chase.
             let stopped = self.halt.is_some();
+            if self.full_physics {
+                if self.jump[i].is_none() {
+                    self.drives[i].flight = None;
+                } else if self.jump[i] == Some(self.tick)
+                    && self.drives[i].flight.is_none_or(|f| f.start != self.tick)
+                {
+                    let support = self.brace(i);
+                    self.drives[i].flight = Some(flight::Flight::launch(
+                        self.tick,
+                        &mut self.players[i],
+                        self.data.fitness[i],
+                        support,
+                    ));
+                }
+            }
             let phase = if stopped {
                 None
             } else {
@@ -493,8 +571,9 @@ impl Match {
                 support,
                 airborne: air,
                 descent: self.jump[i].map_or(0., |start| {
-                    (9.81 * (self.tick - start) as f32 * DT - 3.1 * self.data.fitness[i].capacity())
-                        .clamp(0., 3.2)
+                    (9.81 * (self.tick - start) as f32 * DT
+                        - self.drives[i].takeoff_speed(self.data.fitness[i]))
+                    .clamp(0., 3.2)
                 }),
                 fatigue: self.data.fitness[i].fatigue(),
                 grit: self.skills[i].grit,
@@ -504,16 +583,29 @@ impl Match {
                 } else {
                     0.
                 },
+                axis: if self.full_physics && phase.is_some() {
+                    self.neck_axis(i, ball)
+                } else {
+                    r.face
+                },
+                full: self.full_physics,
                 can_fall: !stopped
                     && self.owner != Some(i)
                     && self.trial.is_none_or(|t| t.0 != i)
                     && self.strike.is_none_or(|s| s.0 != i)
-                    && approach.is_none()
+                    && (approach.is_none() || self.full_physics && self.jump[i].is_some())
                     && self.tick >= self.recovery[i],
             };
             let body = &mut self.drives[i];
             let was_down = body.down();
+            let falling = matches!(body.recovery, Recovery::Falling { .. });
             body.step(cmd, self.data.mechanics.active.get_or_insert_default());
+            if falling
+                && matches!(body.recovery, Recovery::Braced { .. })
+                && body.grounding.is_some_and(|g| g.roll())
+            {
+                self.data.mechanics.full.as_mut().unwrap().rolls += 1;
+            }
             // Control and contact eligibility are restored by actual recovery,
             // not an animation length. Never shorten a tackle lockout.
             if stopped {

@@ -15,6 +15,8 @@ func check():
 	var steps:=args.has("--steps")
 	var count:int=game.gallery.size()
 	var valid:bool=count>=2 if body and not landing else count==4
+	if args.has("--full-body"):
+		valid=count==4 and game.gallery.any(func(s):return s.move.get("full","")=="save")
 	if args.has("--live-body"):
 		valid=count==3
 	if args.has("--stride"):

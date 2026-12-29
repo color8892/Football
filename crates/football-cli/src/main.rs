@@ -120,6 +120,12 @@ struct Args {
     /// Run articulated outfield contacts, balance and neck drives at 120 Hz.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     active_body: bool,
+    /// Enable the articulated skeleton, foot grip, crossing and heading model.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
+    full_physics: bool,
+    /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
+    #[arg(long, requires = "full_physics")]
+    cross_style: Option<String>,
     /// balanced, press, counter or wide
     #[arg(long, requires = "size")]
     blue: Option<String>,
@@ -228,7 +234,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options {
             size,
             legacy_physics: args.legacy_physics,
-            active_body: args.active_body,
+            active_body: args.active_body || args.full_physics,
+            full_physics: args.full_physics,
+            cross_style: args
+                .cross_style
+                .as_deref()
+                .map(CrossStyle::parse)
+                .transpose()?,
             seconds: args.seconds.unwrap_or(60),
             blue: Style::parse(args.blue.as_deref().unwrap_or("wide"))?,
             red: Style::parse(args.red.as_deref().unwrap_or("press"))?,

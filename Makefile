@@ -494,3 +494,32 @@ accept-a75: active-demo
 			XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$$path" --check "$$mode"; \
 		done; \
 	done
+
+# A76–91. The native simulator never requires a renderer or a motion bank.
+.PHONY: full-demo view-a91 accept-a91
+A91 ?= goal
+FULL_CROSSES = goal wide save catch punch low half
+FULL_FILES = $(foreach name,$(FULL_CROSSES) fall crowd,"$(CURDIR)/target/a91/$(name).json")
+full-demo: build motion motion-cli
+	cargo build --release --locked -p football-python
+	ln -sf libfootball_sim.so target/release/football_sim.so
+	PYTHONPATH=training:target/release python3 tools/accept_full.py --generate
+	[ ! -f target/gait.bin ] || target/release/football-motion target/gait.bin $(FULL_FILES)
+
+view-a91: full-demo
+	godot --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a91/$(A91).json" $(if $(filter $(A91),$(FULL_CROSSES)),--delivery,--full-body)
+
+accept-a91: full-demo
+	cargo test --release --locked -p football-core --lib -- $(foreach part,full articulation traction limbs active box_play delivery aerial dive heading high_ball goalkeeper,game::$(part)::)
+	PYTHONPATH=training:target/release python3 tools/accept_full.py
+	@set -e; for mode in --no-poses --recorded; do \
+		if [ "$$mode" = --recorded ] && [ ! -f target/gait.bin ]; then echo "Run make gait for recorded checks."; continue; fi; \
+		$(call PHYSICAL_CHECK,check_full_body) $(FULL_FILES) "$$mode"; \
+		$(call PHYSICAL_CHECK,check_movement_gallery) "$(CURDIR)/target/a91/save.json" --full-body "$$mode"; \
+		for name in $(FULL_CROSSES); do \
+			$(call PHYSICAL_CHECK,check_delivery) "$(CURDIR)/target/a91/$$name.json" --delivery "$$mode"; \
+		done; \
+		for name in crowd save fall; do \
+			XDG_DATA_HOME="$(CURDIR)/target/godot-data" timeout 60s godot --headless --disable-render-loop --path client/godot res://match_pitch.tscn -- "$(CURDIR)/target/a91/$$name.json" --check "$$mode"; \
+		done; \
+	done

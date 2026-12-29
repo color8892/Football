@@ -331,3 +331,270 @@ impl Match {
             .map(|x| x.1)
     }
 }
+
+/// Keep the set position and the last reach while the keeper is processing
+/// a change of direction. These are fixed at contact, not an extrapolation
+/// of the ball after the header.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeaderRead {
+    keeper: usize,
+    contact: u32,
+    react: u32,
+    set: V,
+    guard: V,
+}
+
+impl Match {
+    pub(super) fn waiting_for_header(&self, i: usize) -> bool {
+        self.full_physics
+            && self
+                .header_read
+                .is_some_and(|read| read.keeper == i && self.tick < read.react)
+    }
+
+    /// Estimate the intercept in front of the hands. Extrapolate in small
+    /// steps to follow curl and a single skip on the turf. This only sets a
+    /// target, both hands still have to travel to the ball and make contact.
+    pub(super) fn header_gloves(&self, team: usize, mut p: V, mut v: V) -> Option<V> {
+        let i = team * self.field.n;
+        let read = self
+            .header_read
+            .filter(|h| self.full_physics && h.keeper == i)?;
+        let r = self.players[i];
+        let d = self.field.dir(team);
+        let lift = self.jump_height(i);
+        if self.tick < read.react {
+            return Some(r.pos + read.guard);
+        }
+        let plane = r.pos + d * 0.43;
+        let mut spin = self.spin;
+        let dt = 3. * DT;
+        for _ in 0..22 {
+            if (p - plane).dot(d) <= 0. || v.dot(d) >= 0. {
+                break;
+            }
+            let step = dt.min((p - plane).dot(d) / -v.dot(d));
+            v += (flight::acceleration(v, spin) - UP * 9.81) * step;
+            spin /= 1. + 0.18 * step;
+            p += v * step;
+            if p.y < R {
+                p.y = R;
+                v.y = v.y.abs() * 0.48;
+            }
+            if step < dt {
+                break;
+            }
+        }
+        Some(V::new(p.x, (p.y - lift).clamp(0.13, 2.04), plane.z))
+    }
+
+    /// Register a goal threat once per actual headed touch, including the
+    /// second touch of a flick-on. A different player touching it cancels
+    /// this read even if the scorer would still be credited with a header.
+    pub(super) fn read_header(&mut self) {
+        let last = self.data.contacts.last().filter(|c| c.action == "header");
+        if self.owner.is_some() || self.trial.is_some() || self.headed.is_none() {
+            self.header_read = None;
+            return;
+        }
+        if let Some(h) = self.header_read {
+            if self.tick.saturating_sub(h.contact) > HZ * 2
+                || last.is_none_or(|c| c.tick != h.contact)
+                || self.pilot[h.keeper].is_some()
+                || self.field.gone(h.keeper)
+            {
+                self.header_read = None;
+            } else {
+                return;
+            }
+        }
+        let Some(c) = last.filter(|x| x.tick + 1 == self.tick) else {
+            return;
+        };
+        let f = self.field;
+        let team = 1 - c.player / f.n;
+        let i = team * f.n;
+        let d = f.dir(team);
+        let p = V::from_array(c.ball);
+        let v = V::from_array(c.after);
+        let depth = f.z + p.dot(d);
+        let eta = depth / (-v.dot(d)).max(0.01);
+        if self.pilot[i].is_some()
+            || f.gone(i)
+            || self.fed == Some(team)
+            || !(0.0..20.).contains(&depth)
+            || v.dot(d) > -2.
+            || eta > 1.65
+            || (p.x + v.x * eta).abs() > 5.75
+        {
+            return;
+        }
+        let r = self.players[i];
+        let sight = flat(p - r.pos);
+        let screen = (0..2 * f.n).any(|j| {
+            if j == i || j == c.player || f.gone(j) {
+                return false;
+            }
+            let offset = self.players[j].pos - r.pos;
+            let u = offset.dot(sight) / sight.length_squared().max(0.01);
+            (0.08..0.93).contains(&u) && offset.distance(sight * u) < 0.42
+        });
+        // A keeper already set to the striker reads it earlier than one
+        // moving across goal or looking through a crowd.
+        let delay = 0.115
+            + 0.055 * f32::from(screen)
+            + 0.040 * (1. - r.balance)
+            + 0.035 * self.data.fitness[i].fatigue()
+            + 0.045 * (r.vel.length() / 5.).min(1.);
+        let fwd = V::from_array(c.before);
+        let predicted = p + fwd * 0.065;
+        let guard = V::X * (predicted.x - r.pos.x).clamp(-0.36, 0.36)
+            + d * 0.44
+            + UP * (predicted.y - self.jump_height(i)).clamp(0.98, 1.72);
+        self.header_read = Some(HeaderRead {
+            keeper: i,
+            contact: c.tick,
+            react: c.tick + (delay * HZ as f32).round() as u32,
+            set: r.pos + r.vel * 0.14,
+            guard,
+        });
+        self.data.mechanics.full.as_mut().unwrap().header_reads += 1;
+    }
+
+    pub(super) fn header_position(&self, i: usize) -> Option<V> {
+        let read = self
+            .header_read
+            .filter(|h| self.full_physics && h.keeper == i)?;
+        if self.tick < read.react {
+            return Some(read.set);
+        }
+        let (p, v) = self.sight;
+        let target = self.header_gloves(i / self.field.n, p, v)?;
+        let r = self.players[i];
+        Some(V::new(target.x.clamp(-3.62, 3.62), 0., r.pos.z))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn threat(screen: bool, side: f32) -> Match {
+        let mut m = Match::new(Options {
+            size: 11,
+            full_physics: true,
+            ..Default::default()
+        });
+        let d = m.field.dir(1);
+        let at = -d * (m.field.z - 7.) + UP * 1.8;
+        m.players[11] = Runner::new(-d * (m.field.z - 1.2), d, 0);
+        m.players[9] = Runner::new(flat(at), -d, 0);
+        if screen {
+            m.players[13] = Runner::new(flat(at) - d * 2., d, 0);
+        }
+        m.sight = (at, -d * 14. + V::X * side * 4.);
+        m.tick = 200;
+        m.headed = Some(0);
+        m.last = 9;
+        m.data.contacts.push(Contact {
+            tick: m.tick - 1,
+            player: 9,
+            part: "head",
+            action: "header",
+            fraction: 0.7,
+            ball: at.to_array(),
+            center: (at + d * 0.22).to_array(),
+            before: (V::X * 13. - UP * 3.).to_array(),
+            after: m.sight.1.to_array(),
+            execution: None,
+            heading: None,
+        });
+        m.read_high_ball(m.sight.0, m.sight.1);
+        m
+    }
+
+    #[test]
+    fn a_screen_delays_the_keeper_and_a_second_deflection_cancels_the_read() {
+        let mut clean = threat(false, 1.);
+        let screened = threat(true, 1.);
+        assert!(screened.header_read.unwrap().react > clean.header_read.unwrap().react + 5);
+        assert!(!clean.waiting_for_header(0) && clean.waiting_for_header(11));
+        clean.read_header();
+        assert_eq!(clean.data.mechanics.full.as_ref().unwrap().header_reads, 1);
+        let previous = clean.data.contacts[0];
+        clean.data.contacts.push(Contact {
+            tick: clean.tick,
+            player: 13,
+            action: "block",
+            ..previous
+        });
+        clean.tick += 1;
+        clean.read_header();
+        assert!(clean.header_read.is_none());
+        assert!(
+            clean
+                .header_gloves(1, clean.sight.0, clean.sight.1)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn keeper_sets_on_the_incoming_cross_then_reacts_to_the_header_direction() {
+        let mut a = threat(false, 1.);
+        let mut b = threat(false, -1.);
+        let react = a.header_read.unwrap().react;
+        while a.tick < react {
+            for m in [&mut a, &mut b] {
+                m.reach(m.sight.0, m.sight.1);
+                m.tick += 1;
+            }
+            assert_eq!(a.pose(11).points[5], b.pose(11).points[5]);
+        }
+        for m in [&mut a, &mut b] {
+            let (p, v) = m.sight;
+            let target = m.header_position(11).unwrap();
+            assert!(target.x * v.x > 0.);
+            for _ in 0..21 {
+                let old = m.pose(11).points[5];
+                m.reach(p, v);
+                m.tick += 1;
+                assert!(m.pose(11).points[5].distance(old) < 0.09);
+            }
+        }
+        assert!(a.pose(11).points[5].x - b.pose(11).points[5].x > 0.85);
+        assert_eq!(a.data.saves, [0, 0]);
+        assert_eq!(b.data.saves, [0, 0]);
+    }
+
+    #[test]
+    fn full_keeper_still_needs_an_actual_swept_glove_hit() {
+        let mut m = threat(false, 1.);
+        let d = m.field.dir(1);
+        m.tick = m.header_read.unwrap().react;
+        for _ in 0..32 {
+            m.reach(m.sight.0, m.sight.1);
+            m.tick += 1;
+        }
+        let old: Vec<_> = (0..22).map(|i| m.pose(i)).collect();
+        let hand = old[11].points[5];
+        let (mut world, id) = setup_pitch(Cross::default(), Some(m.field.z));
+        let ball = &mut world.bodies[id];
+        for miss in [true, false] {
+            let start = hand + d * 0.265 + if miss { V::X * 1.65 } else { V::ZERO };
+            ball.set_translation(start - d * 0.12, true);
+            ball.set_linvel(-d * 14.4, true);
+            assert!(m.contacts(ball, start, &old).is_none());
+            if miss {
+                assert_eq!(m.data.contacts.len(), 1);
+            }
+        }
+        let saved = m.data.contacts.last().unwrap();
+        assert_eq!(saved.player, 11);
+        assert!(saved.part.ends_with("glove"));
+        assert_eq!(m.data.saves, [0, 1]);
+        assert!(
+            (V::from_array(saved.ball).distance(V::from_array(saved.center)) - 0.205).abs()
+                < 0.0001
+        );
+    }
+}

@@ -13,6 +13,16 @@ pub struct BoxRuns {
     pub tick: u32,
     pub receiver: usize,
     pub lanes: [Option<Run>; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<[Option<Check>; 3]>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Check {
+    pub player: usize,
+    pub turn: [f32; 3],
+    // Relative to the cross, so excerpts need no additional clock shift.
+    pub release_ticks: u32,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -25,7 +35,8 @@ pub struct Pursuit {
 
 #[derive(Clone, Copy)]
 pub(super) enum Phase {
-    Service(BoxRuns),
+    // Stable index into the unconditional match log.
+    Service(usize),
     Volley(u32),
     Loose {
         hit: u32,
@@ -98,13 +109,89 @@ impl Match {
                 target: f.clamp(target).to_array(),
             });
         }
+        let checks = if self.full_physics {
+            let checks = lanes.map(|lane| {
+                lane.filter(|r| r.player != receiver)
+                    .and_then(|r| self.check_run(r, time, flank, at))
+            });
+            let n = checks.iter().flatten().count() as u32;
+            self.data.mechanics.full.as_mut().unwrap().check_runs += n;
+            (n > 0).then_some(checks)
+        } else {
+            None
+        };
         let runs = BoxRuns {
+            checks,
             tick: self.tick,
             receiver,
             lanes,
         };
-        self.box_play = Some(Phase::Service(runs));
+        self.box_play = Some(Phase::Service(self.data.box_runs.len()));
         self.data.box_runs.push(runs);
+    }
+
+    // Draw a close marker away from the intended lane before attacking
+    // the post, allowing extra time for a far-post flick-on or loose ball.
+    fn check_run(&self, lane: Run, time: f32, flank: f32, meet: V) -> Option<Check> {
+        let f = self.field;
+        let i = lane.player;
+        let r = self.players[i];
+        let team = i / f.n;
+        let forward = f.dir(team);
+        let target = V::from_array(lane.target);
+        let attack = (target - r.pos).normalize_or(forward);
+        let cover = f
+            .ids(1 - team)
+            .skip(1)
+            .map(|j| {
+                let m = self.players[j];
+                m.pos + m.vel * 0.12
+            })
+            .min_by(|a, b| {
+                a.distance_squared(r.pos)
+                    .total_cmp(&b.distance_squared(r.pos))
+            })?;
+        let gap = target.distance(r.pos);
+        let available = time
+            + match lane.lane {
+                "near" => -0.07,
+                "far" => 0.23,
+                _ => 0.38,
+            };
+        let pace = 6.2 * self.skills[i].pace * self.data.fitness[i].capacity();
+        let slack = available - (gap - 0.2 * r.vel.dot(attack)).max(0.) / pace;
+        // A man who cannot reach his lane on time takes the direct route.
+        if cover.distance(r.pos) > 3.4
+            || slack < 0.36
+            || time < 0.52
+            || gap < 0.62
+            || r.balance < 0.63
+            || r.vel.dot(attack) > 3.
+        {
+            return None;
+        }
+        let outside = V::X * flank * if lane.lane == "far" { -1. } else { 1. };
+        let lateral = side(attack);
+        let feint = |s: f32| {
+            let away = (-attack * 0.75 + lateral * s).normalize();
+            f.clamp(r.pos + away * 1.32)
+        };
+        let cost = |point: V| {
+            let side_bias = (point - r.pos).dot(outside) * 0.18;
+            point.distance(cover) + 0.42 * point.distance(meet).min(3.2) + side_bias
+        };
+        let turn = [feint(1.), feint(-1.)]
+            .into_iter()
+            .max_by(|a, b| cost(*a).total_cmp(&cost(*b)))?;
+        if turn.distance(meet) < 1.1 || turn.distance(cover) < 0.85 {
+            return None;
+        }
+        let release = (slack * 0.43).clamp(0.15, 0.31);
+        Some(Check {
+            player: i,
+            turn: turn.to_array(),
+            release_ticks: (release * HZ as f32).round() as u32,
+        })
     }
 
     fn eligible_for_rebound(&self, i: usize) -> bool {
@@ -157,7 +244,12 @@ impl Match {
     pub(super) fn pursue(&mut self, p: V, v: V) -> [Option<Run>; 2] {
         let (hit, cause, read) = match self.box_play {
             Some(Phase::Loose { hit, cause, read }) => (hit, cause, read),
-            Some(Phase::Service(BoxRuns { tick, .. }) | Phase::Volley(tick)) => {
+            Some(active) => {
+                let tick = match active {
+                    Phase::Service(index) => self.data.box_runs[index].tick,
+                    Phase::Volley(tick) => tick,
+                    Phase::Loose { .. } => unreachable!(),
+                };
                 if self.tick > tick + 3 * HZ {
                     self.box_play = None;
                     self.crossing = None;
@@ -216,9 +308,46 @@ impl Match {
         if self.trial.is_some() || self.owner.is_some() {
             return None;
         }
+        if self.full_physics && i.is_multiple_of(self.field.n) && self.pilot[i].is_none() {
+            if let Some(at) = self.header_position(i) {
+                return Some(("keeper", at));
+            }
+            // If the keeper cannot claim the cross, set on the angle of the
+            // expected first contact while the service is still in flight.
+            if let Some(Phase::Service(index)) = self.box_play
+                && let Some(runs) = self.data.box_runs.get(index)
+                && i / self.field.n != runs.receiver / self.field.n
+                && self.high_ball.is_none()
+                && self.tick >= runs.tick + 14
+                && self.tick < runs.tick + 2 * HZ
+                && let Some(primary) = runs
+                    .lanes
+                    .iter()
+                    .flatten()
+                    .find(|r| r.player == runs.receiver)
+            {
+                let d = self.field.dir(i / self.field.n);
+                let at = V::from_array(primary.target);
+                let depth = self.field.z + at.dot(d);
+                let step = (depth * 0.23).clamp(0.82, 2.05);
+                let x = (at.x * (step / depth.max(1.) + 0.075)).clamp(-2.65, 2.65);
+                return Some(("keeper", -d * (self.field.z - step) + V::X * x));
+            }
+        }
         let role = match self.box_play? {
-            Phase::Service(runs) if i != runs.receiver => {
-                *runs.lanes.iter().flatten().find(|a| a.player == i)?
+            Phase::Service(index) => {
+                let runs = &self.data.box_runs[index];
+                if i == runs.receiver {
+                    return None;
+                }
+                let r = *runs.lanes.iter().flatten().find(|a| a.player == i)?;
+                if let Some(checks) = runs.checks
+                    && let Some(check) = checks.iter().flatten().find(|c| c.player == i)
+                    && self.tick.saturating_sub(runs.tick) < check.release_ticks
+                {
+                    return Some((r.lane, V::from_array(check.turn)));
+                }
+                r
             }
             Phase::Loose { .. } => chaser.filter(|c| c.player == i)?,
             _ => return None,
@@ -356,5 +485,60 @@ mod tests {
         assert_eq!(g.outcome.box_runs.len(), 1);
         assert!(g.outcome.contacts.iter().any(|c| c.action == "catch"));
         assert!(g.outcome.pursuits.is_empty());
+    }
+
+    #[test]
+    fn marked_runners_check_then_attack_the_posts_and_the_keeper_sets_on_the_cross() {
+        for side in [-1., 1.] {
+            for half in [0, 1] {
+                let mut m = Match::new(Options {
+                    size: 11,
+                    full_physics: true,
+                    ..Default::default()
+                });
+                m.field.half = half;
+                m.tick = 120;
+                m.last = 10;
+                let f = m.field;
+                let d = f.dir(0);
+                let zones = f.zones(0, side);
+                let from = d * (f.z - 10.) + V::X * side * 22. + UP * R;
+                let to = zones[2].1 + UP * 1.5;
+                m.pilot[1..7].fill(Some(Command::default()));
+                for j in 0..2 {
+                    let pos = zones[j].1 - d * 4.;
+                    m.players[7 + j] = Runner::new(pos, d, 0);
+                    m.players[13 + j] = Runner::new(pos + d, -d, 0);
+                }
+                let (mut w, id) = setup_pitch(Cross::default(), Some(f.z));
+                let ball = &mut w.bodies[id];
+                ball.set_linvel(setpiece::launch(from, to, 1.48, V::ZERO), true);
+                m.start_runs(from, ball, 9);
+                let runs = m.data.box_runs[0];
+                let checks = runs.checks.unwrap();
+                assert_eq!(m.data.mechanics.full.as_ref().unwrap().check_runs, 2);
+                assert!(m.box_duty(11, None).is_none());
+                m.tick += 14;
+                let (role, wait) = m.box_duty(11, None).unwrap();
+                assert_eq!(role, "keeper");
+                assert!(wait.x * side > 0. && (0.8..2.1).contains(&(f.z - wait.dot(d))));
+                assert!(m.box_duty(9, None).is_none());
+                for k in [0, 1] {
+                    let run = runs.lanes[k].unwrap();
+                    let check = checks[k].unwrap();
+                    let dest = V::from_array(run.target);
+                    let start = m.players[run.player].pos;
+                    m.tick = runs.tick + 1;
+                    let (_, turn) = m.box_duty(run.player, None).unwrap();
+                    assert!((turn - start).dot(dest - start) < 0.);
+                    m.tick = runs.tick + check.release_ticks;
+                    assert_eq!(m.box_duty(run.player, None), Some((run.lane, dest)));
+                    assert!(m.check_run(run, 0.33, side, flat(to)).is_none());
+                }
+                m.deflected("block");
+                assert!(m.box_duty(7, None).is_none());
+                assert!(m.box_duty(11, None).is_none());
+            }
+        }
     }
 }

@@ -342,8 +342,9 @@ impl Env {
             Start::Header(_) => {
                 self.sim.next.is_some()
                     || m.dead.is_some()
-                    // Only a replay shows what happens after a goal.
-                    || m.halt.is_some() && self.frames.is_none()
+                    // Full mode always simulates the aftermath, including
+                    // physical recovery, independent of recording.
+                    || m.halt.is_some() && !m.full_physics && self.frames.is_none()
                     || self.live()
                         && (m.tick - self.since >= HEADER
                             // It is about heading: feet may not take over.
@@ -366,7 +367,7 @@ impl Env {
                 }
                 self.sim.next.is_some()
                     || m.dead.is_some()
-                    || m.halt.is_some() && self.frames.is_none()
+                    || m.halt.is_some() && !m.full_physics && self.frames.is_none()
                     || self.live()
                         && (m.tick - self.since >= SOLO
                             || m.owner.is_some_and(|i| i / TEAM != team))
@@ -528,8 +529,18 @@ impl Env {
         let to = drop + UP * height;
         let time = (from.distance(to) / 17.).clamp(1., 1.7);
         ball.set_translation(from, true);
-        ball.set_linvel(setpiece::launch(from, to, time, V::ZERO), true);
-        m.crossed(crosser, striker, &near, height);
+        if m.full_physics && m.cross_style.is_some() {
+            // Give training the same service profiles as open play. The
+            // drill starts at release, so no intervening boot is simulated.
+            let service = m.delivery_plan(from, crosser, striker);
+            ball.set_linvel(service.velocity, true);
+            ball.set_angvel(service.spin.unwrap_or(V::ZERO), true);
+            m.record_delivery(service, ball);
+            m.crossed(crosser, striker, &near, service.target.y);
+        } else {
+            ball.set_linvel(setpiece::launch(from, to, time, V::ZERO), true);
+            m.crossed(crosser, striker, &near, height);
+        }
         m.bump();
         m.capture(old);
         self.tries += 1;
