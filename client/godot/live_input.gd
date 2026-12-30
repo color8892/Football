@@ -2,8 +2,8 @@ extends RefCounted
 ## Feed events from _input, then sample exactly once per simulation command.
 ## Charges use simulation time. A tap between two samples still produces a kick.
 
-const KEYBOARD_HELP := "WASD / 方向鍵 移動　Shift 加速　J 傳球　K 射門　L 傳中　I 長傳　U 直塞　E 趟球　Space 起跳　Q 切人　Esc 暫停　Backspace 返回"
-const PAD_HELP := "左搖桿 / 十字鍵 移動　RT / RB 加速　A 傳球　B 射門　X 傳中　LB+X 長傳　Y 直塞　RS 按下趟球　LT 起跳　LB 切人　Start 暫停　Back 返回"
+const KEYBOARD_HELP := "WASD / 方向鍵 移動　Shift 加速　J 傳球　K 射門　L 傳中　I 長傳　U 直塞　E 趟球　Space 起跳　Z / C 頭球瞄左右　V / X 瞄高低　Q 切人　Esc 暫停　Backspace 返回"
+const PAD_HELP := "左搖桿 / 十字鍵 移動　RT / RB 加速　A 傳球　B 射門　X 傳中　LB+X 長傳　Y 直塞　RS 按下趟球　LT 起跳　右搖桿 頭球瞄準　LB 切人　Start 暫停　Back 返回"
 const CHARGE_HELP := "按住球路鍵蓄力，放開時鎖定出球方向。"
 const DEAD_ZONE := 0.18
 const STICK_RELEASE := 0.16
@@ -12,6 +12,9 @@ const WALK_MIN := 0.125
 const CHARGE_SECONDS := 0.75
 const KEYBOARD := -1
 const DIRECTIONS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_LEFT, KEY_UP, KEY_RIGHT, KEY_DOWN]
+# Header target, held while a shot is released. Kept apart from the run.
+const AIMS := {KEY_Z: Vector2(-1, 0), KEY_C: Vector2(1, 0), KEY_V: Vector2(0, 1), KEY_X: Vector2(0, -1)}
+const AIM_DEAD := 0.35
 const KICKS := {KEY_J: "pass", KEY_K: "shot", KEY_L: "cross", KEY_I: "long", KEY_U: "through"}
 const PAD_KEYS := {
 	JOY_BUTTON_A: KEY_J, JOY_BUTTON_B: KEY_K, JOY_BUTTON_X: KEY_L, JOY_BUTTON_Y: KEY_U,
@@ -26,6 +29,7 @@ var _device := KEYBOARD
 var _held := {}
 var _stick := Vector2.ZERO
 var _sticks := {}
+var _aim_stick := Vector2.ZERO
 var _tap := Vector2.ZERO
 var _rt := false
 var _lt := false
@@ -60,6 +64,7 @@ func reset() -> void:
 	_held.clear()
 	_sticks.clear()
 	_stick = Vector2.ZERO
+	_aim_stick = Vector2.ZERO
 	_tap = Vector2.ZERO
 	_rt = false
 	_lt = false
@@ -88,7 +93,7 @@ func feed(event: InputEvent) -> void:
 		if event.echo:
 			return
 		var key: int = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
-		if not KICKS.has(key) and key not in DIRECTIONS and key not in [
+		if not KICKS.has(key) and not AIMS.has(key) and key not in DIRECTIONS and key not in [
 				KEY_SHIFT, KEY_E, KEY_SPACE, KEY_Q, KEY_ESCAPE, KEY_BACKSPACE]:
 			return
 		if event.pressed:
@@ -125,6 +130,10 @@ func _motion(event: InputEventJoypadMotion) -> void:
 			var t := clampf((radius - DEAD_ZONE) / (1.0 - DEAD_ZONE), 0.0, 1.0)
 			var extent := WALK_MIN + t * (0.625 + 0.25 * t)
 			_stick = stick.normalized() * extent if radius > threshold else Vector2.ZERO
+	elif axis == JOY_AXIS_RIGHT_X or axis == JOY_AXIS_RIGHT_Y:
+		# Never takes over the active device: resting thumbs drift.
+		if event.device == _device:
+			_aim_stick[0 if axis == JOY_AXIS_RIGHT_X else 1] = clampf(value, -1.0, 1.0)
 	elif axis == JOY_AXIS_TRIGGER_LEFT or axis == JOY_AXIS_TRIGGER_RIGHT:
 		# Separate press and release thresholds reject chatter on analog triggers.
 		if value >= 0.55:
@@ -199,11 +208,21 @@ func _direction() -> Vector2:
 		return digital
 	return _tap if _tap != Vector2.ZERO else _stick
 
+func _aim() -> Vector2:
+	var aim := Vector2.ZERO
+	for key in AIMS:
+		if _held.has(key):
+			aim += AIMS[key]
+	if aim == Vector2.ZERO and _aim_stick.length() > AIM_DEAD:
+		# Pushing the stick up aims high.
+		aim = Vector2(_aim_stick.x, -_aim_stick.y)
+	return aim
+
 func _queue_action(kind: String, power: float) -> void:
 	# Preserve aim on the actual release edge, including deliberately neutral
 	# aim. Movement can change again before the host asks for the next command.
 	_actions.append({"action": kind, "power": power, "direction": _direction(),
-			"sprint": _rt or _held.has(KEY_SHIFT)})
+			"sprint": _rt or _held.has(KEY_SHIFT), "aim": _aim() if kind == "shot" else Vector2.ZERO})
 	_tap = Vector2.ZERO
 
 func sample(delta: float) -> Dictionary:
@@ -216,6 +235,11 @@ func sample(delta: float) -> Dictionary:
 		"action": kick.get("action", ""), "jump": _jump, "switch": _switch,
 		"power": kick.get("power", 0.0)
 	}
+	# Left out when neutral, so older hosts keep accepting the input.
+	var aim: Vector2 = kick.get("aim", Vector2.ZERO)
+	if aim != Vector2.ZERO:
+		command["aim_x"] = aim.x
+		command["aim_y"] = aim.y
 	_jump = false
 	_switch = false
 	_tap = Vector2.ZERO

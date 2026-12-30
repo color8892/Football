@@ -16,7 +16,15 @@ fn parse(line: &str) -> Result<Option<Input>, &'static str> {
     for k in o.keys() {
         if !matches!(
             k.as_str(),
-            "x" | "z" | "sprint" | "jump" | "action" | "switch" | "power" | "quit"
+            "x" | "z"
+                | "sprint"
+                | "jump"
+                | "action"
+                | "switch"
+                | "power"
+                | "quit"
+                | "aim_x"
+                | "aim_y"
         ) {
             return Err("unknown input field");
         }
@@ -51,6 +59,11 @@ fn parse(line: &str) -> Result<Option<Input>, &'static str> {
         switch: key("switch")?,
         act,
         power: num("power", 0.5)?,
+        aim: if o.contains_key("aim_x") || o.contains_key("aim_y") {
+            Some((num("aim_x", 0.)?, num("aim_y", 0.)?))
+        } else {
+            None
+        },
     }))
 }
 

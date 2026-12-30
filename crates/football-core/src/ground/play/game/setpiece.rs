@@ -34,7 +34,13 @@ pub(super) struct Routine {
     pub seen: Option<u32>,
 }
 /// Fly the ball without touching anything until `stop` says so.
-fn fly(mut p: V, mut v: V, mut w: V, steps: u32, mut stop: impl FnMut(V, V) -> bool) -> V {
+pub(super) fn fly(
+    mut p: V,
+    mut v: V,
+    mut w: V,
+    steps: u32,
+    mut stop: impl FnMut(V, V) -> bool,
+) -> V {
     for _ in 0..steps {
         v += (flight::acceleration(v, w) - UP * 9.81) * DT;
         w *= 1. / (1. + 0.18 * DT);
@@ -704,7 +710,7 @@ impl Match {
         if let Some((_, snap)) = self.heading_plan(i, p) {
             return snap * self.head_quality(i);
         }
-        let order = self.pilot[i].unwrap_or_default();
+        let order = self.header_order(i).unwrap_or_default();
         let snap = match order.power {
             Power::Soft => 0.,
             Power::Firm => 3.5,
@@ -730,6 +736,40 @@ impl Match {
         self.aim_header(i, p, v, n, head, None)
     }
 
+    /// Way from the ball to where this header should go, if anywhere.
+    pub(super) fn header_wish(&self, i: usize, p: V) -> Option<V> {
+        let f = self.field;
+        let team = i / f.n;
+        let d = f.dir(team);
+        let depth = p.dot(d);
+        let order = self.header_order(i);
+        let act = order.map_or(Act::Keep, |c| c.act);
+        let mate = order.map(|c| team * f.n + c.mate);
+        Some(if let Some(target) = self.aim_point(i, p) {
+            target - p
+        } else if let Some((target, _)) = self.heading_plan(i, p) {
+            target - p
+        } else if act == Act::Pass
+            && let Some(j) = mate.filter(|&j| j != i && j < (team + 1) * f.n)
+        {
+            // Down to the feet of a teammate.
+            let q = self.players[j];
+            q.pos + q.vel * 0.4 + UP * 0.3 - p
+        } else if act == Act::Shot || f.z - depth < 14. && p.x.abs() < 11. {
+            if let Some(point) = self.placed[i] {
+                return Some(point - p);
+            }
+            let keeper = self.players[(1 - team) * f.n].pos;
+            let x = if keeper.x > p.x * 0.2 { -2.7 } else { 2.7 };
+            d * f.z + V::X * x + UP * 0.8 - p
+        } else if f.z + depth < 18. {
+            // Clear it high and wide.
+            d * 9. + V::X * p.x.signum() * 7. + UP * 5.
+        } else {
+            return None;
+        })
+    }
+
     pub(super) fn aim_header(
         &self,
         i: usize,
@@ -739,32 +779,11 @@ impl Match {
         head: V,
         strike: Option<heading::Heading>,
     ) -> V {
-        let f = self.field;
-        let team = i / f.n;
-        let d = f.dir(team);
-        let depth = p.dot(d);
-        let act = self.pilot[i].map_or(Act::Keep, |c| c.act);
-        let mate = self.pilot[i].map(|c| team * f.n + c.mate);
-        let wish = if let Some((target, _)) = self.heading_plan(i, p) {
-            target - p
-        } else if act == Act::Pass
-            && let Some(j) = mate.filter(|&j| j != i && j < (team + 1) * f.n)
-        {
-            // Down to the feet of a teammate.
-            let q = self.players[j];
-            q.pos + q.vel * 0.4 + UP * 0.3 - p
-        } else if act == Act::Shot || f.z - depth < 14. && p.x.abs() < 11. {
-            let keeper = self.players[(1 - team) * f.n].pos;
-            let x = if keeper.x > p.x * 0.2 { -2.7 } else { 2.7 };
-            d * f.z + V::X * x + UP * 0.8 - p
-        } else if f.z + depth < 18. {
-            // Clear it high and wide.
-            d * 9. + V::X * p.x.signum() * 7. + UP * 5.
-        } else {
+        let Some(wish) = self.header_wish(i, p) else {
             return n;
         };
         // Turn the forehead until the ball would leave along the wish.
-        let wish = wish.normalize_or(d);
+        let wish = wish.normalize_or(self.field.dir(i / self.field.n));
         let snap = strike.map_or_else(|| self.head_snap(i, p), |s| s.drive_mps);
         let mut best = (wish * 11. - v).normalize_or(n);
         for _ in 0..12 {

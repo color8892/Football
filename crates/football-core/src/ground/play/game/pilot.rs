@@ -1,4 +1,7 @@
 use super::*;
+
+mod assist;
+
 /// What a player with the ball is told to do with it.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum Act {
@@ -70,6 +73,8 @@ pub struct Command {
     pub mate: usize,
     pub jump: Jump,
     pub power: Power,
+    /// Target of a header at goal. None leaves it to the usual choice.
+    pub aim: Option<Aim>,
 }
 impl Command {
     /// Wanted direction on the pitch, no longer than one.

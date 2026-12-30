@@ -142,6 +142,18 @@ struct Args {
     /// Refine possession, pressing, challenges and saves (A155). Implies --realism-pass.
     #[arg(long, requires = "size", conflicts_with = "legacy_physics")]
     composure: bool,
+    /// Read contested crosses (A191). Implies --composure. Add 1 forecast,
+    /// 2 decoy runs, 4 body position, 8 takeoff check, 16 defenders, 32 keeper,
+    /// 64 shared marking, 128 trunk swing, 256 glancing stance, 512 placement,
+    /// 1024 lay-offs.
+    /// 317 by default.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics", num_args = 0..=1,
+          default_missing_value = "317", value_parser = clap::value_parser!(u16).range(1..2048))]
+    aerial_ai: Option<u16>,
+    /// Another --aerial-ai for red, 0 for none. Both teams share it otherwise.
+    #[arg(long, requires = "size", conflicts_with = "legacy_physics",
+          value_parser = clap::value_parser!(u16).range(0..2048))]
+    red_aerial_ai: Option<u16>,
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,
@@ -267,6 +279,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match_tuning: args.match_tuning,
             realism_pass: args.realism_pass,
             composure: args.composure,
+            aerial_ai: args.aerial_ai.unwrap_or_default(),
+            aerial_ai_red: args.red_aerial_ai,
             cross_style: args
                 .cross_style
                 .as_deref()

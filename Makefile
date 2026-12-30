@@ -764,3 +764,99 @@ recovery-a187: realism-build
 		$(A187_PY) training/train.py improve --start corner,attack --policy $(A171_WEIGHTS)/team.pt --count 32 --steps 64 --threads 8 --seed 6800000 --seconds 40 --composure --device cpu --near 12 --lr 0.00005 --anchor 0.03 --epochs 2 --warm 2 --batch 1024 --iterations 32 --rewards second_ball=$$bonus,progress=0.1,headed=0.2 --out $(A187_DIR)/$$name.pt >$(A187_DIR)/$$name.log; \
 	done
 	$(A187_PY) training/check_recovery.py $(A187_DIR) --base $(A171_WEIGHTS)/team.pt
+
+# A188–A191. Contested crosses: reading, runs, body position and takeoff.
+.PHONY: accept-a191 diagnose-a191 holdout-a191 accept-a191-full
+A191_DIR ?= target/a191
+A191_JOBS ?= 4
+A191_SEED ?= 8800000
+
+accept-a191: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,aerial box_play heading pilot env::tests,game::$(part))
+	$(A171_PY) training/check_env.py
+	$(A171_PY) -m unittest discover -s training -p 'test_service_audit.py'
+	python3 -B -m unittest tools.test_accept_a155 tools.test_accept_a191
+	$(A171_PY) training/service_cases.py $(A191_DIR)/cases
+
+# Explains every service. Level 3 and 4, built-in AI and the scripted option.
+diagnose-a191: realism-build
+	$(A171_PY) training/service_audit.py $(A191_DIR)/diagnosis-$(shell date +%Y%m%d-%H%M%S)
+
+# Choose a new seed block after changing any parameter.
+holdout-a191: realism-build
+	$(A171_PY) training/compare_aerial.py $(A191_DIR)/holdout-$(A191_SEED).json --seed $(A191_SEED)
+
+accept-a191-full: build
+	python3 -B tools/accept_a191.py --full --jobs $(A191_JOBS) $(if $(filter 1,$(STRICT)),--strict)
+
+# A192. Header target apart from the run. The core part needs no Godot.
+.PHONY: accept-a192-core accept-a192 measure-a192
+A195_DIR ?= target/a195
+
+accept-a192-core: realism-build
+	cargo test --release --locked -p football-core --lib -- $(foreach part,heading pilot live dive,game::$(part))
+	$(A171_PY) training/check_env.py
+	$(A171_PY) -m unittest discover -s training -p 'test_aim_headers.py'
+	python3 -B tools/check_header_aim.py
+
+accept-a192: accept-a192-core
+	$(call PHYSICAL_CHECK,check_live_input)
+	$(call PHYSICAL_CHECK,check_live_match) --composure
+
+measure-a192: realism-build
+	$(A171_PY) training/aim_headers.py $(A195_DIR)/aims.json --seed 8700000
+
+# A193. Neck, trunk and power of a header, grouped by zone and timing.
+.PHONY: accept-a193-core accept-a193 measure-a193
+A193_DIR ?= target/a193
+
+accept-a193-core: accept-a192-core
+	cargo test --release --locked -p football-core --lib -- game::active
+	$(A171_PY) -m unittest discover -s training -p 'test_header_audit.py'
+
+accept-a193: accept-a193-core accept-a192
+
+measure-a193: realism-build
+	$(A171_PY) training/header_audit.py $(A193_DIR)/audit.json
+
+# A194. Stance and target of a header, branched from real matches.
+.PHONY: accept-a194-core accept-a194 measure-a194
+A194_DIR ?= target/a194
+
+accept-a194-core: accept-a193-core
+	cargo test --release --locked -p football-core --lib -- game::branch game::aerial
+	$(A171_PY) -m unittest discover -s training -p 'test_branch_headers.py'
+
+accept-a194: accept-a194-core accept-a193
+
+# About five minutes on 24 cores.
+measure-a194: realism-build
+	$(A171_PY) training/branch_headers.py targets $(A194_DIR)/targets.json
+	$(A171_PY) training/branch_headers.py options $(A194_DIR)/options.json
+
+# A195. Lay-offs with the head: set-up, across the box and to the far post.
+.PHONY: accept-a195-core accept-a195 measure-a195
+A195_RELAY_DIR ?= target/a195b
+
+accept-a195-core: accept-a194-core
+	$(A171_PY) -m unittest discover -s training -p 'test_relay_headers.py'
+
+accept-a195: accept-a195-core accept-a194
+
+# About a minute on 24 cores.
+measure-a195: realism-build
+	$(A171_PY) training/relay_headers.py $(A195_RELAY_DIR)/relays.json
+
+# Two settings of aerial_ai against each other, sides swapped.
+.PHONY: accept-duel measure-duel
+DUEL_DIR ?= target/duel
+DUEL ?= 317 0
+DUEL_SEED ?= 22100
+
+accept-duel: realism-build
+	cargo test --release --locked -p football-core --lib -- game::aerial
+	$(A171_PY) -m unittest discover -s training -p 'test_duel_matches.py'
+
+# 400 full matches. Use a new seed for every new comparison.
+measure-duel: realism-build
+	$(A171_PY) training/duel_matches.py $(DUEL_DIR)/duel-$(DUEL_SEED).json $(DUEL) --seed $(DUEL_SEED)

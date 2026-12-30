@@ -1,7 +1,13 @@
 //! The swept contact fixes the point on the skull before any aiming assistance.
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
+mod aim;
+pub use aim::Aim;
 mod neck;
+mod place;
+mod relay;
+pub use relay::Laid;
+pub(super) use relay::Relay;
 mod plan;
 mod transfer;
 
@@ -23,6 +29,26 @@ pub struct Heading {
     pub transfer: Option<transfer::Transfer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neck: Option<neck::Neck>,
+    /// What went into and came out of the collision, with `aerial_ai` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact: Option<Impact>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Impact {
+    /// Velocity of the skin at the contact.
+    pub skin: [f32; 3],
+    pub spin_before: [f32; 3],
+    pub spin_after: [f32; 3],
+    /// Seconds after the planned contact, early if negative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late_s: Option<f32>,
+    /// The point the header was meant for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<[f32; 3]>,
+    /// The teammate of a planned lay-off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<Laid>,
 }
 
 impl Heading {
@@ -61,6 +87,7 @@ impl Heading {
             normal: None,
             transfer: None,
             neck: None,
+            impact: None,
             alignment,
             timing,
             drive_mps: snap * alignment * timing,
@@ -119,15 +146,19 @@ impl Match {
     pub(super) fn neck_axis(&self, i: usize, ball: V) -> V {
         let r = self.players[i];
         let d = self.field.dir(i / self.field.n);
-        let cmd = self.pilot[i].unwrap_or_default();
+        let cmd = self.header_order(i).unwrap_or_default();
         let mate = i / self.field.n * self.field.n + cmd.mate.min(self.field.n - 1);
         let plan = self.heading_plan(i, ball);
-        let target = if let Some((target, _)) = plan {
+        let target = if let Some(target) = self.aim_point(i, ball) {
+            target
+        } else if let Some((target, _)) = self.relayed[i] {
+            target
+        } else if let Some((target, _)) = plan {
             target
         } else if cmd.act == Act::Pass && mate != i {
             self.players[mate].pos
         } else {
-            d * self.field.z
+            self.placed[i].unwrap_or(d * self.field.z)
         };
         let wish = flat(target - ball).normalize_or(d);
         let incoming = flat(r.vel - self.sight.1).normalize_or(r.face);
@@ -140,7 +171,8 @@ impl Match {
         let swing = r.face * forward + lateral * (0.65 * turn.dot(lateral));
         let base = swing.lerp(-incoming * 0.51, run_on);
         if self.contact_physics {
-            let controlled = cmd.act == Act::Pass || plan.is_some_and(|(_, snap)| snap < 2.);
+            let controlled =
+                cmd.act == Act::Pass || self.relayed[i].or(plan).is_some_and(|(_, snap)| snap < 2.);
             self.loaded_axis(i, wish, base, run_on, controlled)
         } else {
             base

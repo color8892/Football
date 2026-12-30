@@ -15,6 +15,8 @@ pub(super) struct Orders {
 struct Buffered {
     act: Act,
     aim: V,
+    // Header target, latched with the release like everything else.
+    head: Option<Aim>,
     charge: f32,
     until: u32,
     pressed: u32,
@@ -132,6 +134,26 @@ impl Orders {
             .then_some((i, k.aim, k.charge))
     }
 
+    /// A header ordered with a centred stick keeps the run and the timing of
+    /// the built-in approach. Full control would cancel both.
+    pub(super) fn kept_header(
+        &self,
+        m: &Match,
+        i: usize,
+        command: Option<Command>,
+        input: Input,
+    ) -> Option<Command> {
+        command
+            .filter(|c| matches!(c.act, Act::Shot | Act::Pass))
+            .filter(|_| m.owner != Some(i) && stick(input.x, input.z) == V::ZERO)
+            .map(|c| Command {
+                across: 0.,
+                ahead: 0.,
+                sprint: false,
+                ..c
+            })
+    }
+
     pub(super) fn command(
         &mut self,
         m: &Match,
@@ -164,6 +186,10 @@ impl Orders {
             self.kick = Some(Buffered {
                 act: input.act,
                 aim: direction,
+                head: input
+                    .aim
+                    .filter(|_| input.act == Act::Shot)
+                    .and_then(|(x, y)| Aim::new(x * m.field.dir(0).z, y)),
                 charge: if input.power.is_finite() {
                     input.power.clamp(0., 1.)
                 } else {
@@ -230,6 +256,7 @@ impl Orders {
                 cmd.mate = mate;
             }
             cmd.act = k.act;
+            cmd.aim = k.head;
             cmd.power = k.power();
             self.windup = cmd.power;
         }
@@ -289,6 +316,79 @@ mod tests {
                 assert_eq!(role, "free");
                 assert!(target.x > 16. && target.z < 0.);
             }
+        }
+    }
+
+    #[test]
+    fn a_header_target_is_latched_at_release_and_kept_apart_from_the_run() {
+        for half in [0, 1] {
+            let mut m = fixture(11);
+            m.field.half = half;
+            m.players[1].pos = V::ZERO;
+            let ball = UP * 2.2;
+            let mut orders = Orders::default();
+            let release = Input {
+                x: -1.,
+                aim: Some((0.8, -0.5)),
+                ..press(Act::Shot)
+            };
+            let cmd = orders.command(&m, ball, 1, release).unwrap();
+            let side = m.field.dir(0).z;
+            assert_eq!(cmd.aim, Aim::new(0.8 * side, -0.5));
+            assert_eq!(cmd.across, -side);
+            // Another run and another aim without a new release.
+            m.tick += 4;
+            let later = Input {
+                x: 1.,
+                aim: Some((-1., 1.)),
+                ..Default::default()
+            };
+            let next = orders.command(&m, ball, 1, later).unwrap();
+            assert_eq!((next.aim, next.across), (cmd.aim, side));
+            // Only a centred stick leaves the run to the built-in approach.
+            assert!(orders.kept_header(&m, 1, Some(next), later).is_none());
+            let kept = orders.kept_header(&m, 1, Some(next), Input::default());
+            let kept = kept.unwrap();
+            assert_eq!((kept.across, kept.ahead, kept.aim), (0., 0., cmd.aim));
+            // Without a target the usual choice remains, also from the run.
+            let mut orders = Orders::default();
+            let plain = orders.command(&m, ball, 1, press(Act::Shot));
+            assert_eq!(plain.unwrap().aim, None);
+            assert!(orders.kept_header(&m, 1, plain, Input::default()).is_some());
+            // With the ball at the feet it is an ordinary shot.
+            m.owner = Some(1);
+            assert!(orders.kept_header(&m, 1, plain, Input::default()).is_none());
+        }
+    }
+
+    #[test]
+    fn a_lay_off_keeps_the_approach_and_its_teammate() {
+        for half in [0, 1] {
+            let mut m = fixture(11);
+            m.field.half = half;
+            m.players[1].pos = V::ZERO;
+            m.players[3].pos = V::X * 6.;
+            let mut orders = Orders::default();
+            let cmd = orders.command(&m, UP * 2.2, 1, press(Act::Pass)).unwrap();
+            let kept = orders.kept_header(&m, 1, Some(cmd), Input::default());
+            let kept = kept.unwrap();
+            assert_eq!((kept.act, kept.mate), (Act::Pass, cmd.mate));
+            assert_eq!((kept.across, kept.ahead), (0., 0.));
+            // A stick still takes over, and other keys always do.
+            let run = Input {
+                x: 1.,
+                ..Default::default()
+            };
+            assert!(orders.kept_header(&m, 1, Some(cmd), run).is_none());
+            let cross = Command {
+                act: Act::Cross,
+                ..cmd
+            };
+            assert!(
+                orders
+                    .kept_header(&m, 1, Some(cross), Input::default())
+                    .is_none()
+            );
         }
     }
 

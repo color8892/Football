@@ -102,6 +102,7 @@ impl Match {
                         hip,
                         face,
                         committed: false,
+                        turns: 0,
                     });
                 }
             }

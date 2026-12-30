@@ -2,7 +2,7 @@
 //! Segment state is never advanced while sampling or rendering.
 use super::*;
 
-#[derive(Default, Debug, PartialEq, Serialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize)]
 pub struct Stats {
     pub limb_contacts: u32,
     pub self_contacts: u32,

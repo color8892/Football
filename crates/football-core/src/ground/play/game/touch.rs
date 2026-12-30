@@ -453,8 +453,10 @@ impl Match {
             // explicit aiming or power order can add the same neck action
             // as a standing header even below the standing height threshold.
             let ordered_dive = self.dive.is_some_and(|d| d.can_head(i, self.tick))
-                && self.pilot[i].is_some_and(|c| {
-                    matches!(c.act, Act::Pass | Act::Shot) || c.power != Power::Usual
+                && self.header_order(i).is_some_and(|c| {
+                    matches!(c.act, Act::Pass | Act::Shot)
+                        || c.power != Power::Usual
+                        || c.aim.is_some()
                 });
             let diving = self.approach_for(i).is_some_and(aerial::Approach::diving);
             let down = self.drives.get(i).is_some_and(active::Drive::down);
@@ -906,7 +908,20 @@ impl Match {
                 "trap" | "dribble" => UP.cross(flat(out)) / R * 0.78,
                 _ => ball.angvel() + arm.cross(impulse) / flight::INERTIA,
             };
+            let turning = ball.angvel();
             ball.set_angvel(spin.clamp_length_max(95.), true);
+            if self.aerial_ai != [0; 2]
+                && let Some(h) = heading.as_mut()
+            {
+                h.impact = Some(heading::Impact {
+                    skin: speed.to_array(),
+                    spin_before: turning.to_array(),
+                    spin_after: ball.angvel().to_array(),
+                    target: self.header_wish(i, p).map(|w| (p + w).to_array()),
+                    relay: self.relay_note(i, p),
+                    late_s: self.header_clock(i).map(|t| t - (1. - first) * DT),
+                });
+            }
             self.data.contacts.push(Contact {
                 tick: self.tick,
                 fraction: first,

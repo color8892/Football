@@ -17,6 +17,8 @@ pub struct Input {
     pub jump: bool,
     pub switch: bool,
     pub power: f32,
+    /// Header target: world x and height, both -1 to 1 across the goalmouth.
+    pub aim: Option<(f32, f32)>,
 }
 
 #[derive(Serialize)]
@@ -129,6 +131,11 @@ impl Session {
         {
             return Err("axes must be in [-1,1] and power in [0,1]");
         }
+        if let Some((x, y)) = input.aim
+            && !((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y))
+        {
+            return Err("aim must be in [-1,1]");
+        }
         let sim = &mut self.sim;
         self.event_start = sim.m.data.events.len();
         self.contact_start = sim.m.data.contacts.len();
@@ -137,6 +144,7 @@ impl Session {
         let v = sim.ball().linvel();
         let m = &mut sim.m;
         m.pilot.fill(None);
+        m.assist.fill(None);
         let picked = self.selection.choose(m, p, v, input.switch);
         self.selected = m
             .strike
@@ -146,7 +154,12 @@ impl Session {
         if m.dead.is_some() || m.halt.is_some() || sim.next.is_some() {
             self.orders = Default::default();
         } else {
-            m.pilot[i] = self.orders.command(m, p, i, input);
+            let command = self.orders.command(m, p, i, input);
+            if let Some(header) = self.orders.kept_header(m, i, command, input) {
+                m.assist[i] = Some(header);
+            } else {
+                m.pilot[i] = command;
+            }
         }
         // Keep the direction from button release throughout the backswing.
         // A new movement sample must not redirect a committed delivery.

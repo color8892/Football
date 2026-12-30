@@ -2,6 +2,7 @@
 //! the actual trajectory after boot contact (including spin and kick error).
 use super::*;
 
+pub(super) mod contest;
 mod intercept;
 mod lane;
 mod shoulder;
@@ -30,6 +31,8 @@ pub(super) struct Approach {
     hip: V,
     face: V,
     committed: bool,
+    /// Changes of mind so far.
+    turns: u8,
 }
 
 // Choose a reachable *side of the skull*, not an outgoing velocity. When
@@ -79,6 +82,12 @@ impl Match {
         let r = self.players[i];
         let d = f.dir(i / f.n);
         let crowded = self.closest(i) < 2.4;
+        if self.aerial(i / f.n, contest::FORECAST)
+            && self.live_cross.is_none_or(|(k, _, _)| k / f.n != i / f.n)
+            && let Some(plan) = self.contest_cross(i, p, v, w)
+        {
+            return Some(plan);
+        }
         // Preserve a manual service through the automatic switch to the
         // receiver. Unrelated pilot commands do not disable AI runs.
         if self.match_tuning
@@ -178,6 +187,7 @@ impl Match {
                     hip,
                     face,
                     committed: false,
+                    turns: 0,
                 });
             }
         }
@@ -249,7 +259,8 @@ impl Approach {
     pub(super) fn steer(self, m: &mut Match, max: f32, capacity: f32) {
         let i = self.attempt.player;
         let left = self.left(m.tick);
-        let direct = ((self.hip - m.players[i].pos) / (left + DT).max(0.07)).clamp_length_max(max);
+        let hip = self.hip + m.contact_shift(i);
+        let direct = ((hip - m.players[i].pos) / (left + DT).max(0.07)).clamp_length_max(max);
         let pace = if m.contact_physics
             && self.attempt.choice == Choice::Jump
             && m.jump[i].is_none()
@@ -260,6 +271,7 @@ impl Approach {
         } else {
             direct
         };
+        let pace = m.contest_pace(i, hip, left, max).unwrap_or(pace);
         let r = &mut m.players[i];
         let face = r.face;
         let air = 0.27 - left;

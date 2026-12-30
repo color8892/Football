@@ -20,6 +20,7 @@ const SHORTCUTS = [
 	["暫停", "Esc", "Start"],
 	["傳球", "J", "A"],
 	["射門", "K", "B"],
+	["頭球瞄準", "Z C ／ V X", "右搖桿"],
 	["傳中", "L", "X"],
 	["長傳", "I", "LB + X"],
 	["直塞", "U", "Y"],
@@ -358,8 +359,9 @@ func _shortcuts(card: Panel) -> void:
 		_bar(card, Rect2(x, 108, 314, 28), UI.RAISED)
 		for j in 3:
 			_text(card, ["操作", "鍵盤", "手把"][j], Rect2(x + [0, 82, 198][j], 108, [82, 116, 116][j], 28), 13, UI.SOFT)
-		for row in 6:
-			var pair: Array = SHORTCUTS[column * 6 + row]
+		var rows := ceili(SHORTCUTS.size() / 2.0)
+		for row in mini(rows, SHORTCUTS.size() - column * rows):
+			var pair: Array = SHORTCUTS[column * rows + row]
 			_text(card, pair[0], Rect2(x, 137 + row*32, 82, 32), 14, SOFT_BLUE)
 			_text(card, pair[1], Rect2(x+82, 137 + row*32, 116, 32), 14)
 			_text(card, pair[2], Rect2(x+198, 137 + row*32, 116, 32), 14)
@@ -383,7 +385,7 @@ func status(message: String) -> void:
 	var paused := mode in ["paused", "暫停", "比賽暫停"]
 	var finished := mode == "finished"
 	var loading := mode == "loading"
-	var height := 456 if paused else (146 if loading else 246)
+	var height := 488 if paused else (146 if loading else 246)
 	var card := _panel(modal, Rect2(302, (720-height)/2.0, 676, height), UI.PANEL)
 	var title := "無法開始比賽"
 	if paused:
@@ -397,7 +399,7 @@ func status(message: String) -> void:
 		_text(card, scoreline, Rect2(24, 54, 628, 44), 28)
 		if paused:
 			_shortcuts(card)
-			_text(card, "按住球路鍵蓄力，放開出球。", Rect2(24, 340, 628, 28), 15, UI.SOFT)
+			_text(card, "按住球路鍵蓄力，放開出球。不推方向，放開射門鍵時按住瞄準，球員會自己搶點。", Rect2(24, 372, 628, 28), 15, UI.SOFT)
 		else:
 			_text(card, "比賽時間   " + clock.text, Rect2(24, 105, 628, 36), 16, UI.SOFT)
 	elif loading:

@@ -14,7 +14,7 @@ pub(super) enum Card {
     Red,
 }
 /// What the referee keeps in the book.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Notes {
     /// Shown when play stops.
     pub due: Vec<(usize, Card)>,

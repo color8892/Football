@@ -4,12 +4,14 @@ use sprint::RUSH;
 use swerve::Swerve;
 mod active;
 mod aerial;
+pub use aerial::contest::{AERIAL_AI, AERIAL_AI_ALL};
 mod air_balance;
 mod ankle;
 mod articulation;
 mod balance;
 mod body;
 mod box_play;
+pub mod branch;
 mod carry_inertia;
 mod combos;
 mod counter;
@@ -43,6 +45,7 @@ use combos::Wall;
 use defence::Defence;
 pub use delivery::CrossStyle;
 use fitness::Fitness;
+pub use heading::Aim;
 use laws::Laws;
 use noise::Noise;
 pub use pilot::{Act, Command, Jump, Power};
@@ -88,6 +91,13 @@ pub struct Options {
     /// A155 transitions, officiating, touches and keeper positioning.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub composure: bool,
+    /// Reads of contested crosses (A191), one bit per part so that each can be
+    /// switched off alone. See `aerial::contest`. Implies composure.
+    #[serde(skip_serializing_if = "zero_bits")]
+    pub aerial_ai: u16,
+    /// Another set for red, so that two settings can meet. Blue keeps the above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aerial_ai_red: Option<u16>,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -129,8 +139,12 @@ impl Stage {
         }
     }
 }
+fn zero_bits(bits: &u16) -> bool {
+    *bits == 0
+}
 impl Options {
     fn physics_modes(mut self) -> Self {
+        self.composure |= self.aerial_ai != 0 || self.aerial_ai_red.is_some_and(|x| x != 0);
         self.realism_pass |= self.composure;
         self.match_tuning |= self.realism_pass;
         self.contact_physics |= self.match_tuning;
@@ -154,6 +168,8 @@ impl Default for Options {
             match_tuning: false,
             realism_pass: false,
             composure: false,
+            aerial_ai: 0,
+            aerial_ai_red: None,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -216,7 +232,7 @@ impl Pitch {
         if self.n == 7 { 13. } else { 20.16 }
     }
 }
-#[derive(Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct Entry {
     pub tick: u32,
     pub kind: &'static str,
@@ -231,7 +247,7 @@ pub struct Entry {
 /// Points for a headed goal. Every other goal, and a penalty in a shootout,
 /// is worth one.
 pub const HEADED: u32 = 2;
-#[derive(Serialize, Default, PartialEq, Debug)]
+#[derive(Serialize, Default, PartialEq, Debug, Clone)]
 pub struct ResultData {
     /// Points, not goals: a headed goal counts twice.
     pub score: [u32; 2],
@@ -245,6 +261,9 @@ pub struct ResultData {
     pub contacts: Vec<Contact>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aerials: Vec<aerial::Attempt>,
+    /// Reads and outcome of every contested cross, with `aerial_ai` only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<aerial::contest::Service>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_crosses: Vec<delivery::Delivery>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -265,7 +284,7 @@ pub struct ResultData {
     pub abandoned: Option<usize>,
 }
 /// What the pressing game produced, per team.
-#[derive(Serialize, Default, PartialEq, Debug)]
+#[derive(Clone, Serialize, Default, PartialEq, Debug)]
 pub struct Mechanics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<active::Stats>,
@@ -422,6 +441,7 @@ pub struct Game {
     pub outcome: ResultData,
     frames: Vec<Sample>,
 }
+#[derive(Clone)]
 struct Match {
     legacy_physics: bool,
     field: Pitch,
@@ -440,6 +460,8 @@ struct Match {
     match_tuning: bool,
     realism_pass: bool,
     composure: bool,
+    // One set for each team.
+    aerial_ai: [u16; 2],
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -449,6 +471,8 @@ struct Match {
     header_read: Option<goalkeeper::HeaderRead>,
     dive: Option<dive::Dive>,
     approach: Option<aerial::Approach>,
+    // Index of the cross being followed in the log.
+    service: Option<usize>,
     recovery: Vec<u32>,
     winded: Vec<bool>,
     // Last pass: through the line, under pressure, cutback.
@@ -514,6 +538,16 @@ struct Match {
     noise: Noise,
     // Orders from outside. Nobody has any in a normal match.
     pilot: Vec<Option<Command>>,
+    // Orders that only bend the built-in tactics.
+    assist: Vec<Option<Command>>,
+    // Header targets, locked shortly before the contact.
+    aims: Vec<Option<Aim>>,
+    // Chosen points for the built-in headers at goal.
+    placed: Vec<Option<V>>,
+    // A point and an effort that replace the whole built-in header plan.
+    relayed: Vec<Option<(V, f32)>>,
+    // Teammate, height and effort of a header that is to be laid off.
+    intent: Vec<Option<heading::Relay>>,
     // What the built-in tactics want, whether or not anybody listens.
     advice: Vec<Command>,
 
@@ -573,6 +607,7 @@ impl Match {
             match_tuning: c.match_tuning,
             realism_pass: c.realism_pass,
             composure: c.composure,
+            aerial_ai: [c.aerial_ai, c.aerial_ai_red.unwrap_or(c.aerial_ai)],
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,
@@ -587,6 +622,7 @@ impl Match {
             },
             dive: None,
             approach: None,
+            service: None,
             recovery: vec![0; 2 * n],
             winded: vec![false; 2 * n],
             delivery: (false, false, false, false),
@@ -660,6 +696,11 @@ impl Match {
             strike: None,
             noise: Noise::new(c.seed),
             pilot: vec![None; 2 * n],
+            assist: vec![None; 2 * n],
+            aims: vec![None; 2 * n],
+            placed: vec![None; 2 * n],
+            relayed: vec![None; 2 * n],
+            intent: vec![None; 2 * n],
             advice: vec![Command::default(); 2 * n],
         }
     }
@@ -1329,6 +1370,8 @@ impl Match {
         }
         let f = self.field;
         self.update_approach();
+        self.refresh_contest(p, v);
+        self.lock_aims();
         self.wind_up();
         self.read_high_ball(p, v);
         if self.tick.is_multiple_of(6) || self.tick == self.since + 1 {
@@ -1389,6 +1432,7 @@ impl Match {
                 continue;
             }
             let able = self.can_jump(i, p);
+            let order = self.jump_order(i);
             let contest_jump = self.challenge_jump(i, p, v);
             let claim = self.intercept_for(i);
             let approach = self.approach_for(i);
@@ -1410,7 +1454,7 @@ impl Match {
             };
             let waiting = self.full_physics && self.waiting_for_header(i);
             let r = &self.players[i];
-            let delta = self.targets[i] - r.pos;
+            let delta = self.targets[i] + self.run_shift(i) - r.pos;
             let gain = if matches!(self.roles[i], "support" | "retreat") && !self.sprint[i] {
                 0.8
             } else {
@@ -1466,7 +1510,6 @@ impl Match {
                 && (1.65..2.45).contains(&(p.y + v.y * dt - 4.905 * dt * dt))
                 && flat(p + v * dt - r.pos - r.vel * dt).length() < 1.4;
             let takeoff = claim.is_some_and(|c| c.lift_off(self.tick)) && self.jump[i].is_none();
-            let order = self.pilot[i].map_or(Jump::Reflex, |c| c.jump);
             if match order {
                 Jump::Reflex => {
                     takeoff
@@ -2310,6 +2353,38 @@ struct Sim {
     extended: bool,
 }
 impl Sim {
+    /// A copy that carries on from this very tick. The two pipelines are
+    /// only workspaces, rebuilt on the next step.
+    fn fork(&self) -> Self {
+        let w = &self.world;
+        Self {
+            c: self.c,
+            m: self.m.clone(),
+            world: PhysicsWorld {
+                gravity: w.gravity,
+                integration_parameters: w.integration_parameters,
+                physics_pipeline: Default::default(),
+                collision_pipeline: Default::default(),
+                islands: w.islands.clone(),
+                broad_phase: w.broad_phase.clone(),
+                narrow_phase: w.narrow_phase.clone(),
+                bodies: w.bodies.clone(),
+                colliders: w.colliders.clone(),
+                impulse_joints: w.impulse_joints.clone(),
+                multibody_joints: w.multibody_joints.clone(),
+                soft_bodies: w.soft_bodies.clone(),
+                ccd_solver: w.ccd_solver.clone(),
+            },
+            id: self.id,
+            old: self.old.clone(),
+            next: self.next,
+            tick: self.tick,
+            half: self.half,
+            end: self.end,
+            regular: self.regular,
+            extended: self.extended,
+        }
+    }
     fn new(c: Options) -> Result<Self, &'static str> {
         let c = c.physics_modes();
         if c.cross_style.is_some() && (!c.full_physics || c.size != 11) {
@@ -2670,6 +2745,8 @@ pub fn excerpt(
     for e in &mut data.events {
         e.tick = e.tick.saturating_sub(first);
     }
+    data.services.retain(|s| s.tick >= first);
+    data.services.iter_mut().for_each(|s| s.shift(first));
     data.aerials.retain(|a| a.tick >= first);
     for a in &mut data.aerials {
         a.tick -= first;

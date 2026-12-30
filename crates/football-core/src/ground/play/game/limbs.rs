@@ -7,13 +7,13 @@ use articulation::Skeleton;
 mod pressure;
 pub(super) use pressure::ground_duel;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     // Reuse storage, not contact history. No warm start through a restart.
     frames: Vec<Frame>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Frame {
     points: [V; 16],
     min: V,
