@@ -5,6 +5,9 @@ mod aim;
 pub use aim::Aim;
 mod neck;
 mod place;
+mod relay;
+pub use relay::Laid;
+pub(super) use relay::Relay;
 mod plan;
 mod transfer;
 
@@ -43,6 +46,9 @@ pub struct Impact {
     /// The point the header was meant for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<[f32; 3]>,
+    /// The teammate of a planned lay-off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<Laid>,
 }
 
 impl Heading {
@@ -145,6 +151,8 @@ impl Match {
         let plan = self.heading_plan(i, ball);
         let target = if let Some(target) = self.aim_point(i, ball) {
             target
+        } else if let Some((target, _)) = self.relayed[i] {
+            target
         } else if let Some((target, _)) = plan {
             target
         } else if cmd.act == Act::Pass && mate != i {
@@ -163,7 +171,8 @@ impl Match {
         let swing = r.face * forward + lateral * (0.65 * turn.dot(lateral));
         let base = swing.lerp(-incoming * 0.51, run_on);
         if self.contact_physics {
-            let controlled = cmd.act == Act::Pass || plan.is_some_and(|(_, snap)| snap < 2.);
+            let controlled =
+                cmd.act == Act::Pass || self.relayed[i].or(plan).is_some_and(|(_, snap)| snap < 2.);
             self.loaded_axis(i, wish, base, run_on, controlled)
         } else {
             base

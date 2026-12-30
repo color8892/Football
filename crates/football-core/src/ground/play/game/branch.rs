@@ -20,6 +20,10 @@ pub enum Target {
     Point(f32, f32),
     /// Another set of `aerial_ai`, from the delivery on.
     Flags(u16),
+    /// Head it to where this teammate will be, at a height and an effort.
+    Mate(usize, f32, f32),
+    /// The usual plan, from the delivery on.
+    Service,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -51,6 +55,13 @@ pub struct Outcome {
     pub next: Option<(usize, &'static str, &'static str)>,
     pub goal: bool,
     pub conceded: bool,
+    /// The chain after the header, as (tick, player, action).
+    pub chain: Vec<(u32, usize, &'static str)>,
+    /// Whether the side has the ball two seconds after the header.
+    pub kept: Option<bool>,
+    /// Teammate and height of a tried lay-off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mate: Option<(usize, f32, f32)>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -106,6 +117,33 @@ impl Match {
 }
 
 impl Match {
+    /// Where teammate `j` can be when a header of player `i` gets there.
+    fn meeting(&self, i: usize, j: usize, effort: f32) -> V {
+        let left = self.header_clock(i).map_or(0., |t| (-t).max(0.));
+        let p = flat(self.sight.0 + self.sight.1 * left);
+        let q = self.players[j];
+        let flight = q.pos.distance(p) / (7. + 0.6 * effort);
+        q.pos + q.vel * (left + flight).min(0.9)
+    }
+
+    /// Every teammate that could be served, at the feet, for a volley and
+    /// for another header.
+    fn mates(&self, i: usize) -> Vec<Target> {
+        let f = self.field;
+        let team = i / f.n;
+        let p = self.players[i].pos;
+        let offside = f.offside(team, p, &self.players);
+        f.ids(team)
+            .skip(1)
+            .filter(|&j| j != i && !f.gone(j) && offside & (1 << j) == 0)
+            .filter(|&j| (2.2..14.).contains(&self.meeting(i, j, 3.).distance(p)))
+            .flat_map(|j| {
+                [(0.3, 1.65), (0.9, 1.65), (1.8, 1.65)]
+                    .map(|(height, effort)| Target::Mate(j, height, effort))
+            })
+            .collect()
+    }
+
     /// A cross on its way to a runner in front of goal, on its first tick.
     fn delivery(&self, i: usize) -> Option<f32> {
         let f = self.field;
@@ -129,21 +167,44 @@ impl Sim {
         let team = i / f.n;
         let d = f.dir(team);
         match target {
-            Target::Usual => {}
+            Target::Usual | Target::Service => {}
             Target::Point(x, y) => {
                 s.m.placed[i] = Some(d * f.z + V::X * (x * 3.35 * d.z) + UP * y);
             }
             Target::Flags(flags) => s.m.aerial_ai = flags,
+            Target::Mate(j, height, effort) => {
+                s.m.intent[i] = Some(heading::Relay {
+                    mate: j,
+                    height,
+                    effort,
+                });
+            }
         }
-        let services = matches!(target, Target::Flags(_));
+        let services = matches!(target, Target::Flags(_) | Target::Service);
         let (score, seen) = (s.m.data.score, s.m.data.contacts.len());
+        let (mut header, mut kept) = (None, None);
         let until = s.tick + (seconds * HZ as f32) as u32;
         while !s.done() && s.tick < until && s.m.data.score == score {
             s.advance();
+            if header.is_none() {
+                let hits = &s.m.data.contacts[seen..];
+                header = hits
+                    .first()
+                    .filter(|c| c.action == "header")
+                    .map(|c| c.tick);
+            }
+            if header.is_some_and(|t| s.tick == t + 2 * HZ) {
+                kept = Some(s.m.owner.unwrap_or(s.m.last) / f.n == team);
+            }
         }
         let mut out = Outcome {
             goal: s.m.data.score[team] > score[team],
             conceded: s.m.data.score[1 - team] > score[1 - team],
+            mate: match target {
+                Target::Mate(j, height, effort) => Some((j, height, effort)),
+                _ => None,
+            },
+            kept,
             ..Default::default()
         };
         let hits = &s.m.data.contacts[seen..];
@@ -167,6 +228,11 @@ impl Sim {
                 target: h.and_then(|h| h.impact).and_then(|x| x.target),
                 line: crossing(p, v, spin, d.z * f.z),
             });
+            out.chain = hits[1..]
+                .iter()
+                .take(8)
+                .map(|c| (c.tick, c.player, c.action))
+                .collect();
             out.next = hits.get(1).map(|c| (c.player, c.part, c.action));
         }
         out
@@ -182,8 +248,13 @@ impl Sim {
         let d = m.field.dir(i / m.field.n);
         // Without a header by this player the target does not matter.
         let mut branches = vec![base.run_branch(i, targets[0], seconds)];
-        if branches[0].header.is_some() || matches!(targets[0], Target::Flags(_)) {
+        if branches[0].header.is_some() || matches!(targets[0], Target::Flags(_) | Target::Service)
+        {
             branches.extend(targets[1..].iter().map(|&t| base.run_branch(i, t, seconds)));
+            if matches!(targets[0], Target::Service) {
+                let mates = base.m.mates(i);
+                branches.extend(mates.iter().map(|&t| base.run_branch(i, t, seconds)));
+            }
         }
         Event {
             tick: self.tick,
@@ -214,7 +285,7 @@ pub fn headers(
     let mut last = vec![None::<u32>; 2 * c.size];
     let mut look = |s: &Sim| {
         for (i, last) in last.iter_mut().enumerate() {
-            let services = matches!(targets[0], Target::Flags(_));
+            let services = matches!(targets[0], Target::Flags(_) | Target::Service);
             let start = if services {
                 s.m.delivery(i)
             } else {

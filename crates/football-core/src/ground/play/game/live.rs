@@ -155,7 +155,7 @@ impl Session {
             self.orders = Default::default();
         } else {
             let command = self.orders.command(m, p, i, input);
-            if let Some(header) = self.orders.header_at_goal(m, i, command, input) {
+            if let Some(header) = self.orders.kept_header(m, i, command, input) {
                 m.assist[i] = Some(header);
             } else {
                 m.pilot[i] = command;

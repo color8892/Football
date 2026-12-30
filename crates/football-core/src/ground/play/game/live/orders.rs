@@ -136,7 +136,7 @@ impl Orders {
 
     /// A header ordered with a centred stick keeps the run and the timing of
     /// the built-in approach. Full control would cancel both.
-    pub(super) fn header_at_goal(
+    pub(super) fn kept_header(
         &self,
         m: &Match,
         i: usize,
@@ -144,7 +144,7 @@ impl Orders {
         input: Input,
     ) -> Option<Command> {
         command
-            .filter(|c| c.act == Act::Shot)
+            .filter(|c| matches!(c.act, Act::Shot | Act::Pass))
             .filter(|_| m.owner != Some(i) && stick(input.x, input.z) == V::ZERO)
             .map(|c| Command {
                 across: 0.,
@@ -346,24 +346,47 @@ mod tests {
             let next = orders.command(&m, ball, 1, later).unwrap();
             assert_eq!((next.aim, next.across), (cmd.aim, side));
             // Only a centred stick leaves the run to the built-in approach.
-            assert!(orders.header_at_goal(&m, 1, Some(next), later).is_none());
-            let kept = orders.header_at_goal(&m, 1, Some(next), Input::default());
+            assert!(orders.kept_header(&m, 1, Some(next), later).is_none());
+            let kept = orders.kept_header(&m, 1, Some(next), Input::default());
             let kept = kept.unwrap();
             assert_eq!((kept.across, kept.ahead, kept.aim), (0., 0., cmd.aim));
             // Without a target the usual choice remains, also from the run.
             let mut orders = Orders::default();
             let plain = orders.command(&m, ball, 1, press(Act::Shot));
             assert_eq!(plain.unwrap().aim, None);
-            assert!(
-                orders
-                    .header_at_goal(&m, 1, plain, Input::default())
-                    .is_some()
-            );
+            assert!(orders.kept_header(&m, 1, plain, Input::default()).is_some());
             // With the ball at the feet it is an ordinary shot.
             m.owner = Some(1);
+            assert!(orders.kept_header(&m, 1, plain, Input::default()).is_none());
+        }
+    }
+
+    #[test]
+    fn a_lay_off_keeps_the_approach_and_its_teammate() {
+        for half in [0, 1] {
+            let mut m = fixture(11);
+            m.field.half = half;
+            m.players[1].pos = V::ZERO;
+            m.players[3].pos = V::X * 6.;
+            let mut orders = Orders::default();
+            let cmd = orders.command(&m, UP * 2.2, 1, press(Act::Pass)).unwrap();
+            let kept = orders.kept_header(&m, 1, Some(cmd), Input::default());
+            let kept = kept.unwrap();
+            assert_eq!((kept.act, kept.mate), (Act::Pass, cmd.mate));
+            assert_eq!((kept.across, kept.ahead), (0., 0.));
+            // A stick still takes over, and other keys always do.
+            let run = Input {
+                x: 1.,
+                ..Default::default()
+            };
+            assert!(orders.kept_header(&m, 1, Some(cmd), run).is_none());
+            let cross = Command {
+                act: Act::Cross,
+                ..cmd
+            };
             assert!(
                 orders
-                    .header_at_goal(&m, 1, plain, Input::default())
+                    .kept_header(&m, 1, Some(cross), Input::default())
                     .is_none()
             );
         }

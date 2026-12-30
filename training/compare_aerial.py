@@ -17,20 +17,24 @@ import football_sim
 from evaluate_headers import run
 
 LEVELS = ("header-3", "header-4")
-# (name, engine flag, scripted A187 option or None)
+# (name, engine flag, scripted A187 option, "a187" for the trained scorer, or None)
 VARIANTS = {"a155": (0, None), "attack_only": (13, None), "defend_only": (16, None),
             "full": (29, None), "no_body": (25, None), "no_takeoff": (21, None),
             "with_runs": (31, None), "keeper": (61, None), "shared": (125, None),
-            "defend_shared": (80, None), "trunk": (189, None), "angle": (317, None), "placed": (829, None), "option67": (0, 67), "option67_defended": (16, 67)}
+            "defend_shared": (80, None), "trunk": (189, None), "angle": (317, None), "placed": (829, None), "relay": (1341, None),
+            "option67": (0, 67), "option67_defended": (16, 67),
+            "a187": (0, "a187"), "a187_defended": (16, "a187")}
 PRIMARY = ("full", "defend_only")
 PAIRS = (PRIMARY, ("full", "a155"), ("attack_only", "a155"), ("defend_only", "a155"),
          ("full", "no_body"), ("full", "no_takeoff"), ("with_runs", "full"),
          ("defend_only", "option67_defended"), ("keeper", "full"), ("shared", "keeper"),
          ("shared", "defend_shared"), ("keeper", "defend_only"),
-         ("trunk", "keeper"), ("angle", "keeper"), ("placed", "keeper"))
+         ("trunk", "keeper"), ("angle", "keeper"), ("placed", "keeper"),
+         ("relay", "angle"), ("angle", "a155"), ("angle", "option67"), ("angle", "option67_defended"),
+         ("angle", "a187"), ("angle", "a187_defended"))
 # Used while choosing the parameters, or published with earlier results.
 SPENT = ((7100000, 7300000), (7600000, 8001000), (8200000, 8202000), (8300000, 8301000), (8600000, 8602000),
-         (8800000, 8802000), (8900000, 8902000))
+         (8800000, 8802000), (8900000, 8902000), (8950000, 8952000))
 
 
 def counts(name, level, args):
@@ -38,7 +42,11 @@ def counts(name, level, args):
     controller = None
     if option is not None:
         from rank_crosses import handler
-        controller = handler(args.count, lambda x: np.full(len(x), option))
+        choose = lambda x: np.full(len(x), option)
+        if option == "a187":
+            from cross_learner import Selector
+            choose = Selector([args.a187]).choose
+        controller = handler(args.count, choose)
     cfg = SimpleNamespace(count=args.count, seed=args.seed, threads=args.threads, device="cpu",
                           only=list(range(1, 11)), seconds=args.seconds, aerial_ai=ai)
     rows, _ = run(cfg, level, None, controller=controller)
@@ -62,11 +70,12 @@ def interval(a, b, draws=5000):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path)
-    p.add_argument("--seed", type=int, default=8950000)
+    p.add_argument("--seed", type=int, default=8960000)
     p.add_argument("--count", type=int, default=960)
     p.add_argument("--seconds", type=int, default=20)
     p.add_argument("--threads", type=int, default=5)
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--a187", type=Path, default=Path("target/a187/colab/ranking/best.pt"), help="trained scorer")
     p.add_argument("--only", help="comma separated variants, to include the pair they need")
     args = p.parse_args()
     if min(args.count, args.threads, args.jobs) < 1 or args.count > 5000:
@@ -74,7 +83,8 @@ def main():
     # Finished pitches restart by themselves with seed + count.
     if any(args.seed < hi and args.seed + 2 * args.count > lo for lo, hi in SPENT):
         p.error("these seeds were already used for tuning or earlier tests")
-    names = args.only.split(",") if args.only else list(VARIANTS)
+    names = args.only.split(",") if args.only else [
+        n for n, (_, o) in VARIANTS.items() if o != "a187" or args.a187.exists()]
     with ThreadPoolExecutor(args.jobs) as pool:
         jobs = {(n, l): pool.submit(counts, n, l, args) for n in names for l in LEVELS}
         data = {n: np.stack([jobs[n, l].result() for l in LEVELS]) for n in names}

@@ -539,6 +539,10 @@ struct Match {
     aims: Vec<Option<Aim>>,
     // Chosen points for the built-in headers at goal.
     placed: Vec<Option<V>>,
+    // A point and an effort that replace the whole built-in header plan.
+    relayed: Vec<Option<(V, f32)>>,
+    // Teammate, height and effort of a header that is to be laid off.
+    intent: Vec<Option<heading::Relay>>,
     // What the built-in tactics want, whether or not anybody listens.
     advice: Vec<Command>,
 
@@ -690,6 +694,8 @@ impl Match {
             assist: vec![None; 2 * n],
             aims: vec![None; 2 * n],
             placed: vec![None; 2 * n],
+            relayed: vec![None; 2 * n],
+            intent: vec![None; 2 * n],
             advice: vec![Command::default(); 2 * n],
         }
     }

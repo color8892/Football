@@ -47,6 +47,7 @@ impl Match {
             }
         }
         self.place_headers();
+        self.relay_headers();
     }
 
     pub(in super::super) fn aim_point(&self, i: usize, p: V) -> Option<V> {

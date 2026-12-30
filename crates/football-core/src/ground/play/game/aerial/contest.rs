@@ -27,11 +27,13 @@ pub(in super::super) const TRUNK: u16 = 128;
 pub(in super::super) const ANGLE: u16 = 256;
 /// Choose the place in the goal for a header at goal in open play.
 pub(in super::super) const PLACE: u16 = 512;
+/// Lay a cross off to a teammate who is better placed to score.
+pub(in super::super) const RELAY: u16 = 1024;
 /// The parts that held up in paired tests. Runs, shared marking and the
 /// trunk swing showed no reliable gain. Placement scores beyond the balance
 /// of a match (A194).
 pub const AERIAL_AI: u16 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER | ANGLE;
-pub const AERIAL_AI_ALL: u16 = AERIAL_AI | RUNS | SHARE | TRUNK | PLACE;
+pub const AERIAL_AI_ALL: u16 = AERIAL_AI | RUNS | SHARE | TRUNK | PLACE | RELAY;
 
 /// Costs are in seconds of delay. Tuned on seeds from 8000000 only.
 const DELAY: f32 = 1.5;
@@ -404,7 +406,11 @@ impl Match {
             // The arc keeps only positions, its direction barely turns here.
             let incoming = flat(drift - v).normalize_or(d);
             let (face, reach) = if self.aerial(ANGLE) {
-                glancing_approach(r, v - drift, drift, d * f.z + UP * 0.9 - p)
+                {
+                    let target =
+                        self.intent[i].map_or(d * f.z + UP * 0.9, |k| self.relay_point(k, p, time));
+                    glancing_approach(r, v - drift, drift, target - p)
+                }
             } else {
                 header_approach(r, incoming, aim)
             };
@@ -536,6 +542,10 @@ impl Match {
                     first: None,
                 });
                 self.note_read(a, p, v);
+                // Without the choice a lay-off tried by an audit stays.
+                if self.aerial(RELAY) {
+                    self.intent[i] = self.choose_relay(i, a.left(self.tick));
+                }
             }
             let ahead = a.left(self.tick);
             let free = !a.committed && self.jump[i].is_none();

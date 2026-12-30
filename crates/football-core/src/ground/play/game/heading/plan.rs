@@ -17,6 +17,9 @@ impl Match {
     }
 
     pub(in super::super) fn heading_plan(&self, i: usize, p: V) -> Option<(V, f32)> {
+        if self.relayed[i].is_some() {
+            return self.relayed[i];
+        }
         if !self.ai_heading(i) || self.assisted_header(i).is_some() {
             return None;
         }

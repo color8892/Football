@@ -833,3 +833,16 @@ accept-a194: accept-a194-core accept-a193
 measure-a194: realism-build
 	$(A171_PY) training/branch_headers.py targets $(A194_DIR)/targets.json
 	$(A171_PY) training/branch_headers.py options $(A194_DIR)/options.json
+
+# A195. Lay-offs with the head: set-up, across the box and to the far post.
+.PHONY: accept-a195-core accept-a195 measure-a195
+A195_RELAY_DIR ?= target/a195b
+
+accept-a195-core: accept-a194-core
+	$(A171_PY) -m unittest discover -s training -p 'test_relay_headers.py'
+
+accept-a195: accept-a195-core accept-a194
+
+# About a minute on 24 cores.
+measure-a195: realism-build
+	$(A171_PY) training/relay_headers.py $(A195_RELAY_DIR)/relays.json

@@ -877,9 +877,10 @@ fn record(
 
 /// Headers at goal of one match, or of practice with `start`, each played on
 /// from the same moment for every target. A target is None for the usual
-/// choice or (across, height at the line). Returns JSON.
+/// choice or (across, height at the line). `mates` tries every teammate
+/// instead. Returns JSON.
 #[pyfunction]
-#[pyo3(signature=(targets,*,seconds,blue,red,seed,aerial_ai,start=None,follow=3.,flags=vec![]))]
+#[pyo3(signature=(targets,*,seconds,blue,red,seed,aerial_ai,start=None,follow=3.,flags=vec![],mates=false))]
 #[allow(clippy::too_many_arguments)]
 fn header_branches(
     py: Python<'_>,
@@ -892,6 +893,7 @@ fn header_branches(
     start: Option<&str>,
     follow: f32,
     flags: Vec<u16>,
+    mates: bool,
 ) -> PyResult<String> {
     use football_core::ground::play::game::branch::{Target, headers};
     let c = Options {
@@ -913,7 +915,9 @@ fn header_branches(
         .map(|t| t.map_or(Target::Usual, |(x, y)| Target::Point(x, y)))
         .collect();
     // Whole behaviours are compared from the delivery instead.
-    let targets = if flags.is_empty() {
+    let targets = if mates {
+        vec![Target::Service]
+    } else if flags.is_empty() {
         targets
     } else {
         flags.into_iter().map(Target::Flags).collect()

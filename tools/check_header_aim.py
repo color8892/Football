@@ -9,10 +9,15 @@ CLI = ["target/release/football-cli", "--match", "11", "--live", "--composure", 
        "--seed", "5"]
 
 
-def talk(lines):
+def talk(lines, cli=CLI):
     text = "\n".join(map(json.dumps, [*lines, {"quit": True}])) + "\n"
-    run = subprocess.run(CLI, input=text, capture_output=True, text=True, check=True, timeout=60)
+    run = subprocess.run(cli, input=text, capture_output=True, text=True, check=True, timeout=60)
     return run.stdout.splitlines()
+
+
+def wing(seed):
+    return [*CLI[:4], "--aerial-ai", "--seconds", "30", "--seed", str(seed),
+            "--wing-start", "right" if seed % 2 else "left"]
 
 
 def cross(job):
@@ -22,11 +27,7 @@ def cross(job):
     lines[8]["action"] = "cross"
     for t in range(30, 120, 15):
         lines[t].update(action="shot", aim_x=aim, aim_y=0)
-    cli = [*CLI[:4], "--aerial-ai", "--seconds", "30", "--seed", str(seed),
-           "--wing-start", "right" if seed % 2 else "left"]
-    text = "\n".join(map(json.dumps, [*lines, {"quit": True}])) + "\n"
-    run = subprocess.run(cli, input=text, capture_output=True, text=True, check=True, timeout=60)
-    states = [json.loads(line) for line in run.stdout.splitlines()]
+    states = [json.loads(line) for line in talk(lines, wing(seed))]
     for state in states:
         for c in state.get("contacts", []):
             if c["action"] == "header" and c["player"] < 11:
@@ -47,6 +48,31 @@ def check_live_aim(count=24):
     return len(turned), statistics.median(turned)
 
 
+def check_live_relay(count=24):
+    """J with a centred stick keeps the run and serves the chosen teammate."""
+    def cross(seed):
+        rows = [{"power": .5} for _ in range(150)]
+        rows[8].update(action="cross", power=.8)
+        for t in range(30, 120, 15):
+            rows[t]["action"] = "pass"
+        seen = {}
+        for row in talk(rows, wing(seed)):
+            for c in json.loads(row).get("contacts", []):
+                seen[c["tick"], c["player"], c["action"]] = c
+        hits = [seen[k] for k in sorted(seen)]
+        for k, c in enumerate(hits):
+            if c["action"] == "header" and c["player"] < 11:
+                relay = (c["heading"].get("impact") or {}).get("relay")
+                return bool(relay), bool(relay and k + 1 < len(hits) and hits[k + 1]["player"] == relay["mate"])
+        return False, False
+
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(cross, range(count)))
+    meant, served = (sum(x) for x in zip(*found))
+    assert meant >= count * 3 // 4 and served >= count // 2, (meant, served)
+    return meant, served
+
+
 def main():
     for line, error in (({"aim_x": 1.5}, "aim must be in [-1,1]"), ({"aim_y": "up"}, "expected number"),
                         ({"aim_z": 0}, "unknown input field"), ({"aim_x": -1, "aim_y": 1}, None)):
@@ -55,7 +81,9 @@ def main():
     old = [{"x": .3, "z": -1, "action": "pass" if t % 40 == 0 else ""} for t in range(400)]
     assert talk(old) == talk([dict(r, aim_x=1, aim_y=-1) for r in old])
     n, angle = check_live_aim()
-    print(f"HEADER AIM OK: old inputs unchanged, {n} live headers turned by {angle:.0f} degrees")
+    meant, served = check_live_relay()
+    print(f"HEADER AIM OK: old inputs unchanged, {n} live headers turned by {angle:.0f} degrees, "
+          f"{served} of {meant} lay-offs reached the teammate")
 
 
 if __name__ == "__main__":

@@ -918,6 +918,7 @@ impl Match {
                     spin_before: turning.to_array(),
                     spin_after: ball.angvel().to_array(),
                     target: self.header_wish(i, p).map(|w| (p + w).to_array()),
+                    relay: self.relay_note(i, p),
                     late_s: self.header_clock(i).map(|t| t - (1. - first) * DT),
                 });
             }
