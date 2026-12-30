@@ -92,7 +92,9 @@ func run():
 	expect(header != null and header.outcome.events[-1].kind=="fulltime","missing completed replay")
 	if header != null:
 		var flags := OS.get_cmdline_user_args()
-		var composure := flags.has("--composure")
+		var aerial: int = game.Library.aerial()
+		expect(int(header.options.get("aerial_ai", 0)) == aerial, "wrong aerial set")
+		var composure := aerial>0 or flags.has("--composure")
 		expect(header.options.get("composure", false) == composure, "wrong composure mode")
 		var realism := composure or flags.has("--realism-pass")
 		expect(header.options.get("realism_pass", false) == realism, "wrong realism mode")
