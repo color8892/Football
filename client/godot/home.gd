@@ -104,6 +104,19 @@ func _ready():
 		b.pressed.connect(choose.bind(k))
 		bar.add_child(b)
 		tabs.append(b)
+	var aerial:=UI.chip("",false)
+	aerial.name="AerialAI"
+	aerial.position=Vector2(1092,66)
+	aerial.size=Vector2(160,34)
+	aerial.tooltip_text="用於即時對戰與傳中練習，兩隊都套用。球員更會搶點，J 回做會頂給指定隊友。"
+	var show_aerial:=func():
+		aerial.text="進階爭頂："+("開" if Library.aerial()>0 else "關")
+		UI.light(aerial,Library.aerial()>0)
+	aerial.pressed.connect(func():
+		Library.picked=0 if Library.aerial()>0 else Library.AERIAL
+		show_aerial.call())
+	show_aerial.call()
+	add_child(aerial)
 	var scroll:=ScrollContainer.new()
 	scroll.position=Vector2(22,116)
 	scroll.size=Vector2(1250,604)

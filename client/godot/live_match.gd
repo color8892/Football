@@ -59,7 +59,11 @@ func start() -> void:
 	var args := PackedStringArray(["--live","--match",str(size),"--seconds",str(seconds),
 		"--seed",str(seed_value),"--blue","wide","--red","balanced"])
 	var flags := OS.get_cmdline_user_args()
-	if flags.has("--composure"):
+	var aerial := Library.aerial()
+	if aerial>0:
+		# Implies --composure and everything below it.
+		args.append_array(["--aerial-ai",str(aerial)])
+	elif flags.has("--composure"):
 		args.append("--composure")
 	elif flags.has("--realism-pass"):
 		args.append("--realism-pass")

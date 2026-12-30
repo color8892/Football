@@ -7,6 +7,19 @@ const UI=preload("res://ui.gd")
 const BOOK="user://library.json"
 static var chosen:=""
 static var book:Dictionary={}
+# The set of aerial reads for live play. Below zero: as given on the command line.
+const AERIAL:=317
+static var picked:=-1
+
+static func aerial()->int:
+	if picked>=0:
+		return picked
+	for flag in OS.get_cmdline_user_args():
+		if flag=="--aerial-ai":
+			return AERIAL
+		if flag.begins_with("--aerial-ai="):
+			return flag.get_slice("=",1).to_int()
+	return 0
 
 static func root()->String:
 	return ProjectSettings.globalize_path("res://").path_join("../..").simplify_path()

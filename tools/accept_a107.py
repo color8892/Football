@@ -296,7 +296,9 @@ def main():
     print("Aerial OK long pass, manual rise, descent and landing")
     hard, after = meet_cross(48, 1.)
     soft, eased = meet_cross(48, .1)
-    off, _ = meet_cross(43, 1.)
+    # The run to the ball stays built in since A193, so only a clearly early
+    # jump still misses the forehead.
+    off, _ = meet_cross(41, 1.)
     check(hard["kind"] == soft["kind"] == "header" and off["kind"] == "block", (hard, soft, off))
     check(math.dist(after, eased) > .35, "heading power ignored")
     print(f"Cross OK manual header, mistimed block, power separates paths by {math.dist(after, eased):.2f} m")
