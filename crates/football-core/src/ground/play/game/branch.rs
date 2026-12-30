@@ -171,7 +171,7 @@ impl Sim {
             Target::Point(x, y) => {
                 s.m.placed[i] = Some(d * f.z + V::X * (x * 3.35 * d.z) + UP * y);
             }
-            Target::Flags(flags) => s.m.aerial_ai = flags,
+            Target::Flags(flags) => s.m.aerial_ai = [flags; 2],
             Target::Mate(j, height, effort) => {
                 s.m.intent[i] = Some(heading::Relay {
                     mate: j,

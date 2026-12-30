@@ -553,7 +553,7 @@ fn the_trunk_swings_towards_the_target_only_when_opted_in() {
             contact_physics: true,
             ..Default::default()
         });
-        m.aerial_ai = flag;
+        m.aerial_ai = [flag; 2];
         m.field.half = 0;
         let d = m.field.dir(0);
         m.players[6] = Runner::new(d * (m.field.z - 5.), d, 0);

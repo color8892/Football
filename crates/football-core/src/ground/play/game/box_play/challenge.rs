@@ -3,7 +3,7 @@
 //! decide whether the ball is won, glanced or missed entirely.
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in super::super) struct Challenge {
     player: usize,
     meet: u32,
@@ -98,7 +98,7 @@ impl Match {
             .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))?;
         // Another runner further along the flight needs a defender as well.
         let second = self
-            .aerial(aerial::contest::SHARE)
+            .aerial(team, aerial::contest::SHARE)
             .then(|| {
                 threats
                     .iter()
@@ -135,7 +135,7 @@ impl Match {
     }
 
     fn pick_challenge(&self, p: V, v: V) -> Option<Challenge> {
-        if self.aerial(aerial::contest::DEFEND) {
+        if self.aerial(1 - self.last / self.field.n, aerial::contest::DEFEND) {
             return self.read_threat(p, v);
         }
         let f = self.field;
@@ -436,6 +436,20 @@ mod tests {
         assert_eq!(m.pick_challenge(p, v).unwrap().player, 13);
         m.players[13].vel *= -1.;
         assert!(m.pick_challenge(p, v).is_none());
+    }
+
+    #[test]
+    fn the_defending_team_reads_with_its_own_set() {
+        let new = aerial::contest::AERIAL_AI;
+        let pick = |sets| {
+            let (mut m, p, v, _) = setup(1., 0, 0.95);
+            m.aerial_ai = sets;
+            m.pick_challenge(p, v)
+        };
+        assert!(pick([new, 0]).is_some());
+        assert_eq!(pick([new, 0]), pick([0, 0]));
+        assert_eq!(pick([0, new]), pick([new, new]));
+        assert_ne!(pick([new, 0]), pick([0, new]));
     }
 
     #[test]

@@ -95,6 +95,9 @@ pub struct Options {
     /// switched off alone. See `aerial::contest`. Implies composure.
     #[serde(skip_serializing_if = "zero_bits")]
     pub aerial_ai: u16,
+    /// Another set for red, so that two settings can meet. Blue keeps the above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aerial_ai_red: Option<u16>,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -141,7 +144,7 @@ fn zero_bits(bits: &u16) -> bool {
 }
 impl Options {
     fn physics_modes(mut self) -> Self {
-        self.composure |= self.aerial_ai != 0;
+        self.composure |= self.aerial_ai != 0 || self.aerial_ai_red.is_some_and(|x| x != 0);
         self.realism_pass |= self.composure;
         self.match_tuning |= self.realism_pass;
         self.contact_physics |= self.match_tuning;
@@ -166,6 +169,7 @@ impl Default for Options {
             realism_pass: false,
             composure: false,
             aerial_ai: 0,
+            aerial_ai_red: None,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -456,7 +460,8 @@ struct Match {
     match_tuning: bool,
     realism_pass: bool,
     composure: bool,
-    aerial_ai: u16,
+    // One set for each team.
+    aerial_ai: [u16; 2],
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     cross_style: Option<CrossStyle>,
@@ -602,7 +607,7 @@ impl Match {
             match_tuning: c.match_tuning,
             realism_pass: c.realism_pass,
             composure: c.composure,
-            aerial_ai: c.aerial_ai,
+            aerial_ai: [c.aerial_ai, c.aerial_ai_red.unwrap_or(c.aerial_ai)],
             live_control: false,
             live_cross: None,
             cross_style: c.cross_style,

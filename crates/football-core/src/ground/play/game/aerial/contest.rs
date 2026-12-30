@@ -197,8 +197,8 @@ impl Service {
 }
 
 impl Match {
-    pub(in super::super) fn aerial(&self, part: u16) -> bool {
-        self.aerial_ai & part != 0
+    pub(in super::super) fn aerial(&self, team: usize, part: u16) -> bool {
+        self.aerial_ai[team] & part != 0
     }
 
     fn reach_of(&self, i: usize) -> Reach {
@@ -389,7 +389,7 @@ impl Match {
             .fold(f32::INFINITY, f32::min);
         let keeper = self.players[(1 - i / f.n) * f.n].pos;
         let claim = self
-            .aerial(KEEPER)
+            .aerial(i / f.n, KEEPER)
             .then(|| self.keeper_first(1 - i / f.n, p, v, w))
             .flatten();
         let body = self.reach_of(i);
@@ -405,7 +405,7 @@ impl Match {
             let drift = ((flat(p) - r.pos) / time).clamp_length_max(body.max);
             // The arc keeps only positions, its direction barely turns here.
             let incoming = flat(drift - v).normalize_or(d);
-            let (face, reach) = if self.aerial(ANGLE) {
+            let (face, reach) = if self.aerial(i / f.n, ANGLE) {
                 {
                     let target =
                         self.intent[i].map_or(d * f.z + UP * 0.9, |k| self.relay_point(k, p, time));
@@ -481,7 +481,12 @@ impl Match {
     /// Ground velocity on the way to a contested contact, `left` seconds
     /// ahead. None keeps the ordinary run.
     pub(super) fn contest_pace(&self, i: usize, hip: V, left: f32, max: f32) -> Option<V> {
-        if !self.aerial(RUNS | BODY) || self.jump[i].is_some() || self.last == i || left < 0.30 {
+        let team = i / self.field.n;
+        if !self.aerial(team, RUNS | BODY)
+            || self.jump[i].is_some()
+            || self.last == i
+            || left < 0.30
+        {
             return None;
         }
         let r = self.players[i];
@@ -493,13 +498,13 @@ impl Match {
             .filter(|&j| !f.gone(j))
             .min_by(|a, b| gap(a).total_cmp(&gap(b)))
             .filter(|j| gap(j) < 3.5 * 3.5)?;
-        if self.aerial(RUNS) && left > 0.6 + 1.3 * hip.distance(r.pos) / max {
+        if self.aerial(team, RUNS) && left > 0.6 + 1.3 * hip.distance(r.pos) / max {
             // Only while there is time to brake, turn and still arrive. The
             // limit falls with `left`, so the run cannot change back.
             let away = (r.pos - hip).normalize_or(-f.dir(i / f.n));
             return Some(((hip + away * 1.5 - r.pos) / 0.35).clamp_length_max(max * 0.6));
         }
-        if !self.aerial(BODY) {
+        if !self.aerial(team, BODY) {
             return None;
         }
         // Hold the side the marker comes from, then step into the contact.
@@ -523,11 +528,14 @@ impl Match {
     /// Read the flight and the opponents again until the last strides, and
     /// keep the record of the service.
     pub(in super::super) fn refresh_contest(&mut self, p: V, v: V) {
-        if !self.aerial(FORECAST) {
+        if self.aerial_ai.iter().all(|x| x & FORECAST == 0) {
             return;
         }
-        if let Some(a) = self.approach {
+        let n = self.field.n;
+        let read = |a: &Approach| self.aerial(a.attempt.player / n, FORECAST);
+        if let Some(a) = self.approach.filter(read) {
             let i = a.attempt.player;
+            let team = i / n;
             // A closed record is not opened again while the runner lands.
             let known = self.data.services.last().map(|s| s.tick);
             if known != Some(a.attempt.tick) {
@@ -543,7 +551,7 @@ impl Match {
                 });
                 self.note_read(a, p, v);
                 // Without the choice a lay-off tried by an audit stays.
-                if self.aerial(RELAY) {
+                if self.aerial(team, RELAY) {
                     self.intent[i] = self.choose_relay(i, a.left(self.tick));
                 }
             }
@@ -558,7 +566,7 @@ impl Match {
                     }
                 }
             } else if free
-                && self.aerial(TAKEOFF)
+                && self.aerial(team, TAKEOFF)
                 && a.jump(self.tick)
                 && !self.worth_jumping(i, p, v, 36)
             {
@@ -670,10 +678,39 @@ mod tests {
         });
         assert!(on.composure && on.contact_physics);
         let (mut m, p, v) = service(1., 0, None);
-        m.aerial_ai = 0;
+        m.aerial_ai = [0; 2];
         m.approach = m.read_cross(9, p, v, V::ZERO);
         m.refresh_contest(p, v);
         assert!(m.data.services.is_empty() && m.service.is_none());
+    }
+
+    #[test]
+    fn each_team_plays_with_its_own_set() {
+        let set = |blue, red| {
+            let m = Match::new(Options {
+                aerial_ai: blue,
+                aerial_ai_red: red,
+                ..Default::default()
+            });
+            (m.composure, m.aerial_ai)
+        };
+        assert_eq!(set(AERIAL_AI, None), (true, [AERIAL_AI; 2]));
+        assert_eq!(set(AERIAL_AI, Some(0)), (true, [AERIAL_AI, 0]));
+        assert_eq!(set(0, Some(AERIAL_AI)), (true, [0, AERIAL_AI]));
+        assert_eq!(set(0, Some(0)), (false, [0, 0]));
+        // The run of blue 9 follows the set of blue, whatever red has.
+        let plan = |sets| {
+            let (mut m, p, v) = service(1., 0, Some((0.3, 0.9)));
+            m.aerial_ai = sets;
+            m.approach = m.read_cross(9, p, v, V::ZERO);
+            m.refresh_contest(p, v);
+            let a = m.approach.unwrap();
+            (a.hip, a.face, a.attempt.meet, m.data.services.len())
+        };
+        let (new, old) = (FORECAST | ANGLE, 0);
+        assert_eq!(plan([new, old]), plan([new, new]));
+        assert_eq!(plan([old, new]), plan([old, old]));
+        assert_ne!(plan([new, old]), plan([old, new]));
     }
 
     #[test]
@@ -814,7 +851,7 @@ mod tests {
     #[test]
     fn a_decoy_run_changes_direction_once_at_most() {
         let (mut m, _, _) = service(1., 0, Some((0.5, 0.8)));
-        m.aerial_ai = AERIAL_AI_ALL;
+        m.aerial_ai = [AERIAL_AI_ALL; 2];
         let hip = m.players[9].pos + m.field.dir(0) * 1.2;
         let mut turns = 0;
         let mut attack = false;

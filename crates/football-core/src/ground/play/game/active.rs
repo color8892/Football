@@ -630,7 +630,7 @@ impl Match {
             let cmd = Input {
                 runner: r,
                 support,
-                swing: if self.aerial(aerial::contest::TRUNK) {
+                swing: if self.aerial(i / self.field.n, aerial::contest::TRUNK) {
                     axis.normalize_or(r.face)
                 } else {
                     r.face

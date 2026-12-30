@@ -910,7 +910,7 @@ impl Match {
             };
             let turning = ball.angvel();
             ball.set_angvel(spin.clamp_length_max(95.), true);
-            if self.aerial_ai != 0
+            if self.aerial_ai != [0; 2]
                 && let Some(h) = heading.as_mut()
             {
                 h.impact = Some(heading::Impact {

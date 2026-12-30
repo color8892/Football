@@ -82,7 +82,7 @@ impl Match {
         let r = self.players[i];
         let d = f.dir(i / f.n);
         let crowded = self.closest(i) < 2.4;
-        if self.aerial(contest::FORECAST)
+        if self.aerial(i / f.n, contest::FORECAST)
             && self.live_cross.is_none_or(|(k, _, _)| k / f.n != i / f.n)
             && let Some(plan) = self.contest_cross(i, p, v, w)
         {

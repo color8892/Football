@@ -20,10 +20,10 @@ const MIDDLE: f32 = -0.03;
 
 impl Match {
     pub(super) fn place_headers(&mut self) {
-        if !self.aerial(aerial::contest::PLACE) {
-            return;
-        }
         for i in 0..self.placed.len() {
+            if !self.aerial(i / self.field.n, aerial::contest::PLACE) {
+                continue;
+            }
             match self.header_clock(i) {
                 None => self.placed[i] = None,
                 Some(t) if t < -aim::LOCK => self.placed[i] = self.place_header(i, -t),

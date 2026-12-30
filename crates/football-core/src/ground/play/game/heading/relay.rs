@@ -67,10 +67,10 @@ impl Match {
     /// Take over ordered lay-offs, keep the target on the moving teammate
     /// and forget it once the header is over.
     pub(super) fn relay_headers(&mut self) {
-        if !self.aerial(aerial::contest::ANGLE) {
-            return;
-        }
         for i in 0..self.intent.len() {
+            if !self.aerial(i / self.field.n, aerial::contest::ANGLE) {
+                continue;
+            }
             let clock = self.header_clock(i);
             let done = self.last == i && self.jump[i].is_none();
             let Some(t) = clock.filter(|_| !done) else {
@@ -104,7 +104,7 @@ impl Match {
     /// Lay the ball off if a teammate is more likely to score than the
     /// runner. `left` seconds remain until the contact.
     pub(in super::super) fn choose_relay(&self, i: usize, left: f32) -> Option<Relay> {
-        if !self.aerial(aerial::contest::RELAY) || !self.ai_heading(i) {
+        if !self.aerial(i / self.field.n, aerial::contest::RELAY) || !self.ai_heading(i) {
             return None;
         }
         let f = self.field;

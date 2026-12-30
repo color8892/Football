@@ -846,3 +846,17 @@ accept-a195: accept-a195-core accept-a194
 # About a minute on 24 cores.
 measure-a195: realism-build
 	$(A171_PY) training/relay_headers.py $(A195_RELAY_DIR)/relays.json
+
+# Two settings of aerial_ai against each other, sides swapped.
+.PHONY: accept-duel measure-duel
+DUEL_DIR ?= target/duel
+DUEL ?= 317 0
+DUEL_SEED ?= 22100
+
+accept-duel: realism-build
+	cargo test --release --locked -p football-core --lib -- game::aerial
+	$(A171_PY) -m unittest discover -s training -p 'test_duel_matches.py'
+
+# 400 full matches. Use a new seed for every new comparison.
+measure-duel: realism-build
+	$(A171_PY) training/duel_matches.py $(DUEL_DIR)/duel-$(DUEL_SEED).json $(DUEL) --seed $(DUEL_SEED)
