@@ -1139,6 +1139,8 @@ impl Match {
                             r.pos + (wish * push + chase + flat(v) * 0.32) / 3.6
                         })
                     }
+                } else if let Some(at) = self.mind_cross(i, p, v) {
+                    ("keeper", at)
                 } else if let Some(duty) = self.box_duty(i, pursuits[team]) {
                     duty
                 } else if let Some(duty) = self.duty(i, drop, &contenders) {

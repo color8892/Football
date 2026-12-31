@@ -29,11 +29,13 @@ pub(in super::super) const ANGLE: u16 = 256;
 pub(in super::super) const PLACE: u16 = 512;
 /// Lay a cross off to a teammate who is better placed to score.
 pub(in super::super) const RELAY: u16 = 1024;
+/// The own keeper covers a cross that nobody meets (A198).
+pub(in super::super) const GUARD: u16 = 2048;
 /// The parts that held up in paired tests. Runs, shared marking and the
 /// trunk swing showed no reliable gain. Placement scores beyond the balance
 /// of a match (A194).
 pub const AERIAL_AI: u16 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER | ANGLE;
-pub const AERIAL_AI_ALL: u16 = AERIAL_AI | RUNS | SHARE | TRUNK | PLACE | RELAY;
+pub const AERIAL_AI_ALL: u16 = AERIAL_AI | RUNS | SHARE | TRUNK | PLACE | RELAY | GUARD;
 
 /// Costs are in seconds of delay. Tuned on seeds from 8000000 only.
 const DELAY: f32 = 1.5;

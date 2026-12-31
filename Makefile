@@ -874,6 +874,20 @@ measure-a196: realism-build
 	wait
 	$(A171_PY) training/compare_winger.py merge "$(A196_DIR)" --name match
 
+# The keeper against crosses that nobody meets (A198). The long comparison
+# needs the winger of A196 and only runs when asked for.
+.PHONY: accept-a198-keeper measure-a198-keeper
+A198_DIR ?= target/a198
+A198_WINGER ?= $(A196_DIR)/winger.pt
+accept-a198-keeper: realism-build
+	cargo test --release --locked -p football-core --lib -- goalkeeper::
+	$(A171_PY) -m unittest discover -s training -p 'test_keeper.py'
+
+measure-a198-keeper: realism-build
+	$(A171_PY) training/compare_keeper.py practice "$(A198_WINGER)" "$(A198_DIR)/practice.json" --seed 9600000 --count 1000 --matches 300
+	$(A171_PY) training/compare_keeper.py match "$(A198_WINGER)" "$(A198_DIR)/match.json" --seed 23200 --matches 60
+	$(A171_PY) training/duel_matches.py "$(A198_DIR)/duel.json" 2365 317 --seed 23300 --count 10
+
 # The switch for aerial reads in Godot, from the home page and the command line.
 .PHONY: accept-live-aerial
 accept-live-aerial: build
