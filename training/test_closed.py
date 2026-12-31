@@ -1,8 +1,11 @@
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -57,6 +60,20 @@ class Shards(unittest.TestCase):
                 report = self.run_it(folder, 50, fail=(1, 3), kill=kill)
                 self.assertGreaterEqual(report["steps"], 50)
                 self.assertTrue(report["failed"])
+
+    def test_a_worker_that_dies_before_the_next_shard_is_handed_out(self):
+        class Dying(ProcessPoolExecutor):
+            left = [3]
+
+            def submit(self, *args, **kwargs):
+                self.left[0] -= 1
+                if self.left[0] == 0:
+                    raise BrokenProcessPool("a worker died")
+                return super().submit(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder, patch("collect_closed.ProcessPoolExecutor", Dying):
+            self.assertGreaterEqual(self.run_it(folder, 50)["steps"], 50)
+            self.assertEqual(Dying.left[0] < 0, True)
 
     def test_other_settings_are_refused(self):
         with tempfile.TemporaryDirectory() as folder:

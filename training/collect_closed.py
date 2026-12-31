@@ -161,13 +161,18 @@ def collect(folder, c, steps, workers, make=make):
         while True:
             # Shards on their way count as an average one, so that few are made in vain.
             mean = total / len(good) if good else 0
+            broken = False
             while len(running) < workers and total + mean * len(running) < steps:
                 k = upcoming()
-                running[pool.submit(make, (str(folder), c, k))] = k
-            if not running:
+                try:
+                    running[pool.submit(make, (str(folder), c, k))] = k
+                except BrokenProcessPool:
+                    # A worker died after the last results were read. This shard never started.
+                    broken = True
+                    break
+            if not running and not broken:
                 break
-            broken = False
-            for done in wait(running, return_when=FIRST_COMPLETED)[0]:
+            for done in wait(running, return_when=FIRST_COMPLETED)[0] if running else ():
                 k = running.pop(done)
                 try:
                     good[k] = done.result()

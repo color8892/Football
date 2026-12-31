@@ -76,6 +76,7 @@ def main():
     p.add_argument("--old", type=Path, required=True)
     p.add_argument("--base-winger", type=Path, required=True)
     p.add_argument("--base-receiver", type=Path, required=True)
+    p.add_argument("--seeds", type=int, nargs="+", default=SEEDS, help="of the networks")
     p.add_argument("--epochs", type=int, default=30)
     p.add_argument("--threads", type=int, default=16)
     args = p.parse_args()
@@ -94,7 +95,7 @@ def main():
         report[side] = dict(situations=dict(new=len(fresh["obs"]), old=len(old["obs"]), val=len(held["obs"])), usual=float(first.mean()))
         for name in DATA:
             train = tensors(fresh if name == "new" else {k: np.concatenate([fresh[k], old[k]]) for k in fresh})
-            nets, runs = zip(*(fit([*train, None], [*val, None], s, args.epochs) for s in SEEDS))
+            nets, runs = zip(*(fit([*train, None], [*val, None], s, args.epochs) for s in args.seeds))
             worths[name] = value(nets, val, held["out"])
             path = args.run / f"{side}-{name}.pt"
             shape, options = kind.kind

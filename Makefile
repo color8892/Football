@@ -964,9 +964,11 @@ measure-a199: realism-build
 # models there is nothing to pack, and the built-in play goes on.
 .PHONY: pair live-pair accept-a202 accept-a203-core accept-a203 measure-a203
 A202_DIR ?= target/a202
-# The pair of A200. PAIR=a197 packs the earlier one.
-PAIR ?= a200
-PAIR_FROM = $(if $(filter a197,$(PAIR)),"$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt","$(or $(A200_DIR),target/a200)/run/winger.pt" "$(or $(A200_DIR),target/a200)/run/receiver.pt")
+# The champion of A201. PAIR=a200 or PAIR=a197 packs an earlier one.
+PAIR ?= a201
+PAIR_DIR_a201 = $(or $(A201_DIR),target/a201)/seed-2
+PAIR_DIR_a200 = $(or $(A200_DIR),target/a200)/run
+PAIR_FROM = $(if $(filter a197,$(PAIR)),"$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt","$(PAIR_DIR_$(PAIR))/winger.pt" "$(PAIR_DIR_$(PAIR))/receiver.pt")
 PAIR_MODELS = $(PAIR_FROM) "$(A202_DIR)/pair.bin"
 pair: realism-build
 	$(A171_PY) training/export_pair.py $(PAIR_MODELS)
@@ -1018,3 +1020,24 @@ measure-a200: $(A200_DIR)/bin/football_sim.so
 	$(A200_PY) training/compare_pool.py practice every "$(A200_DIR)/practice.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 12800000 --count 70 --matches 24
 	$(A200_PY) training/compare_pool.py match every "$(A200_DIR)/match.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 24100 --matches 240
 	$(A200_PY) training/compare_pool.py match every "$(A200_DIR)/again.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 24400 --matches 240
+
+# Three independent repetitions of A200 and earlier versions against each other (A201).
+.PHONY: accept-a201 train-a201 league-a201
+A201_DIR ?= target/a201
+A201_VALIDATE ?= 25800
+A201_TEST ?= 26800
+accept-a201: realism-build
+	$(A171_PY) -m unittest discover -s training -p 'test_league.py'
+
+train-a201: $(A200_DIR)/bin/football_sim.so
+	$(subst python3 -B,,$(A200_PY)) sh training/train_seeds.sh "$(A201_DIR)" "$(A199_DIR)/run" "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt" $(A200_STEPS) $(A200_JOBS)
+
+league-a201: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/league.py validate "$(A201_DIR)/validate.json" --seed $(A201_VALIDATE) --seeds 20 --workers $(A200_JOBS) --old "$(A199_DIR)/run" \
+		--entrant built-in - - --entrant A196 target/a196/direct-goals/winger.pt - \
+		--entrant A197 "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt" \
+		--entrant A198 target/a198/pool/1-winger/winger.pt target/a198/pool/2-receiver/receiver.pt \
+		--entrant "seed 1" "$(A200_DIR)/run/winger.pt" "$(A200_DIR)/run/receiver.pt" \
+		--entrant "seed 2" "$(A201_DIR)/seed-2/winger.pt" "$(A201_DIR)/seed-2/receiver.pt" \
+		--entrant "seed 3" "$(A201_DIR)/seed-3/winger.pt" "$(A201_DIR)/seed-3/receiver.pt"
+	$(A200_PY) training/league.py test "$(A201_DIR)/test.json" --league "$(A201_DIR)/validate.json" --seed $(A201_TEST) --seeds 50 --workers $(A200_JOBS)
