@@ -24,7 +24,9 @@ REWARDS = {"goals": 1.0, "conceded": -1.0, "progress": 0.4, "completed": 0.01,
 WINNING = {**dict.fromkeys(REWARDS, 0.0), "victory": 1.0, "defeat": -1.0}
 # Parts of `aerial_ai`. The recommended set leaves out decoy runs, shared marking and the trunk
 # swing, which showed no reliable gain. Placement scores beyond the balance of a match (A194), lay-offs are A195.
-AERIAL = dict(forecast=1, runs=2, body=4, takeoff=8, defend=16, keeper=32, share=64, trunk=128, angle=256, place=512, relay=1024, guard=2048)
+# The last four are other ways to defend a cross, for opponents (A198).
+AERIAL = dict(forecast=1, runs=2, body=4, takeoff=8, defend=16, keeper=32, share=64, trunk=128, angle=256, place=512, relay=1024, guard=2048,
+              line=4096, bold=8192, fists=16384, lane=32768)
 AERIAL_AI = 317
 NEUTRAL = np.zeros(ACTION, np.float32)
 BUILT_IN = np.array([0, 0, 0, -1, 0, 0, 0], np.float32)
@@ -57,6 +59,7 @@ class FootballEnv:
     the goalmouth a header goes for, from the left (-1) to the right (1) post
     and from the ground (-1) to the bar (1). It is fixed 0.10 s before the
     contact. Zeros leave the choice to the player.
+    `each` gives every match its own `aerial_ai`, `rivals` its own for red alone.
     `victory` and `defeat` come with the last step. With `decide` a draw goes to
     penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.
@@ -66,7 +69,8 @@ class FootballEnv:
                  red="balanced", both=False, seed=1, stride=1, threads=None, rewards=None,
                  decide=False, active_body=False, full_physics=False, cross_style=None,
                  realistic_physics=False, calibrated=False, contact_physics=False,
-                 match_tuning=False, realism_pass=False, composure=False, aerial_ai=0, assist=False, aim=False):
+                 match_tuning=False, realism_pass=False, composure=False, aerial_ai=0, assist=False, aim=False,
+                 each=(), rivals=()):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
@@ -77,7 +81,7 @@ class FootballEnv:
                                         realistic_physics=realistic_physics, calibrated=calibrated,
                                         contact_physics=contact_physics, match_tuning=match_tuning,
                                         realism_pass=realism_pass, composure=composure,
-                                        aerial_ai=aerial_ai, assist=assist, aim=aim)
+                                        aerial_ai=aerial_ai, assist=assist, aim=aim, each=list(each), rivals=list(rivals))
         self.width = ACTION + 3 * bool(aim)
 
     def _step(self, orders):

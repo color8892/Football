@@ -68,10 +68,10 @@ def practice(model, fixed, seed, count, matches, threads):
     return out
 
 
-def season(model, seed, count, threads, seconds, aerial_ai=317, receiver=None):
+def season(model, seed, count, threads, seconds, aerial_ai=317, receiver=None, rivals=()):
     """Points of both teams, services ordered and goals straight from a cross, for every match."""
     env = FootballEnv(count, seconds=seconds, start="kickoff", blue=STYLES[0], red=STYLES[1], seed=seed,
-                      threads=threads, composure=True, aerial_ai=aerial_ai)
+                      threads=threads, composure=True, aerial_ai=aerial_ai, rivals=rivals)
     obs, _ = env.reset()
     orders = np.tile(BUILT_IN, (count, 1, TEAM, 1))
     score, served, open_ = np.zeros((count, 2)), np.zeros(count, int), np.ones(count, bool)

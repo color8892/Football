@@ -135,8 +135,11 @@ impl Match {
 
 /// What became of a cross and of the choice at its end: the results of a
 /// service, then whether the ball reached the runner, whether the runner had
-/// the first touch, and whether a shot or header was on target.
-pub const CHAIN: [&str; 14] = [
+/// the first touch, and whether a shot or header was on target. Then what the
+/// other keeper did with the hands (balls held, fisted away and parried, saves
+/// after such a parry), a goal after a parry or after jumping past the cross,
+/// and the fouls of both teams.
+pub const CHAIN: [&str; 21] = [
     "struck",
     "first",
     "headed",
@@ -151,6 +154,13 @@ pub const CHAIN: [&str; 14] = [
     "arrived",
     "met",
     "on_target",
+    "caught",
+    "fisted",
+    "parried",
+    "saved_again",
+    "keeper_error",
+    "fouls",
+    "fouled",
 ];
 
 /// A copy of a match on its way through one cross.
@@ -166,6 +176,9 @@ pub(in super::super) struct Chain {
     arrived: bool,
     stopped: bool,
     void: bool,
+    fouls: [u32; 2],
+    /// The keeper left the ground for the cross.
+    leapt: bool,
 }
 
 impl Chain {
@@ -186,6 +199,8 @@ impl Chain {
             arrived: false,
             stopped: false,
             void,
+            fouls: data.mechanics.fouls,
+            leapt: false,
         })
     }
 
@@ -209,6 +224,8 @@ impl Chain {
     pub(in super::super) fn follow(&mut self, s: &Sim) {
         let m = &s.m;
         self.stopped = s.next.is_some() || m.dead.is_some() || m.halt.is_some();
+        let k = (1 - self.team()) * m.field.n;
+        self.leapt |= m.jump[k].is_some() && m.high_ball.is_some_and(|c| c.player == k);
         if let Some(i) = self.runner
             && !self.arrived
             && m.last == self.server
@@ -218,8 +235,8 @@ impl Chain {
         }
     }
 
-    pub(in super::super) fn result(&self, s: &Sim) -> [f32; 14] {
-        let mut out = [0.; 14];
+    pub(in super::super) fn result(&self, s: &Sim) -> [f32; CHAIN.len()] {
+        let mut out = [0.; CHAIN.len()];
         if self.void {
             return out;
         }
@@ -243,7 +260,29 @@ impl Chain {
             }
             let met = after.iter().any(|c| c.player / n == team);
             out[10] = f32::from(!met && more > 0);
+            let hands = |c: &&Contact| c.player == (1 - team) * n && c.part.ends_with("glove");
+            let count = |name: &str| {
+                after
+                    .iter()
+                    .filter(hands)
+                    .filter(|c| c.action == name)
+                    .count()
+            };
+            out[14] = count("catch") as f32;
+            out[15] = count("punch") as f32;
+            out[16] = count("parry") as f32;
+            let loose = after.iter().position(|c| hands(&c) && c.action == "parry");
+            if let Some(k) = loose {
+                // Only after somebody of the attack had the ball again.
+                let next = after[k + 1..].iter().skip_while(|c| c.player / n != team);
+                out[17] = f32::from(next.clone().any(|c| hands(&c)));
+            }
+            let missed = self.leapt && !after.iter().any(|c| hands(&c));
+            out[18] = f32::from(more > 0 && (loose.is_some() || missed));
         }
+        let fouls = data.mechanics.fouls;
+        out[19] = (fouls[team] - self.fouls[team]) as f32;
+        out[20] = (fouls[1 - team] - self.fouls[1 - team]) as f32;
         out[5] = f32::from(more > 0);
         out[4] = f32::from(data.shots[team] > self.shots || more > 0);
         out[6] = more as f32;

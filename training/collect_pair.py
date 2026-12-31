@@ -13,6 +13,7 @@ import numpy as np
 from collect_winger import SECONDS, STARTS, situations
 from fit_winger import Receiver, Winger
 from football_env import AERIAL, AERIAL_AI
+from opponents import TRAINING, deal
 from receiver import BLOCK, CHAIN, FINISHES, SERVICES, chains
 from winger import OUTCOMES
 
@@ -20,9 +21,9 @@ SETTINGS = AERIAL_AI | AERIAL["guard"]
 OTHERS = 2
 
 
-def wingers(start, seed, count, threads, tries, receiver, rng):
+def wingers(start, seed, count, threads, tries, receiver, rng, settings=SETTINGS):
     rows = []
-    for env, lanes, obs in situations(start, seed, count, threads, SETTINGS):
+    for env, lanes, obs in situations(start, seed, count, threads, settings):
         mine = np.array([np.r_[-1, rng.choice(len(SERVICES), tries, replace=False)] for _ in lanes])
         jobs = [(int(n), None if k < 0 else SERVICES[k]) for n, m in zip(lanes, mine) for k in m]
         out = chains(env, jobs, SECONDS, receiver)[:, :len(OUTCOMES)]
@@ -30,9 +31,9 @@ def wingers(start, seed, count, threads, tries, receiver, rng):
     return dict(zip(("obs", "option", "out"), (np.concatenate(x) for x in zip(*rows))))
 
 
-def receivers(start, seed, count, threads, winger, rng):
+def receivers(start, seed, count, threads, winger, rng, settings=SETTINGS):
     rows = []
-    for env, lanes, obs in situations(start, seed, count, threads, SETTINGS):
+    for env, lanes, obs in situations(start, seed, count, threads, settings):
         jobs = [(int(n), SERVICES[k]) for n, c in zip(lanes, winger.choose(obs, forced=True))
                 for k in (c, *rng.integers(0, len(SERVICES), OTHERS))]
         for k in range(0, len(jobs), BLOCK):
@@ -59,18 +60,20 @@ def main():
     p.add_argument("--matches", type=int, default=800, help="stretches of 120 s of match play")
     p.add_argument("--tries", type=int, default=24, help="services per situation, besides the built-in play")
     p.add_argument("--threads", type=int, default=22)
+    p.add_argument("--pool", action="store_true", help="many ways to defend instead of one (A198)")
     args = p.parse_args()
     if args.learner == "receiver" and not args.winger:
         p.error("the runner needs a winger")
     args.out.mkdir(parents=True, exist_ok=False)
-    report = dict({k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, aerial_ai=SETTINGS, shards=[])
+    report = dict({k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, aerial_ai=TRAINING if args.pool else SETTINGS, shards=[])
     winger, receiver = args.winger and Winger(args.winger), args.receiver and Receiver(args.receiver)
     for k, start in enumerate(STARTS):
         begin, seed = perf_counter(), args.seed + 20_000 * k
         count = args.matches if start == "match" else args.count
         rng = np.random.default_rng(seed + 1)
-        data = (wingers(start, seed, count, args.threads, args.tries, receiver, rng) if args.learner == "winger"
-                else receivers(start, seed, count, args.threads, winger, rng))
+        settings = deal(TRAINING, count, seed + 2) if args.pool else SETTINGS
+        data = (wingers(start, seed, count, args.threads, args.tries, receiver, rng, settings) if args.learner == "winger"
+                else receivers(start, seed, count, args.threads, winger, rng, settings))
         np.savez_compressed(args.out / f"{start}.npz", **data)
         took, branches = perf_counter() - begin, int(np.prod(data["out"].shape[:2]))
         report["shards"].append(dict(start=start, seed=seed, situations=len(data["obs"]), branches=branches, seconds=took))

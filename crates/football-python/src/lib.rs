@@ -614,7 +614,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None,each=vec![],rivals=vec![]))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -639,7 +639,15 @@ impl Pitches {
         assist: bool,
         aim: bool,
         cross_style: Option<&str>,
+        each: Vec<u16>,
+        rivals: Vec<u16>,
     ) -> PyResult<Self> {
+        if [&each, &rivals]
+            .iter()
+            .any(|x| !x.is_empty() && x.len() != count)
+        {
+            return Err(PyValueError::new_err("one setting per match"));
+        }
         if count == 0 || threads == 0 || stride == 0 {
             return Err(PyValueError::new_err(
                 "count, stride and threads must be positive",
@@ -683,6 +691,8 @@ impl Pitches {
                 seed: seed.wrapping_add(i * stride),
                 blue: blue[i as usize % blue.len()],
                 red: red[i as usize % red.len()],
+                aerial_ai: each.get(i as usize).copied().unwrap_or(aerial_ai),
+                aerial_ai_red: rivals.get(i as usize).copied(),
                 ..base
             })
             .collect();

@@ -39,8 +39,10 @@ impl Match {
         let r = self.players[i];
         let depth = f.z + at.dot(d);
         let base = at - d * 0.27;
-        if !(0.72..=7.5).contains(&depth)
-            || at.x.abs() > 6.7
+        let bold = self.aerial(i / f.n, aerial::contest::BOLD);
+        let (far, wide) = if bold { (10., 9.) } else { (7.5, 6.7) };
+        if !(0.72..=far).contains(&depth)
+            || at.x.abs() > wide
             || !self.handles(i / f.n, at)
             || !reachable(
                 r,
@@ -74,6 +76,7 @@ impl Match {
             // Avoid an exposed wide leap into a striker already under the
             // ball. Close to goal a contested punch can still be necessary.
             if j / f.n != i / f.n
+                && !bold
                 && !defend_post
                 && (depth > 5. || at.x.abs() > 4.)
                 && (other.pos + other.vel * time.min(0.32)).distance(at) < 0.95
@@ -157,6 +160,14 @@ impl Match {
         let here = f.z + r.pos.dot(d);
         let carrier = self.owner.or(self.trial.map(|t| t.0));
         let mut step = self.post(team, p);
+        if carrier.is_some_and(|j| j / f.n != team)
+            && p.x.abs() > 10.
+            && depth < 24.
+            && self.aerial(team, aerial::contest::BOLD)
+        {
+            // Wait for the cross well off the line, open to a direct ball.
+            step = step.max(3.2);
+        }
         let mut x = angle(p, depth, step);
         if self.held || self.routine.is_some() || carrier.is_some_and(|j| j / f.n == team) {
             return ("keeper", d * (step - f.z) + V::X * x);
@@ -352,6 +363,27 @@ mod tests {
             assert_eq!(m.high_ball.is_some(), !blocked);
             assert!(m.data.contacts.is_empty() && m.owner.is_none());
         }
+    }
+
+    #[test]
+    fn one_keeper_stays_on_the_line_and_another_comes_further_out() {
+        use aerial::contest::{BOLD, LINE};
+        let claim = |bits: u16, depth: f32| {
+            let mut m = match_at(11);
+            // Red's own setting; blue's must not matter.
+            m.aerial_ai = [LINE | BOLD, bits];
+            m.players[11].pos = at(&m, 3.2);
+            let at = at(&m, depth);
+            let p = at + V::X * 18. + UP * R;
+            let v = setpiece::launch(p, at + UP * 2.32, 1.5, V::ZERO);
+            m.since = m.tick - 1;
+            m.crossing = Some(1.);
+            m.read_high_ball(p, v);
+            assert!(m.data.contacts.is_empty() && m.owner.is_none());
+            m.high_ball.is_some()
+        };
+        assert_eq!([0, LINE, BOLD].map(|b| claim(b, 5.)), [true, false, true]);
+        assert_eq!([0, LINE, BOLD].map(|b| claim(b, 8.5)), [false, false, true]);
     }
 
     #[test]

@@ -15,11 +15,13 @@ STYLES = ("wide,balanced,press,counter", "balanced,press,wide,counter,balanced")
 
 
 def situations(start, seed, count, threads, aerial_ai=317, steps=1200):
-    """(env, lanes, observations of the players on the ball), once per situation."""
+    """(env, lanes, observations of the players on the ball), once per situation.
+    `aerial_ai` is one setting, or one for every match."""
     match = start == "match"
     rng = np.random.default_rng(seed)
+    each = () if isinstance(aerial_ai, int) else aerial_ai
     env = FootballEnv(count, seconds=150, start="open,attack,defend" if match else start, blue=STYLES[0],
-                      red=STYLES[1], both=match, seed=seed, threads=threads, composure=True, aerial_ai=aerial_ai)
+                      red=STYLES[1], both=match, seed=seed, threads=threads, composure=True, aerial_ai=0 if each else aerial_ai, each=each)
     obs, _ = env.reset()
     orders = np.tile(BUILT_IN, (count, 1 + match, TEAM, 1))
     # Practice gives one situation each, somewhere in the first 1.2 seconds.

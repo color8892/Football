@@ -609,6 +609,7 @@ impl Match {
             } else if j >= 5 {
                 let high = self.contact_physics && p.y >= 1.45;
                 let ready = self.keepers[team].recover <= self.tick;
+                let fists = high_save && self.aerial(team, aerial::contest::FISTS);
                 let k = &self.keepers[team];
                 // Straight at the body, even a firm shot sticks.
                 let central = (p - r.pos).dot(side(r.face)).abs() < 0.26;
@@ -646,7 +647,12 @@ impl Match {
                         hand: speed,
                         normal: n,
                         spin: ball.angvel(),
-                        far_distance: far.distance(p),
+                        // Closed fists leave no second palm behind the ball.
+                        far_distance: if fists {
+                            f32::INFINITY
+                        } else {
+                            far.distance(p)
+                        },
                         support: r.balance * self.data.fitness[i].capacity(),
                     };
                     if high {

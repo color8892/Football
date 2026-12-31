@@ -31,6 +31,7 @@ impl Match {
         if self.legacy_physics
             || self.pilot[i].is_some()
             || f.gone(i)
+            || self.aerial(team, aerial::contest::LINE)
             || self.owner.is_some()
             || self.trial.is_some()
             || self.held

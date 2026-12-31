@@ -117,8 +117,12 @@ impl Match {
             });
             // Goal side, half a step towards the ball.
             let goal = dir * f.z;
-            let spot =
-                at + (goal - at).normalize_or(dir) * 1. + (ball - at).normalize_or_zero() * 0.5;
+            // Or in front of the runner, in the way of the cross.
+            let front = self.aerial(team, aerial::contest::LANE);
+            let (behind, before) = if front { (0.3, 1.3) } else { (1., 0.5) };
+            let spot = at
+                + (goal - at).normalize_or(dir) * behind
+                + (ball - at).normalize_or_zero() * before;
             out.marks[k] = free
                 .iter()
                 .copied()

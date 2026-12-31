@@ -31,10 +31,21 @@ pub(in super::super) const PLACE: u16 = 512;
 pub(in super::super) const RELAY: u16 = 1024;
 /// The own keeper covers a cross that nobody meets (A198).
 pub(in super::super) const GUARD: u16 = 2048;
+/// Other ways to defend a cross, to practise against (A198). They change
+/// where players go and what the hands try, never what a contact does.
+/// The own keeper never leaves the line for a cross.
+pub(in super::super) const LINE: u16 = 4096;
+/// The own keeper also comes for crosses further out and into a crowd.
+pub(in super::super) const BOLD: u16 = 8192;
+/// The own keeper fists a high cross instead of holding it.
+pub(in super::super) const FISTS: u16 = 16384;
+/// Markers stand on the ball side of their runner, in the way of the cross.
+pub(in super::super) const LANE: u16 = 32768;
 /// The parts that held up in paired tests. Runs, shared marking and the
 /// trunk swing showed no reliable gain. Placement scores beyond the balance
 /// of a match (A194).
 pub const AERIAL_AI: u16 = FORECAST | BODY | TAKEOFF | DEFEND | KEEPER | ANGLE;
+/// Everything that helps. The other ways to defend are not part of it.
 pub const AERIAL_AI_ALL: u16 = AERIAL_AI | RUNS | SHARE | TRUNK | PLACE | RELAY | GUARD;
 
 /// Costs are in seconds of delay. Tuned on seeds from 8000000 only.

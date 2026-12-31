@@ -925,3 +925,20 @@ accept-duel: realism-build
 # 400 full matches. Use a new seed for every new comparison.
 measure-duel: realism-build
 	$(A171_PY) training/duel_matches.py $(DUEL_DIR)/duel-$(DUEL_SEED).json $(DUEL) --seed $(DUEL_SEED)
+
+# Winger and runner against many ways to defend a cross (A198). The opponents
+# kept back are only for the comparison after training.
+.PHONY: accept-a198 train-a198 measure-a198
+accept-a198: accept-a198-keeper
+	cargo test --release --locked -p football-core --lib -- game::tests:: delivery::
+	$(A171_PY) -m unittest discover -s training -p 'test_pool.py'
+
+train-a198: realism-build
+	$(subst python3 -B,,$(A171_PY)) training/train_pool.sh "$(A198_DIR)/pool" "$(A197_DIR)/run/4-receiver/receiver.pt"
+
+A198_PAIR = --old-winger "$(A197_DIR)/run/3-winger/winger.pt" --old-receiver "$(A197_DIR)/run/4-receiver/receiver.pt" \
+	--winger "$(A198_DIR)/pool/1-winger/winger.pt" --receiver "$(A198_DIR)/pool/2-receiver/receiver.pt"
+measure-a198: realism-build
+	$(A171_PY) training/compare_pool.py practice held_out "$(A198_DIR)/pool-held-out.json" $(A198_PAIR) --seed 11600000
+	$(A171_PY) training/compare_pool.py match held_out "$(A198_DIR)/pool-match.json" $(A198_PAIR) --seed 23500 --matches 60
+	$(A171_PY) training/compare_pool.py match usual "$(A198_DIR)/pool-usual.json" $(A198_PAIR) --seed 23600 --matches 60
