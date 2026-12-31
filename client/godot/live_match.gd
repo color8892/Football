@@ -54,7 +54,7 @@ func start() -> void:
 	pad.reset()
 	hud.status("loading")
 	var base := Library.root()
-	var exe := base.path_join("target/release/football-cli")
+	var exe := Library.program("football-cli")
 	if not FileAccess.file_exists(exe):
 		fail("找不到本機模擬器。請在專案目錄執行 make build。")
 		return

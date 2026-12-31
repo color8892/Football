@@ -233,7 +233,7 @@ func option(parent:Node,key:String,name:String,options:Array):
 
 func trained()->String:
 	var file:=Library.root().path_join("target/trial2.pt")
-	return file if FileAccess.file_exists(file) and FileAccess.file_exists(Library.root().path_join("target/release/football_sim.so")) else ""
+	return file if FileAccess.file_exists(file) and FileAccess.file_exists(Library.root().path_join("target/release/football_sim."+("pyd" if OS.has_feature("windows") else "so"))) else ""
 
 func build_sheet():
 	sheet=ColorRect.new()
@@ -292,13 +292,13 @@ func start():
 	var tools:=base.path_join("target/release")
 	if picks.blue=="ai":
 		OS.set_environment("PYTHONPATH",tools)
-		steps=[["python3",[base.path_join("training/train.py"),"replay","--device","cpu","--policy",trained(),"--red",picks.red,"--seconds",str(picks.seconds),"--seed",seed,"--out",made]]]
+		steps=[["python" if OS.has_feature("windows") else "python3",[base.path_join("training/train.py"),"replay","--device","cpu","--policy",trained(),"--red",picks.red,"--seconds",str(picks.seconds),"--seed",seed,"--out",made]]]
 	else:
-		steps=[[tools.path_join("football-cli"),["--match","11","--seconds",str(picks.seconds),"--seed",seed,"--blue",picks.blue,"--red",picks.red,
+		steps=[[Library.program("football-cli"),["--match","11","--seconds",str(picks.seconds),"--seed",seed,"--blue",picks.blue,"--red",picks.red,
 			"--blue-shape",str(picks.blue_shape),"--red-shape",str(picks.red_shape),"--replay",made]]]
 	var gait:=base.path_join("target/gait.bin")
-	if FileAccess.file_exists(gait) and FileAccess.file_exists(tools.path_join("football-motion")):
-		steps.append([tools.path_join("football-motion"),[gait,made]])
+	if FileAccess.file_exists(gait) and FileAccess.file_exists(Library.program("football-motion")):
+		steps.append([Library.program("football-motion"),[gait,made]])
 	go.disabled=true
 	go.text="正在踢比賽…"
 	next_step()

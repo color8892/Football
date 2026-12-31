@@ -65,6 +65,10 @@ static func dribble()->bool:
 			return true
 	return false
 
+# A program built by cargo. Windows adds .exe.
+static func program(name:String)->String:
+	return root().path_join("target/release").path_join(name+(".exe" if OS.has_feature("windows") else ""))
+
 static func root()->String:
 	return ProjectSettings.globalize_path("res://").path_join("../..").simplify_path()
 
