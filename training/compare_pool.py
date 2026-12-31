@@ -15,7 +15,7 @@ from opponents import BASE, HELD_OUT, TRAINING, deal
 from receiver import CHAIN, SERVICES, chains
 
 PAIRS = ("before", "pool")
-POOLS = dict(usual=dict(usual=BASE), training=TRAINING, held_out=HELD_OUT)
+POOLS = dict(usual=dict(usual=BASE), training=TRAINING, held_out=HELD_OUT, every={**TRAINING, **HELD_OUT})
 SHOWN = CHAIN[:8] + CHAIN[10:]
 
 

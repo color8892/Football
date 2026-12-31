@@ -960,11 +960,14 @@ measure-a199: realism-build
 	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/match.json" $(A199_PAIR) --seed 23700 --matches 60
 	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/again.json" $(A199_PAIR) --seed 23800 --matches 120 --groups before none won
 
-# The trained winger and runner in live matches (A202, A203). Without the model
-# of A197 there is nothing to pack, and the built-in play goes on.
+# The trained winger and runner in live matches (A202, A203). Without trained
+# models there is nothing to pack, and the built-in play goes on.
 .PHONY: pair live-pair accept-a202 accept-a203-core accept-a203 measure-a203
 A202_DIR ?= target/a202
-PAIR_MODELS = "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt" "$(A202_DIR)/pair.bin"
+# The pair of A200. PAIR=a197 packs the earlier one.
+PAIR ?= a200
+PAIR_FROM = $(if $(filter a197,$(PAIR)),"$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt","$(or $(A200_DIR),target/a200)/run/winger.pt" "$(or $(A200_DIR),target/a200)/run/receiver.pt")
+PAIR_MODELS = $(PAIR_FROM) "$(A202_DIR)/pair.bin"
 pair: realism-build
 	$(A171_PY) training/export_pair.py $(PAIR_MODELS)
 
@@ -985,3 +988,33 @@ accept-a203: accept-a203-core
 
 measure-a203: pair
 	python3 -B tools/live_pair_cases.py "$(A202_DIR)/pair.bin" target/a203 --replays
+
+# Ten million steps of whole matches in shards that can be resumed (A200).
+# Long runs start only by name. The game is frozen so that a rebuild does not mix.
+.PHONY: accept-a200 bench-a200 train-a200 measure-a200
+A200_DIR ?= target/a200
+A200_STEPS ?= 10000000
+A200_JOBS ?= 22
+A200_PY = PYTHONPATH=$(A200_DIR)/bin python3 -B
+A200_PAIR = --winger "$(A197_DIR)/run/3-winger/winger.pt" --receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+A200_OLD = --old-winger "$(A197_DIR)/run/3-winger/winger.pt" --old-receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+$(A200_DIR)/bin/football_sim.so:
+	$(MAKE) realism-build
+	mkdir -p $(A200_DIR)/bin
+	cp target/release/football_sim.so $@
+
+accept-a200: realism-build
+	$(A171_PY) -m unittest discover -s training -p 'test_closed.py'
+
+bench-a200: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/bench_closed.py --workers 1 12 $(A200_JOBS)
+
+train-a200: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/collect_closed.py "$(A200_DIR)/run/train" $(A200_PAIR) --steps $(A200_STEPS) --seed 12600000 --workers $(A200_JOBS)
+	$(A200_PY) training/collect_closed.py "$(A200_DIR)/run/val" $(A200_PAIR) --steps 1000000 --seed 12700000 --workers $(A200_JOBS)
+	$(A200_PY) training/fit_closed.py "$(A200_DIR)/run" --old "$(A199_DIR)/run" --base-winger "$(A197_DIR)/run/3-winger/winger.pt" --base-receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+
+measure-a200: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/compare_pool.py practice every "$(A200_DIR)/practice.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 12800000 --count 70 --matches 24
+	$(A200_PY) training/compare_pool.py match every "$(A200_DIR)/match.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 24100 --matches 240
+	$(A200_PY) training/compare_pool.py match every "$(A200_DIR)/again.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 24400 --matches 240
