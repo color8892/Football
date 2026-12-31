@@ -138,8 +138,11 @@ impl Match {
 /// the first touch, and whether a shot or header was on target. Then what the
 /// other keeper did with the hands (balls held, fisted away and parried, saves
 /// after such a parry), a goal after a parry or after jumping past the cross,
-/// and the fouls of both teams.
-pub const CHAIN: [&str; 21] = [
+/// and the fouls of both teams. Last the first second ball after the cross (A199):
+/// won by the attack or by the defence, kept for two seconds by the attack,
+/// shots and points of the attack after winning it, and shots of the defence
+/// after it. Later second balls of the same cross do not count again.
+pub const CHAIN: [&str; 27] = [
     "struck",
     "first",
     "headed",
@@ -161,7 +164,25 @@ pub const CHAIN: [&str; 21] = [
     "keeper_error",
     "fouls",
     "fouled",
+    "regained",
+    "cleared",
+    "kept_on",
+    "again",
+    "again_points",
+    "answered",
 ];
+
+/// Who came out of the first scramble with the ball.
+#[derive(Clone, Copy)]
+struct Second {
+    team: usize,
+    tick: u32,
+    shots: [u32; 2],
+    /// Nobody else has controlled the ball since.
+    own: bool,
+}
+/// Time the ball has to stay with a team to count as kept.
+const KEPT: u32 = 2 * HZ;
 
 /// A copy of a match on its way through one cross.
 #[derive(Clone)]
@@ -179,6 +200,9 @@ pub(in super::super) struct Chain {
     fouls: [u32; 2],
     /// The keeper left the ground for the cross.
     leapt: bool,
+    events: usize,
+    second: Option<Second>,
+    kept: bool,
 }
 
 impl Chain {
@@ -201,6 +225,9 @@ impl Chain {
             void,
             fouls: data.mechanics.fouls,
             leapt: false,
+            events: data.events.len(),
+            second: None,
+            kept: false,
         })
     }
 
@@ -226,12 +253,37 @@ impl Chain {
         self.stopped = s.next.is_some() || m.dead.is_some() || m.halt.is_some();
         let k = (1 - self.team()) * m.field.n;
         self.leapt |= m.jump[k].is_some() && m.high_ball.is_some_and(|c| c.player == k);
+        self.follow_second(m);
         if let Some(i) = self.runner
             && !self.arrived
             && m.last == self.server
         {
             let p = s.ball().translation();
             self.arrived = p.y < 2.5 && flat(p).distance(m.players[i].pos) < 1.;
+        }
+    }
+
+    fn follow_second(&mut self, m: &Match) {
+        let data = &m.data;
+        if let Some(s) = &mut self.second {
+            s.own &= m.control == Some(s.team);
+            self.kept |= s.own && !self.stopped && m.tick == s.tick + KEPT;
+            return;
+        }
+        let from = std::mem::replace(&mut self.events, data.events.len());
+        let Some(e) = data.events[from..].iter().find(|e| e.kind == "second_ball") else {
+            return;
+        };
+        let struck = data.contacts[self.contacts..]
+            .iter()
+            .any(|c| c.player == self.server && matches!(c.action, "cross" | "cutback"));
+        if struck {
+            self.second = Some(Second {
+                team: e.team,
+                tick: m.tick,
+                shots: data.shots,
+                own: true,
+            });
         }
     }
 
@@ -281,6 +333,17 @@ impl Chain {
             out[18] = f32::from(more > 0 && (loose.is_some() || missed));
         }
         let fouls = data.mechanics.fouls;
+        if let Some(s) = self.second {
+            let mine = s.team == team;
+            // A goal ends the wait.
+            let kept = self.kept || s.own && data.score[team] > self.score[team];
+            out[21] = f32::from(mine);
+            out[22] = f32::from(!mine);
+            out[23] = f32::from(mine && kept);
+            out[24] = f32::from(mine && (data.shots[team] > s.shots[team] || more > 0));
+            out[25] = if mine { more as f32 } else { 0. };
+            out[26] = f32::from(data.shots[1 - team] > s.shots[1 - team]);
+        }
         out[19] = (fouls[team] - self.fouls[team]) as f32;
         out[20] = (fouls[1 - team] - self.fouls[1 - team]) as f32;
         out[5] = f32::from(more > 0);

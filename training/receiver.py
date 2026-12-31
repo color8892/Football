@@ -15,6 +15,8 @@ GOALS = ("usual", "near low", "near high", "far low", "far high", "teammate")
 FINISHES = tuple(product(range(3), range(6)))
 USUAL = FINISHES.index((1, 0))
 HEADS = ("met", "on_target", "goal", "headed_goal", "conceded")
+# Also foreseen by models that know about the second ball (A199).
+SECOND = ("regained", "kept_on")
 FEEL, WISH = 54, 14
 POST = 2.5
 # Copies held at the same time.
@@ -71,6 +73,10 @@ def results(out):
                     -1).astype(np.float32)
 
 
+def second(out):
+    return np.stack([out[..., CHAIN.index(k)] for k in SECOND], -1).astype(np.float32)
+
+
 def chains(env, jobs, seconds, receiver=None):
     """Play (match, service) on, the runner choosing by the model or as usual: [job, len(CHAIN)]."""
     done = []
@@ -88,5 +94,5 @@ def chains(env, jobs, seconds, receiver=None):
     return np.concatenate(done)
 
 
-__all__ = ["CHAIN", "FEEL", "FINISHES", "GOALS", "HEADS", "SERVICES", "USUAL", "WHEN", "WISH", "chains", "feel",
-           "results", "wishes"]
+__all__ = ["CHAIN", "FEEL", "FINISHES", "GOALS", "HEADS", "SECOND", "SERVICES", "USUAL", "WHEN", "WISH", "chains", "feel",
+           "results", "second", "wishes"]

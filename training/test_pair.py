@@ -89,7 +89,7 @@ class TestPair(unittest.TestCase):
             out = chains(env, [(int(n), SERVICES[SERVICE]) for n in lanes], 6., model)
             self.assertEqual(out.shape, (len(lanes), len(CHAIN)))
             self.assertEqual(results(out).shape, (len(lanes), len(HEADS)))
-            self.assertEqual(wingers("wing-2", 9192500, 6, 4, 3, model, rng)["out"].shape[1:], (4, len(OUTCOMES)))
+            self.assertEqual(wingers("wing-2", 9192500, 6, 4, 3, model, rng)["out"].shape[1:], (4, len(CHAIN)))
             torch.save(dict(saved, shape=[FEEL + 1, WISH, len(HEADS)]), path)
             with self.assertRaises(ValueError):
                 Receiver(path)

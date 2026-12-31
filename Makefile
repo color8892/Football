@@ -942,3 +942,20 @@ measure-a198: realism-build
 	$(A171_PY) training/compare_pool.py practice held_out "$(A198_DIR)/pool-held-out.json" $(A198_PAIR) --seed 11600000
 	$(A171_PY) training/compare_pool.py match held_out "$(A198_DIR)/pool-match.json" $(A198_PAIR) --seed 23500 --matches 60
 	$(A171_PY) training/compare_pool.py match usual "$(A198_DIR)/pool-usual.json" $(A198_PAIR) --seed 23600 --matches 60
+
+# What follows the first contact, with three rewards for the second ball (A199).
+.PHONY: accept-a199 train-a199 measure-a199
+A199_DIR ?= target/a199
+A199_PAIR = --winger "$(A197_DIR)/run/3-winger/winger.pt" --receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+accept-a199: realism-build
+	cargo test --release --locked -p football-core --lib -- delivery:: box_play:: game::env
+	$(A171_PY) -m unittest discover -s training -p 'test_second.py'
+	$(A171_PY) -m unittest discover -s training -p 'test_pair.py'
+
+train-a199: realism-build
+	$(subst python3 -B,,$(A171_PY)) training/train_second.sh "$(A199_DIR)/run" "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt"
+
+measure-a199: realism-build
+	$(A171_PY) training/compare_second.py practice "$(A199_DIR)/run" "$(A199_DIR)/practice.json" $(A199_PAIR) --seed 12200000
+	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/match.json" $(A199_PAIR) --seed 23700 --matches 60
+	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/again.json" $(A199_PAIR) --seed 23800 --matches 120 --groups before none won
