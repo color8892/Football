@@ -117,6 +117,23 @@ func _ready():
 		show_aerial.call())
 	show_aerial.call()
 	add_child(aerial)
+	var pair:=UI.chip("",false)
+	pair.name="PairAI"
+	pair.position=Vector2(922,66)
+	pair.size=Vector2(160,34)
+	var show_pair:=func():
+		pair.text="AI 傳中："+("開" if Library.pair() else "關")
+		UI.light(pair,Library.pair())
+	pair.pressed.connect(func():
+		Library.paired=0 if Library.pair() else 1
+		show_pair.call())
+	pair.tooltip_text="實驗功能，用於即時對戰與傳中練習。對手照訓練過的模型傳中與搶點。你傳中後放開按鍵，隊友也會照模型接應；一按鍵就由你控制。比賽中按 F3 看決策。"
+	pair.disabled=not FileAccess.file_exists(Library.pair_file())
+	if pair.disabled:
+		Library.paired=0
+		pair.tooltip_text="找不到模型。請先在專案目錄執行 make pair。"
+	show_pair.call()
+	add_child(pair)
 	var scroll:=ScrollContainer.new()
 	scroll.position=Vector2(22,116)
 	scroll.size=Vector2(1250,604)

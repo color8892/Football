@@ -959,3 +959,29 @@ measure-a199: realism-build
 	$(A171_PY) training/compare_second.py practice "$(A199_DIR)/run" "$(A199_DIR)/practice.json" $(A199_PAIR) --seed 12200000
 	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/match.json" $(A199_PAIR) --seed 23700 --matches 60
 	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/again.json" $(A199_PAIR) --seed 23800 --matches 120 --groups before none won
+
+# The trained winger and runner in live matches (A202, A203). Without the model
+# of A197 there is nothing to pack, and the built-in play goes on.
+.PHONY: pair live-pair accept-a202 accept-a203-core accept-a203 measure-a203
+A202_DIR ?= target/a202
+PAIR_MODELS = "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt" "$(A202_DIR)/pair.bin"
+pair: realism-build
+	$(A171_PY) training/export_pair.py $(PAIR_MODELS)
+
+live-pair: pair
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- --pair="$(CURDIR)/$(A202_DIR)/pair.bin" --aerial-ai
+
+accept-a202: pair
+	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery::
+	$(A171_PY) -m unittest discover -s training -p 'test_live_pair.py'
+	$(A171_PY) training/check_live_pair.py $(PAIR_MODELS) "$(A199_DIR)/run/winger/val" "$(A199_DIR)/run/receiver/val" --out "$(A202_DIR)/check.json"
+
+accept-a203-core: accept-a202
+
+accept-a203: accept-a203-core
+	$(call PHYSICAL_CHECK,check_live_pair)
+	$(call PHYSICAL_CHECK,check_live_match) --pair --aerial-ai=317
+	$(call PHYSICAL_CHECK,check_live_match)
+
+measure-a203: pair
+	python3 -B tools/live_pair_cases.py "$(A202_DIR)/pair.bin" target/a203 --replays

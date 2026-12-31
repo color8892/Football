@@ -3,9 +3,11 @@
 use super::*;
 
 mod orders;
+mod pair;
 mod selection;
 mod wing;
 
+pub use pair::Learned;
 pub use wing::Wing;
 pub(super) use wing::{KICKER, SHAPE};
 
@@ -38,6 +40,8 @@ pub struct State<'a> {
     contacts: &'a [Contact],
     #[serde(skip_serializing_if = "<[box_play::Pursuit]>::is_empty")]
     pursuits: &'a [box_play::Pursuit],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pair: Option<pair::Report>,
 }
 
 pub struct Session {
@@ -50,6 +54,7 @@ pub struct Session {
     pursuit_start: usize,
     record: bool,
     frames: Vec<Sample>,
+    learned: Option<Learned>,
 }
 
 impl Session {
@@ -89,7 +94,13 @@ impl Session {
             contact_start: 0,
             pursuit_start: 0,
             record,
+            learned: None,
         })
+    }
+
+    /// Let a trained winger and runner order crosses in this match.
+    pub fn learn(&mut self, learned: Learned) {
+        self.learned = Some(learned);
     }
 
     pub fn state(&self) -> State<'_> {
@@ -115,6 +126,7 @@ impl Session {
             } else {
                 &[]
             },
+            pair: self.learned.as_ref().map(|l| l.report(&self.sim)),
         }
     }
 
@@ -155,6 +167,10 @@ impl Session {
         if m.dead.is_some() || m.halt.is_some() || sim.next.is_some() {
             self.orders = Default::default();
         } else {
+            let input = match &mut self.learned {
+                Some(learned) => learned.let_go(m, i, input),
+                None => input,
+            };
             let command = self.orders.command(m, p, i, input);
             if let Some(header) = self.orders.kept_header(m, i, command, input) {
                 m.assist[i] = Some(header);
@@ -169,6 +185,9 @@ impl Session {
             .is_some_and(|(id, plan, _)| id == i && plan.kind == "cross")
         {
             m.live_cross = self.orders.cross(i, m.pilot[i]);
+        }
+        if let Some(learned) = &mut self.learned {
+            learned.decide(sim, i);
         }
         for _ in 0..4 {
             sim.advance();

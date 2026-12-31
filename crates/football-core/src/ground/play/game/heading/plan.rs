@@ -13,7 +13,9 @@ impl Match {
     }
 
     pub(in super::super) fn ai_heading(&self, i: usize) -> bool {
-        self.open_header(i) && (!self.live_control || i >= self.field.n) && self.pilot[i].is_none()
+        self.open_header(i)
+            && (!self.live_control || i >= self.field.n || self.finish_of(i).is_some())
+            && self.pilot[i].is_none()
     }
 
     pub(in super::super) fn heading_plan(&self, i: usize, p: V) -> Option<(V, f32)> {

@@ -162,6 +162,10 @@ struct Args {
     /// Begin in possession on the left or right wing (live 11v11).
     #[arg(long, requires = "live", conflicts_with = "red_starts", value_parser = ["left", "right"])]
     wing_start: Option<String>,
+    /// Trained winger and runner for live play, from training/export_pair.py.
+    /// Needs --composure. The built-in play goes on without a usable file.
+    #[arg(long, requires = "live")]
+    pair: Option<PathBuf>,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
     #[arg(long, requires = "size")]
     cross_style: Option<String>,
@@ -303,7 +307,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             benched: args.benched.iter().fold(0, |mask, i| mask | 1 << i),
         };
         if args.live {
-            return crate::live::run(options, args.replay, args.wing_start.as_deref());
+            return crate::live::run(
+                options,
+                args.replay,
+                args.wing_start.as_deref(),
+                args.pair.as_deref(),
+            );
         }
         let books = [book.clone(), book];
         let game = match args.from {

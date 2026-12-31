@@ -88,7 +88,20 @@ impl Match {
         true
     }
 
-    fn finish_of(&self, i: usize) -> Option<Told> {
+    /// A person takes this player over, so the order is off.
+    pub(in super::super) fn untell(&mut self, i: usize) -> bool {
+        let told = self.finish_of(i);
+        if let Some(t) = told {
+            self.told = None;
+            self.placed[i] = None;
+            if t.finish.goal == Goal::Mate {
+                self.intent[i] = None;
+            }
+        }
+        told.is_some()
+    }
+
+    pub(in super::super) fn finish_of(&self, i: usize) -> Option<Told> {
         self.told.filter(|t| t.player == i)
     }
 

@@ -1,13 +1,14 @@
 //! A request advances the match once. No simulation clock runs while paused.
 use football_core::ground::play::game::{
     Act, Options,
-    live::{Input, Session, Wing},
+    delivery::policy::Pair,
+    live::{Input, Learned, Session, Wing},
 };
 use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{self, BufRead, BufWriter, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 fn parse(line: &str) -> Result<Option<Input>, &'static str> {
@@ -71,6 +72,7 @@ pub fn run(
     c: Options,
     path: Option<PathBuf>,
     wing: Option<&str>,
+    pair: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let side = match wing {
         Some("left") => Some(Wing::Left),
@@ -79,6 +81,13 @@ pub fn run(
         _ => return Err("expected left or right wing".into()),
     };
     let mut session = Session::start(c, path.is_some(), side)?;
+    if let Some(file) = pair {
+        // A bad file must not keep anybody from playing.
+        let model = std::fs::read(file)
+            .map_err(|_| "the model file is missing".to_string())
+            .and_then(|raw| Pair::read(&raw).map_err(str::to_string));
+        session.learn(Learned::new(model));
+    }
     let mut out = BufWriter::new(io::stdout().lock());
     let mut lines = io::stdin().lock().lines();
     let mut error = None;

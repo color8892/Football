@@ -441,6 +441,7 @@ fn map_plays<T: Send>(
 fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Pitches>()?;
     m.add_class::<Trials>()?;
+    m.add_class::<LivePair>()?;
     m.add_function(wrap_pyfunction!(record, m)?)?;
     m.add_function(wrap_pyfunction!(header_branches, m)?)?;
     m.add_function(wrap_pyfunction!(penalties, m)?)?;
@@ -533,6 +534,58 @@ fn numbers(b: &[u8]) -> Vec<f32> {
 fn floats<'py>(py: Python<'py>, v: &[f32]) -> Bound<'py, PyBytes> {
     let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_ne_bytes()).collect();
     PyBytes::new(py, &bytes)
+}
+/// The winger and runner exactly as a live match uses them (A202).
+#[pyclass]
+struct LivePair(football_core::ground::play::game::delivery::policy::Pair);
+#[pymethods]
+impl LivePair {
+    #[new]
+    fn new(raw: &[u8]) -> PyResult<Self> {
+        football_core::ground::play::game::delivery::policy::Pair::read(raw)
+            .map(Self)
+            .map_err(PyValueError::new_err)
+    }
+    /// For every observation the value of each choice, the choice taken (-1
+    /// for the usual play) and the seconds needed.
+    fn choose<'py>(
+        &self,
+        py: Python<'py>,
+        kind: &str,
+        obs: &[u8],
+    ) -> PyResult<(Bound<'py, PyBytes>, Vec<i32>, Vec<f64>)> {
+        let numbers: Vec<f32> = obs
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_ne_bytes(*b))
+            .collect();
+        let broken = |_| PyValueError::new_err("broken view or forecast");
+        let (mut values, mut taken, mut time) = (vec![], vec![], vec![]);
+        for row in numbers.chunks(env::OBS) {
+            let start = std::time::Instant::now();
+            let k = match kind {
+                "serve" => self
+                    .0
+                    .serve(row)
+                    .map_err(broken)?
+                    .map_or(-1, |x| x.0 as i32),
+                "finish" => self.0.finish(row).map_err(broken)?.0 as i32,
+                _ => return Err(PyValueError::new_err("expected serve or finish")),
+            };
+            time.push(start.elapsed().as_secs_f64());
+            taken.push(k);
+            values.extend(
+                if kind == "serve" {
+                    self.0.serve_values(row)
+                } else {
+                    self.0.finish_values(row)
+                }
+                .map_err(broken)?,
+            );
+        }
+        Ok((floats(py, &values), taken, time))
+    }
 }
 /// Several matches side by side. Blue always takes orders, red does when
 /// `both` is set and otherwise plays by the built-in tactics. A finished

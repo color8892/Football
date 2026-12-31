@@ -87,6 +87,10 @@ impl Match {
         may
     }
 
+    pub(in super::super) fn booked_by(&self, i: usize) -> bool {
+        self.booked.is_some_and(|b| b.player == i)
+    }
+
     /// Drop an order that somebody else, a whistle or the feet overtook.
     pub(in super::super) fn check_booked(&mut self) {
         self.booked = self.booked.filter(|b| {

@@ -136,6 +136,119 @@ pub struct Env {
 }
 /// Height at which a ball can be headed.
 const HEAD: f32 = 1.95;
+impl Sim {
+    /// Where a free ball comes down to head height, as anybody can tell from
+    /// seeing it fly.
+    pub(super) fn landing(&self) -> Option<(V, f32)> {
+        let (ball, m) = (self.ball(), &self.m);
+        (m.owner.is_none() && !m.held)
+            .then(|| setpiece::drop_point(ball.translation(), ball.linvel(), ball.angvel(), HEAD))
+            .flatten()
+    }
+    /// View of player `k` of a team, always playing towards positive z.
+    pub(super) fn observe(
+        &self,
+        landing: Option<(V, f32)>,
+        team: usize,
+        k: usize,
+        out: &mut [f32],
+    ) {
+        let m = &self.m;
+        let f = m.field;
+        let i = team * TEAM + k;
+        let s = f.dir(team).z;
+        let r = m.players[i];
+        let ball = self.ball();
+        let (p, v) = (ball.translation(), ball.linvel());
+        let fit = &m.data.fitness[i];
+        let yes = |b: bool| f32::from(b);
+        let mut n = 0;
+        let mut put = |x: f32| {
+            out[n] = x.clamp(-5., 5.);
+            n += 1;
+        };
+        // The player.
+        for x in [
+            r.pos.x * s / f.x,
+            r.pos.z * s / f.z,
+            r.vel.x * s / 8.,
+            r.vel.z * s / 8.,
+            r.face.x * s,
+            r.face.z * s,
+            fit.energy,
+            fit.burst,
+            yes(m.winded[i]),
+            yes(m.tick < m.recovery[i]),
+        ] {
+            put(x);
+        }
+        for j in 0..TEAM {
+            put(yes(j == k));
+        }
+        // The ball and who has it.
+        let gap = |j: usize| m.players[j].pos.distance_squared(flat(p));
+        let nearer = f.ids(team).skip(1).filter(|&j| gap(j) < gap(i)).count();
+        let mates = m.owner.is_some_and(|o| o / TEAM == team);
+        for x in [
+            (p.x - r.pos.x) * s / 30.,
+            (p.z - r.pos.z) * s / 30.,
+            p.y / 3.,
+            v.x * s / 20.,
+            v.y / 10.,
+            v.z * s / 20.,
+            p.x * s / f.x,
+            p.z * s / f.z,
+            yes(m.owner == Some(i)),
+            yes(mates),
+            yes(m.owner.is_some() && !mates),
+            yes(m.held),
+            yes(m.pending == Some(i)),
+            yes(m.strike.is_some_and(|t| t.0 == i)),
+            // Close up, where a few centimetres decide the next touch.
+            (p.x - r.pos.x) * s,
+            (p.z - r.pos.z) * s,
+            yes(m.trial.is_some_and(|t| t.0 == i)),
+            yes(m.trial.is_some_and(|t| t.0 / TEAM == team)),
+            // Time since the last kick or change of possession.
+            (m.tick - m.since) as f32 / (3 * HZ) as f32,
+            nearer as f32 / 5.,
+            m.closest(i) / 5.,
+        ] {
+            put(x);
+        }
+        // Everybody else, the own team first.
+        let offside = f.offside(team, p, &m.players);
+        for j in f.all(team).filter(|&j| j != i) {
+            let q = m.players[j];
+            put((q.pos.x - r.pos.x) * s / 30.);
+            put((q.pos.z - r.pos.z) * s / 30.);
+            put(q.vel.x * s / 8.);
+            put(q.vel.z * s / 8.);
+            put(yes(offside & (1 << j) != 0));
+            put(yes(m.owner == Some(j)));
+        }
+        for j in f.all(1 - team) {
+            let q = m.players[j];
+            put((q.pos.x - r.pos.x) * s / 30.);
+            put((q.pos.z - r.pos.z) * s / 30.);
+            put(q.vel.x * s / 8.);
+            put(q.vel.z * s / 8.);
+            put(yes(m.owner == Some(j)));
+        }
+        let [us, them] = [m.data.score[team], m.data.score[1 - team]];
+        put((us as f32 - them as f32) / 3.);
+        put((1. - self.tick as f32 / (self.c.seconds * HZ) as f32).max(0.));
+        // Time since leaving the ground.
+        put(m.jump[i].map_or(0., |t| (m.tick - t) as f32 / 78.));
+        // Way to where the ball comes down, from afar and close up, and the
+        // time left. All zero without such a ball.
+        let (gap, time) = landing.map_or((V::ZERO, 0.), |(at, t)| ((at - r.pos) * s, t));
+        for x in [gap.x / 30., gap.z / 30., gap.x, gap.z, time] {
+            put(x);
+        }
+        debug_assert_eq!(n, OBS);
+    }
+}
 impl Match {
     /// Clear the practice area before placing the participants. Each side
     /// waits in its own row, at the given distance back from halfway.
@@ -187,13 +300,8 @@ impl Env {
         env.look_ahead();
         Ok(env)
     }
-    /// What anybody can tell from seeing the ball fly.
     fn look_ahead(&mut self) {
-        let ball = self.sim.ball();
-        let m = &self.sim.m;
-        self.landing = (m.owner.is_none() && !m.held)
-            .then(|| setpiece::drop_point(ball.translation(), ball.linvel(), ball.angvel(), HEAD))
-            .flatten();
+        self.landing = self.sim.landing();
     }
     pub fn done(&self) -> bool {
         self.sim.done()
@@ -804,102 +912,7 @@ impl Env {
     }
     /// View of player `k` of a team, always playing towards positive z.
     pub fn observe(&self, team: usize, k: usize, out: &mut [f32]) {
-        let m = &self.sim.m;
-        let f = m.field;
-        let i = team * TEAM + k;
-        let s = f.dir(team).z;
-        let r = m.players[i];
-        let ball = self.sim.ball();
-        let (p, v) = (ball.translation(), ball.linvel());
-        let fit = &m.data.fitness[i];
-        let yes = |b: bool| f32::from(b);
-        let mut n = 0;
-        let mut put = |x: f32| {
-            out[n] = x.clamp(-5., 5.);
-            n += 1;
-        };
-        // The player.
-        for x in [
-            r.pos.x * s / f.x,
-            r.pos.z * s / f.z,
-            r.vel.x * s / 8.,
-            r.vel.z * s / 8.,
-            r.face.x * s,
-            r.face.z * s,
-            fit.energy,
-            fit.burst,
-            yes(m.winded[i]),
-            yes(m.tick < m.recovery[i]),
-        ] {
-            put(x);
-        }
-        for j in 0..TEAM {
-            put(yes(j == k));
-        }
-        // The ball and who has it.
-        let gap = |j: usize| m.players[j].pos.distance_squared(flat(p));
-        let nearer = f.ids(team).skip(1).filter(|&j| gap(j) < gap(i)).count();
-        let mates = m.owner.is_some_and(|o| o / TEAM == team);
-        for x in [
-            (p.x - r.pos.x) * s / 30.,
-            (p.z - r.pos.z) * s / 30.,
-            p.y / 3.,
-            v.x * s / 20.,
-            v.y / 10.,
-            v.z * s / 20.,
-            p.x * s / f.x,
-            p.z * s / f.z,
-            yes(m.owner == Some(i)),
-            yes(mates),
-            yes(m.owner.is_some() && !mates),
-            yes(m.held),
-            yes(m.pending == Some(i)),
-            yes(m.strike.is_some_and(|t| t.0 == i)),
-            // Close up, where a few centimetres decide the next touch.
-            (p.x - r.pos.x) * s,
-            (p.z - r.pos.z) * s,
-            yes(m.trial.is_some_and(|t| t.0 == i)),
-            yes(m.trial.is_some_and(|t| t.0 / TEAM == team)),
-            // Time since the last kick or change of possession.
-            (m.tick - m.since) as f32 / (3 * HZ) as f32,
-            nearer as f32 / 5.,
-            m.closest(i) / 5.,
-        ] {
-            put(x);
-        }
-        // Everybody else, the own team first.
-        let offside = f.offside(team, p, &m.players);
-        for j in f.all(team).filter(|&j| j != i) {
-            let q = m.players[j];
-            put((q.pos.x - r.pos.x) * s / 30.);
-            put((q.pos.z - r.pos.z) * s / 30.);
-            put(q.vel.x * s / 8.);
-            put(q.vel.z * s / 8.);
-            put(yes(offside & (1 << j) != 0));
-            put(yes(m.owner == Some(j)));
-        }
-        for j in f.all(1 - team) {
-            let q = m.players[j];
-            put((q.pos.x - r.pos.x) * s / 30.);
-            put((q.pos.z - r.pos.z) * s / 30.);
-            put(q.vel.x * s / 8.);
-            put(q.vel.z * s / 8.);
-            put(yes(m.owner == Some(j)));
-        }
-        let [us, them] = [m.data.score[team], m.data.score[1 - team]];
-        put((us as f32 - them as f32) / 3.);
-        put((1. - self.sim.tick as f32 / (self.sim.c.seconds * HZ) as f32).max(0.));
-        // Time since leaving the ground.
-        put(m.jump[i].map_or(0., |t| (m.tick - t) as f32 / 78.));
-        // Way to where the ball comes down, from afar and close up, and the
-        // time left. All zero without such a ball.
-        let (gap, time) = self
-            .landing
-            .map_or((V::ZERO, 0.), |(at, t)| ((at - r.pos) * s, t));
-        for x in [gap.x / 30., gap.z / 30., gap.x, gap.z, time] {
-            put(x);
-        }
-        debug_assert_eq!(n, OBS);
+        self.sim.observe(self.landing, team, k, out);
     }
     /// Orders that can do something now: the acts, the receivers, the jumps,
     /// the powers of a header.

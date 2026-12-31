@@ -78,7 +78,21 @@ var speed_labels: Array[Label] = []
 var touches: Array[Dictionary] = []
 var practice_text := ""
 var scramble_at := -1
+var plan: Panel
+var plan_lines: Array[Label] = []
+var plan_wanted := false
+var last_header := ""
 var runners := ["", ""]
+const SERVE_DELAYS := ["立刻", "0.35 秒後", "0.7 秒後"]
+const SERVE_FLIGHTS := ["低平快球", "半高球", "內弧", "外弧", "高吊", "倒三角"]
+const SERVE_AREAS := ["近柱", "中路", "遠柱"]
+const FINISH_TIMES := ["提早", "照常", "延後"]
+const FINISH_GOALS := ["照常處理", "近柱低", "近柱高", "遠柱低", "遠柱高", "頂給隊友"]
+const PAIR_TROUBLE := {
+	"the model file is missing": "找不到模型檔", "the model file is damaged": "模型檔損壞",
+	"not a model file": "不是模型檔", "too many late or broken answers": "模型反應太慢或輸出異常",
+	"needs 11 players a side and --composure": "目前的比賽設定不支援",
+}
 const TOUCH_NAMES := {
 	"cross": "傳中", "header": "頭球", "shot": "射門", "block": "擋球",
 	"chest": "胸停", "thigh": "腿停", "catch": "摘球", "parry": "撲擋",
@@ -139,6 +153,10 @@ func _ready() -> void:
 	strip.add_child(pin)
 	pin_number = _text(pin, "", Rect2(-14, -13, 28, 26), 14, UI.LIME)
 	pin.hide()
+	plan = _panel(strip, Rect2(956, 66, 300, 118), INK)
+	for i in 4:
+		plan_lines.append(_text(plan, "", Rect2(10, 5 + 27 * i, 280, 27), 14, AMBER if i == 0 else UI.PAPER))
+	plan.hide()
 	_update_hints()
 	Input.joy_connection_changed.connect(_update_hints.unbind(2))
 	modal = ColorRect.new()
@@ -147,6 +165,47 @@ func _ready() -> void:
 	add_child(modal)
 	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	modal.hide()
+
+func toggle_plan() -> bool:
+	plan_wanted = not plan_wanted
+	return plan_wanted
+
+func _who(index: int, n: int) -> String:
+	return "%s %d 號" % ["藍" if index < n else "紅", 1 + index % n]
+
+# What the trained winger and runner decided. Trouble is always shown.
+func _plan(state: Dictionary) -> void:
+	var pair = state.get("pair")
+	plan.visible = pair != null and (plan_wanted or not pair.on)
+	if int(state.tick) == 0:
+		last_header = ""
+	for hit in state.get("contacts", []):
+		if hit.action == "header":
+			last_header = _who(int(hit.player), int(state.pitch.n))
+	if not plan.visible:
+		return
+	plan.size.y = 118 if pair.on else 64
+	for i in 4:
+		plan_lines[i].visible = pair.on or i < 2
+	if not pair.on:
+		plan_lines[0].text = "AI 傳中已停用，改用內建打法"
+		plan_lines[1].text = PAIR_TROUBLE.get(pair.reason, "模型檔版本不符，請重新匯出")
+		return
+	var n := int(state.pitch.n)
+	var said = pair.last
+	plan_lines[0].text = "AI 傳中    F3 隱藏"
+	plan_lines[1].text = "還沒有決策"
+	if said != null:
+		var k := int(said.choice)
+		var what := ""
+		if said.kind == "serve":
+			what = "%s%s傳%s" % [SERVE_DELAYS[k / 36], SERVE_FLIGHTS[k / 6 % 6], SERVE_AREAS[k / 2 % 3]]
+		else:
+			what = "%s搶點，%s" % [FINISH_TIMES[k / 6], FINISH_GOALS[k % 6]]
+		plan_lines[1].text = "%s  %s" % [_who(int(said.player), n), what]
+	var runner := "無人執行" if pair.runner == null else _who(int(pair.runner), n) + (" 已起跳" if pair.airborne else " 執行中")
+	plan_lines[2].text = runner + ("" if pair.landing == null else "    落點 %.1f 秒後" % pair.landing[2])
+	plan_lines[3].text = "最近頭球  " + (last_header if last_header != "" else "無")
 
 func practice(wing: String) -> void:
 	drill.visible = not wing.is_empty()
@@ -309,6 +368,7 @@ func present(state: Dictionary, charge: float) -> void:
 	direction.text = "進攻 ↑" if state.attack_z < 0 else "進攻 ↓"
 	var index := int(state.selected) if state.get("selected") != null else -1
 	_player_guide(state, index)
+	_plan(state)
 	selected.text = "藍隊  %d 號" % (index + 1) if index >= 0 else "藍隊"
 	var frame: Dictionary = state.frame
 	var owner = frame.get("owner")

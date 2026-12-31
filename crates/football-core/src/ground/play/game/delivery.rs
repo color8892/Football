@@ -4,6 +4,7 @@ use super::*;
 mod manual;
 #[cfg(test)]
 mod placement;
+pub mod policy;
 pub mod receiver;
 pub mod winger;
 
