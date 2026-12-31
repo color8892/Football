@@ -95,7 +95,7 @@ def choices(obs, options):
 
 def targets(out):
     """HEADS from raw outcomes [..., len(OUTCOMES)]."""
-    at = {name: out[..., k] for k, name in enumerate(OUTCOMES)}
+    at = {name: out[..., k] for k, name in enumerate(OUTCOMES[:out.shape[-1]])}
     return np.stack([at["first"], at["shot"], at["goal"], at["points"] - at["goal"], at["conceded"] > 0],
                     -1).astype(np.float32)
 

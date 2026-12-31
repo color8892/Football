@@ -45,7 +45,7 @@ impl Match {
             let width = if pressed { 1.65 } else { 2.35 };
             (goal + V::X * (corner * width) + UP * 0.77, 7.)
         };
-        if attacking && (!pressed || range < 7.5) {
+        if attacking && (!pressed || range < 7.5 || self.finish_at_goal(i)) {
             return Some(finish());
         }
         // Do not try to cushion a contested cross inside the own box.

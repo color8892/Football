@@ -466,6 +466,8 @@ struct Match {
     live_cross: Option<(usize, V, f32)>,
     // A service ordered for the winger, A196. Nothing sets it in play.
     booked: Option<delivery::winger::Booked>,
+    // What its runner was told to do with a cross, A197. Likewise.
+    told: Option<delivery::receiver::Told>,
     cross_style: Option<CrossStyle>,
     skeletons: Vec<articulation::Skeleton>,
     limb_state: limbs::State,
@@ -613,6 +615,7 @@ impl Match {
             live_control: false,
             live_cross: None,
             booked: None,
+            told: None,
             cross_style: c.cross_style,
             header_read: None,
             skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],

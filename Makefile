@@ -874,6 +874,23 @@ measure-a196: realism-build
 	wait
 	$(A171_PY) training/compare_winger.py merge "$(A196_DIR)" --name match
 
+# Winger and runner in turn (A197). Training and the long comparison only run
+# when asked for, on this CPU. Rounds already finished are kept.
+.PHONY: accept-a197 train-a197 measure-a197
+A197_DIR ?= target/a197
+accept-a197: realism-build
+	cargo test --release --locked -p football-core --lib -- delivery:: game::heading game::aerial
+	$(A171_PY) -m unittest discover -s training -p 'test_pair.py'
+	$(A171_PY) -m unittest discover -s training -p 'test_winger.py'
+
+train-a197: realism-build
+	$(subst python3 -B,,$(A171_PY)) training/train_pair.sh "$(A197_DIR)/run"
+
+A197_PAIR = --old-winger "$(A196_DIR)/winger.pt" --winger "$(A197_DIR)/run/3-winger/winger.pt" --receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+measure-a197: realism-build
+	$(A171_PY) training/compare_pair.py practice "$(A197_DIR)/practice.json" $(A197_PAIR) --seed 10900000 --count 800 --matches 250
+	$(A171_PY) training/compare_pair.py match "$(A197_DIR)/match.json" $(A197_PAIR) --seed 23400 --matches 60
+
 # The keeper against crosses that nobody meets (A198). The long comparison
 # needs the winger of A196 and only runs when asked for.
 .PHONY: accept-a198-keeper measure-a198-keeper

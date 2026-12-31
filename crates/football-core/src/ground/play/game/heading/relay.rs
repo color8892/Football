@@ -104,7 +104,18 @@ impl Match {
     /// Lay the ball off if a teammate is more likely to score than the
     /// runner. `left` seconds remain until the contact.
     pub(in super::super) fn choose_relay(&self, i: usize, left: f32) -> Option<Relay> {
-        if !self.aerial(i / self.field.n, aerial::contest::RELAY) || !self.ai_heading(i) {
+        if !self.aerial(i / self.field.n, aerial::contest::RELAY) {
+            return None;
+        }
+        self.best_mate(i, left)
+            .filter(|&(value, own, _)| value > own + MARGIN)
+            .map(|(_, _, k)| k)
+    }
+
+    /// The teammate most likely to score from a lay-off, with the chance of
+    /// that and of the runner.
+    pub(in super::super) fn best_mate(&self, i: usize, left: f32) -> Option<(f32, f32, Relay)> {
+        if !self.ai_heading(i) {
             return None;
         }
         let f = self.field;
@@ -176,11 +187,13 @@ impl Match {
                 Some((value, mate))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
-            .filter(|&(value, _)| value > own + MARGIN)
-            .map(|(_, mate)| Relay {
-                mate,
-                height: VOLLEY,
-                effort: SOFT,
+            .map(|(value, mate)| {
+                let relay = Relay {
+                    mate,
+                    height: VOLLEY,
+                    effort: SOFT,
+                };
+                (value, own, relay)
             })
     }
 }

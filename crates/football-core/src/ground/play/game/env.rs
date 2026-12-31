@@ -3,6 +3,7 @@
 //! Every player decides alone from an own view of the pitch, ten times a
 //! second. Both teams see themselves attacking the same way, so one policy
 //! can play all eleven positions on either side.
+use super::delivery::receiver::{CHAIN, Chain, Finish};
 use super::delivery::winger::Serve;
 use super::*;
 
@@ -633,6 +634,7 @@ impl Env {
         m.control = Some(0);
         m.since = m.tick;
         m.booked = None;
+        m.told = None;
         m.bump();
         m.capture(old);
         self.tries += 1;
@@ -656,6 +658,37 @@ impl Env {
             .iter()
             .map(|&s| self.sim.try_serve(s, seconds))
             .collect()
+    }
+    /// The runner of a team who may be told now how to meet a cross.
+    pub fn receiver(&self, team: usize) -> Option<usize> {
+        let i = self.sim.m.may_finish(team).filter(|_| self.live())?;
+        (self.sim.m.tick - self.sim.m.since <= PERIOD).then_some(i % TEAM)
+    }
+    /// Tell the runner once. It is refused when no cross is on its way.
+    pub fn finish_cross(&mut self, team: usize, finish: Finish) -> bool {
+        self.receiver(team).is_some() && self.sim.m.tell(team, finish)
+    }
+    /// A copy that plays one service up to the decision of its runner.
+    pub fn begin(&self, serve: Option<Serve>, seconds: f32) -> Option<Trial> {
+        let mut env = self.copy();
+        let chain = Chain::new(&mut env.sim, serve, seconds)?;
+        let mut trial = Trial { env, chain };
+        while !trial.chain.over(&trial.env.sim) && trial.runner().is_none() {
+            trial.play(PERIOD);
+        }
+        Some(trial)
+    }
+    fn copy(&self) -> Self {
+        Self {
+            sim: self.sim.fork(),
+            start: self.start,
+            frames: None,
+            tries: self.tries,
+            whole: self.whole,
+            runs: self.runs,
+            since: self.since,
+            landing: self.landing,
+        }
     }
     /// Goals of a team from a cross that no teammate touched on the way.
     pub fn direct_goals(&self, team: usize) -> usize {
@@ -903,6 +936,60 @@ impl Env {
         for (a, x) in Power::ALL.into_iter().zip(powers) {
             *x = f32::from(a == Power::Usual || m.can_head(i, p));
         }
+    }
+}
+
+/// A cross in a copy of a match, stopped where its runner has to decide.
+/// Never used in play.
+pub struct Trial {
+    env: Env,
+    chain: Chain,
+}
+impl Trial {
+    fn play(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            if self.chain.over(&self.env.sim) {
+                break;
+            }
+            self.env.sim.advance();
+            self.chain.follow(&self.env.sim);
+        }
+        self.env.look_ahead();
+    }
+    /// Who has to decide, if the cross got that far.
+    pub fn runner(&self) -> Option<usize> {
+        if self.chain.over(&self.env.sim) {
+            return None;
+        }
+        self.env.receiver(self.chain.team())
+    }
+    #[cfg(test)]
+    pub(super) fn stage(&self) -> Env {
+        self.env.copy()
+    }
+    /// What the runner sees at that moment.
+    pub fn observe(&self, out: &mut [f32]) {
+        if let Some(k) = self.runner() {
+            self.env.observe(self.chain.team(), k, out);
+        }
+    }
+    /// Play on to the end with this choice. The trial itself stays.
+    pub fn finish(&self, finish: Option<Finish>) -> [f32; CHAIN.len()] {
+        let mut t = Self {
+            env: self.env.copy(),
+            chain: self.chain.clone(),
+        };
+        let team = t.chain.team();
+        if let Some(k) = t.runner() {
+            t.chain.tell(team * TEAM + k);
+            if let Some(finish) = finish {
+                t.env.finish_cross(team, finish);
+            }
+        }
+        while !t.chain.over(&t.env.sim) {
+            t.play(PERIOD);
+        }
+        t.chain.result(&t.env.sim)
     }
 }
 

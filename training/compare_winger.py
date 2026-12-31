@@ -13,6 +13,7 @@ import numpy as np
 from collect_winger import SECONDS, STARTS, STYLES, situations
 from fit_winger import Winger
 from football_env import BUILT_IN, TEAM, FootballEnv
+from receiver import FINISHES
 from winger import OPTIONS, OUTCOMES, credit, play
 
 SHOWN = ("struck", "first", "headed", "cut_out", "shot", "goal", "direct", "points", "conceded")
@@ -67,7 +68,7 @@ def practice(model, fixed, seed, count, matches, threads):
     return out
 
 
-def season(model, seed, count, threads, seconds, aerial_ai=317):
+def season(model, seed, count, threads, seconds, aerial_ai=317, receiver=None):
     """Points of both teams, services ordered and goals straight from a cross, for every match."""
     env = FootballEnv(count, seconds=seconds, start="kickoff", blue=STYLES[0], red=STYLES[1], seed=seed,
                       threads=threads, composure=True, aerial_ai=aerial_ai)
@@ -84,6 +85,12 @@ def season(model, seed, count, threads, seconds, aerial_ai=317):
                 jobs = [(int(n), 0, OPTIONS[c]) for n, c in zip(lanes, choice) if c >= 0]
                 for (n, *_), ok in zip(jobs, env.sim.serve(jobs)):
                     served[n] += ok
+        if receiver:
+            k = np.array(env.sim.receivers())[:, 0]
+            lanes = np.flatnonzero((k >= 0) & open_)
+            if len(lanes):
+                choice = receiver.choose(obs[lanes, 0, k[lanes]])
+                env.sim.finish([(int(n), 0, FINISHES[c]) for n, c in zip(lanes, choice)])
         obs, _, _, done, info = env.step(orders)
         # A finished match has already begun again and forgot its goals.
         going = open_ & ~done

@@ -1,4 +1,4 @@
-"""Learn what each choice of the winger leads to. Offline, from the copies of `collect_winger.py`."""
+"""Learn what each choice of the winger, or of the runner, leads to. Offline, from copies of matches."""
 import argparse
 import hashlib
 import json
@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from collect_winger import STARTS
+from receiver import FEEL, FINISHES, HEADS as ENDS, USUAL, WISH, feel, results, wishes
 from winger import CHOICE, HEADS, OPTIONS, STATE, choices, state, targets
 
 VERSION = 1
@@ -18,10 +19,10 @@ VERSION = 1
 
 class Foresight(nn.Module):
     """Chances of HEADS for a situation and a choice."""
-    def __init__(self, wide=128):
+    def __init__(self, state=STATE, choice=CHOICE, wide=128):
         super().__init__()
-        self.see = nn.Sequential(nn.Linear(STATE, wide), nn.SiLU(), nn.Dropout(.1), nn.Linear(wide, wide), nn.SiLU())
-        self.weigh = nn.Sequential(nn.Linear(wide + CHOICE, wide), nn.SiLU(), nn.Dropout(.1),
+        self.see = nn.Sequential(nn.Linear(state, wide), nn.SiLU(), nn.Dropout(.1), nn.Linear(wide, wide), nn.SiLU())
+        self.weigh = nn.Sequential(nn.Linear(wide + choice, wide), nn.SiLU(), nn.Dropout(.1),
                                    nn.Linear(wide, wide // 2), nn.SiLU(), nn.Linear(wide // 2, len(HEADS)))
 
     def forward(self, x, c):
@@ -47,6 +48,17 @@ def load(folder):
     return [torch.from_numpy(np.concatenate(v)) for v in (x, c, y, group)]
 
 
+def load_runs(folder):
+    x, c, y, group = [], [], [], []
+    for k, start in enumerate(STARTS):
+        d = np.load(folder / f"{start}.npz")
+        x.append(feel(d["obs"]))
+        c.append(wishes(d["obs"]))
+        y.append(results(d["out"]))
+        group.append(np.full(len(d["obs"]), k))
+    return [torch.from_numpy(np.concatenate(v)) for v in (x, c, y, group)]
+
+
 def loss(logits, y):
     # The rare results decide, the frequent ones only help to read a situation.
     each = F.binary_cross_entropy_with_logits(logits, y, reduction="none").mean((0, 1))
@@ -55,8 +67,8 @@ def loss(logits, y):
 
 def fit(train, val, seed, epochs, rows=256):
     torch.manual_seed(seed)
-    net = Foresight()
     x, c, y, _ = train
+    net = Foresight(x.shape[-1], c.shape[-1])
     steps = epochs * (len(x) // rows)
     adam = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=.02)
     plan = torch.optim.lr_scheduler.OneCycleLR(adam, 4e-3, total_steps=steps)
@@ -81,24 +93,32 @@ def fit(train, val, seed, epochs, rows=256):
     return net.eval(), dict(seed=seed, best_epoch=best[2], loss=best[0], curve=curve)
 
 
-class Winger:
-    """Average of several networks. `choose` gives an index into OPTIONS or -1 for the built-in play."""
+class Model:
+    """Average of several networks."""
     def __init__(self, path):
+        shape, options = self.kind
         saved = torch.load(path, weights_only=True, map_location="cpu")
-        if (saved["version"] != VERSION or saved["shape"] != [STATE, CHOICE, len(HEADS)]
-                or saved["options"] != [list(o) for o in OPTIONS]):
+        if (saved["version"] != VERSION or saved["shape"] != shape
+                or saved["options"] != [list(o) for o in options]):
             raise ValueError("this model belongs to other features or options")
         self.margin, self.nets = saved["margin"], []
         for weights in saved["nets"]:
-            net = Foresight()
+            net = Foresight(*shape[:2])
             net.load_state_dict(weights)
             self.nets.append(net.eval())
 
     @torch.inference_mode()
     def values(self, obs):
-        """[situation, 1 + option], the built-in play first."""
-        x, c = torch.from_numpy(state(obs)), torch.from_numpy(choices(obs, (None, *OPTIONS)))
+        x, c = map(torch.from_numpy, self.look(obs))
         return worth(torch.stack([n(x, c).sigmoid() for n in self.nets]).mean(0)).numpy()
+
+
+class Winger(Model):
+    """`choose` gives an index into OPTIONS or -1 for the built-in play, which comes first in `values`."""
+    kind = [STATE, CHOICE, len(HEADS)], OPTIONS
+
+    def look(self, obs):
+        return state(obs), choices(obs, (None, *OPTIONS))
 
     def choose(self, obs, forced=False):
         v = self.values(obs)
@@ -107,9 +127,23 @@ class Winger:
         return best if forced else np.where(better, best, -1)
 
 
+class Receiver(Model):
+    """`choose` gives an index into FINISHES. The usual one is the built-in play."""
+    kind = [FEEL, WISH, len(ENDS)], FINISHES
+
+    def look(self, obs):
+        return feel(obs), wishes(obs)
+
+    def choose(self, obs):
+        v = self.values(obs)
+        best = v.argmax(1)
+        return np.where(v[np.arange(len(v)), best] > v[:, USUAL] + self.margin, best, USUAL)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("folder", type=Path, help="with train/ and val/, gets winger.pt and fit.json")
+    p.add_argument("folder", type=Path, help="with train/ and val/, gets winger.pt or receiver.pt and fit.json")
+    p.add_argument("--learner", choices=("winger", "receiver"), default="winger")
     p.add_argument("--epochs", type=int, default=30)
     p.add_argument("--seeds", type=int, nargs="+", default=[196, 197, 198])
     p.add_argument("--margin", type=float, default=0., help="gain needed to overrule the built-in play")
@@ -117,7 +151,8 @@ def main():
     args = p.parse_args()
     torch.set_num_threads(args.threads)
     begin = perf_counter()
-    train, val = load(args.folder / "train"), load(args.folder / "val")
+    kind, read = (Winger, load) if args.learner == "winger" else (Receiver, load_runs)
+    train, val = read(args.folder / "train"), read(args.folder / "val")
     nets, runs = [], []
     for seed in args.seeds:
         net, run = fit(train, val, seed, args.epochs)
@@ -130,15 +165,17 @@ def main():
     report = dict(version=VERSION, runs=runs, constant_loss=float(base), situations=[len(train[0]), len(val[0])],
                   seconds=perf_counter() - begin, groups={})
     print(f"without looking {float(base):.4f}")
+    skip = int(kind is Winger)
     for k, start in enumerate(STARTS):
         mine = val[3] == k
-        v, y = worth(told[mine])[:, 1:].flatten(), worth(val[2][mine])[:, 1:].flatten()
+        v, y = worth(told[mine])[:, skip:].flatten(), worth(val[2][mine])[:, skip:].flatten()
         fifths = [float(y[i].mean()) for i in v.argsort().chunk(5)]
         report["groups"][start] = dict(fifths=fifths, told=float(v.mean()), seen=float(y.mean()))
         print(f"{start}: told {v.mean():.3f}, seen {y.mean():.3f}, seen by fifths of the forecast",
               " ".join(f"{f:.3f}" for f in fifths))
-    path = args.folder / "winger.pt"
-    torch.save(dict(version=VERSION, shape=[STATE, CHOICE, len(HEADS)], options=[list(o) for o in OPTIONS],
+    path = args.folder / f"{args.learner}.pt"
+    shape, options = kind.kind
+    torch.save(dict(version=VERSION, shape=shape, options=[list(o) for o in options],
                     margin=args.margin, nets=[n.state_dict() for n in nets]), path)
     report["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     (args.folder / "fit.json").write_text(json.dumps(report, indent=2))

@@ -5,7 +5,7 @@ use super::*;
 
 /// The aim is fixed this long before the expected contact (s). The neck
 /// reverses its swing shortly after.
-pub(super) const LOCK: f32 = 0.10;
+pub(in super::super) const LOCK: f32 = 0.10;
 /// Farther out an aim at goal is ignored (m).
 const RANGE: f32 = 22.;
 /// Targets span the goalmouth, just inside the posts and the bar (m).
@@ -47,6 +47,7 @@ impl Match {
             }
         }
         self.place_headers();
+        self.aim_finish();
         self.relay_headers();
     }
 

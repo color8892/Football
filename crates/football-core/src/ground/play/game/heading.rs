@@ -1,7 +1,7 @@
 //! The swept contact fixes the point on the skull before any aiming assistance.
 //! Measure its alignment in the runner's frame at the time of impact.
 use super::*;
-mod aim;
+pub(super) mod aim;
 pub use aim::Aim;
 mod neck;
 mod place;

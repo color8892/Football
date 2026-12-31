@@ -450,6 +450,7 @@ impl Match {
                     a.attempt.choice != choice || a.attempt.meet.abs_diff(meet) > 6
                 });
                 let cost = DELAY * time
+                    + self.finish_lean(i, time)
                     + 2. * (error - 0.035).abs()
                     + 0.4 * effort * effort
                     + BLOCKED * blocked

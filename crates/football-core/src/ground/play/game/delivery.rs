@@ -4,6 +4,7 @@ use super::*;
 mod manual;
 #[cfg(test)]
 mod placement;
+pub mod receiver;
 pub mod winger;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
