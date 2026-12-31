@@ -7,6 +7,7 @@ mod selection;
 mod wing;
 
 pub use wing::Wing;
+pub(super) use wing::{KICKER, SHAPE};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {

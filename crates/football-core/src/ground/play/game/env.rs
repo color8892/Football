@@ -3,6 +3,7 @@
 //! Every player decides alone from an own view of the pitch, ten times a
 //! second. Both teams see themselves attacking the same way, so one policy
 //! can play all eleven positions on either side.
+use super::delivery::winger::Serve;
 use super::*;
 
 pub const TEAM: usize = 11;
@@ -59,6 +60,9 @@ pub enum Start {
     Solo(u8),
     /// The same with a red player on the ball and the blue keeper.
     Guard(u8),
+    /// Blue number 8 on the ball on the wing, before the cross. Level 1 has
+    /// only the keeper against it, 2 also markers in the box, 3 both teams.
+    Wing(u8),
 }
 /// How long a practised header may take, and how close the ball comes to the
 /// player at each level.
@@ -66,6 +70,8 @@ const HEADER: u32 = 7 * HZ / 2;
 const REACH: [f32; 4] = [1., 1.5, 2., 2.5];
 /// How long a player may take to beat the keeper alone.
 const SOLO: u32 = 12 * HZ;
+/// How long a move down the wing is played on.
+const WING: u32 = 9 * HZ;
 /// How long a practised corner is played on after the kick.
 const DRILL: u32 = 8 * HZ;
 impl Start {
@@ -89,8 +95,11 @@ impl Start {
             "guard-duo" => Ok(Self::Guard(3)),
             "guard-1" => Ok(Self::Guard(1)),
             "guard-2" => Ok(Self::Guard(2)),
+            "wing-1" => Ok(Self::Wing(1)),
+            "wing-2" => Ok(Self::Wing(2)),
+            "wing-3" => Ok(Self::Wing(3)),
             _ => Err(
-                "expected kickoff, open, attack, defend, corner, header-1 to header-4, header-dive, solo-1, solo-2, guard-1, guard-2, duo, guard-duo, feed-1 or feed-2",
+                "expected kickoff, open, attack, defend, corner, header-1 to header-4, header-dive, solo-1, solo-2, guard-1, guard-2, duo, guard-duo, feed-1, feed-2 or wing-1 to wing-3",
             ),
         }
     }
@@ -169,7 +178,8 @@ impl Env {
             | Start::HeaderDive
             | Start::Header(_)
             | Start::Solo(_)
-            | Start::Guard(_) => {}
+            | Start::Guard(_)
+            | Start::Wing(_) => {}
             _ => env.scatter(),
         }
         env.play_on();
@@ -299,6 +309,7 @@ impl Env {
                     }
                     Start::Solo(level) => self.next_solo(level, 0),
                     Start::Guard(level) => self.next_solo(level, 1),
+                    Start::Wing(level) => self.next_wing(level),
                     _ => self.next_corner(),
                 }
             } else if self.live() {
@@ -373,6 +384,11 @@ impl Env {
                     || self.live()
                         && (m.tick - self.since >= SOLO
                             || m.owner.is_some_and(|i| i / TEAM != team))
+            }
+            Start::Wing(_) => {
+                self.sim.next.is_some()
+                    || m.dead.is_some()
+                    || self.live() && m.tick - self.since >= WING
             }
             _ => false,
         }
@@ -556,6 +572,111 @@ impl Env {
         m.capture(old);
         self.tries += 1;
         self.since = m.tick;
+    }
+    /// The winger has the ball at the feet and has not kicked it yet.
+    fn next_wing(&mut self, level: u8) {
+        let mut dice =
+            Noise::new(self.sim.c.seed ^ 0x3196_0000 ^ self.tries.wrapping_mul(0x9E37_79B9));
+        let Sim {
+            m,
+            world,
+            id,
+            old,
+            next,
+            ..
+        } = &mut self.sim;
+        let mut roll = |a: f32, b: f32| a + (b - a) * dice.uniform();
+        let f = m.field;
+        let d = f.dir(0);
+        *next = None;
+        let ball = &mut world.bodies[*id];
+        m.restart(Restart::new("drill", 0, d * (f.z - 20.)), ball);
+        m.dead = None;
+        m.line_up_away(0, 14., 20.);
+        let side = if roll(0., 1.) < 0.5 { -1. } else { 1. };
+        let depth = roll(6., 24.);
+        let spot = d * (f.z - depth) + V::X * side * roll(18., 27.);
+        let face = (d * roll(0.2, 1.) - V::X * side * roll(0., 1.)).normalize_or(d);
+        let mut put = |i: usize, p: V, face: V| m.players[i] = Runner::new(p, face, 0);
+        put(live::KICKER, spot - face * 0.31, face);
+        let (blue, red) = live::SHAPE;
+        for (i, (x, back)) in blue.into_iter().chain(red).enumerate() {
+            let take = match level {
+                1 => matches!(i, 7 | 9 | 10 | 11),
+                2 => matches!(i, 5 | 7 | 9 | 10 | 11 | 13 | 14 | 16),
+                _ => true,
+            };
+            if i == live::KICKER || !take {
+                continue;
+            }
+            let loose = if i % f.n == 0 { 0.6 } else { 2.5 };
+            let own = i < f.n;
+            let mut back = back + roll(-loose, loose);
+            if own {
+                // Nobody waits ahead of the ball, so all of blue is onside.
+                back = back.max(depth + 0.5);
+            }
+            let mut at = d * (f.z - back) + V::X * (x * side + roll(-loose, loose));
+            if i == f.n + 1 {
+                // The full-back closes the winger down.
+                at = spot + d * roll(0.5, 4.) - V::X * side * roll(1.5, 5.);
+            }
+            let at = f.clamp(at);
+            let face = if own { d } else { (spot - at).normalize_or(-d) };
+            put(i, at, face);
+        }
+        ball.set_translation(spot + UP * R, true);
+        ball.set_linvel(V::ZERO, true);
+        ball.set_angvel(V::ZERO, true);
+        m.last = live::KICKER;
+        m.owner = Some(m.last);
+        m.control = Some(0);
+        m.since = m.tick;
+        m.booked = None;
+        m.bump();
+        m.capture(old);
+        self.tries += 1;
+        self.since = m.tick;
+    }
+    /// The winger of a team who may be given a service now.
+    pub fn server(&self, team: usize) -> Option<usize> {
+        let m = &self.sim.m;
+        let i = m.owner.filter(|i| i / TEAM == team)?;
+        (self.live() && m.may_serve(i, self.sim.ball().translation())).then_some(i % TEAM)
+    }
+    /// Order one service. It is refused when nobody is there to take it.
+    pub fn serve(&mut self, team: usize, serve: Serve) -> bool {
+        let ball = self.sim.ball().translation();
+        self.server(team)
+            .is_some_and(|k| self.sim.m.book(team * TEAM + k, ball, serve))
+    }
+    /// What each choice would lead to, for the winger now on the ball.
+    pub fn try_serves(&self, serves: &[Option<Serve>], seconds: f32) -> Vec<[f32; 11]> {
+        serves
+            .iter()
+            .map(|&s| self.sim.try_serve(s, seconds))
+            .collect()
+    }
+    /// Goals of a team from a cross that no teammate touched on the way.
+    pub fn direct_goals(&self, team: usize) -> usize {
+        let data = &self.sim.m.data;
+        data.events
+            .iter()
+            .filter(|e| e.kind == "goal" && e.team == team)
+            .filter(|e| {
+                data.contacts
+                    .iter()
+                    .rev()
+                    .skip_while(|c| c.tick > e.tick)
+                    .take_while(|c| c.tick + 6 * HZ > e.tick)
+                    .find(|c| c.player / TEAM == team)
+                    .is_some_and(|c| c.action == "cross")
+            })
+            .count()
+    }
+    /// Practised tries begun so far, to tell one from the next.
+    pub fn tries(&self) -> u32 {
+        self.tries
     }
     fn totals(&self) -> Totals {
         let m = &self.sim.m;

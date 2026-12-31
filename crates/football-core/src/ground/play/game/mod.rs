@@ -16,7 +16,7 @@ mod carry_inertia;
 mod combos;
 mod counter;
 mod defence;
-mod delivery;
+pub mod delivery;
 mod dive;
 pub mod env;
 mod fitness;
@@ -464,6 +464,8 @@ struct Match {
     aerial_ai: [u16; 2],
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
+    // A service ordered for the winger, A196. Nothing sets it in play.
+    booked: Option<delivery::winger::Booked>,
     cross_style: Option<CrossStyle>,
     skeletons: Vec<articulation::Skeleton>,
     limb_state: limbs::State,
@@ -610,6 +612,7 @@ impl Match {
             aerial_ai: [c.aerial_ai, c.aerial_ai_red.unwrap_or(c.aerial_ai)],
             live_control: false,
             live_cross: None,
+            booked: None,
             cross_style: c.cross_style,
             header_read: None,
             skeletons: vec![Default::default(); if c.full_physics { 2 * n } else { 0 }],
@@ -2005,6 +2008,7 @@ impl Match {
         if let Some(cross) = service {
             self.record_delivery(cross, ball);
         }
+        self.booked = None;
         self.offside = if matches!(restart, Some("throw" | "goal_kick" | "corner")) {
             0
         } else {
@@ -2157,6 +2161,7 @@ impl Match {
         }
     }
     fn play_ball(&mut self, ball: &mut RigidBody) {
+        self.check_booked();
         if self.swerve.is_some_and(|s| self.owner != Some(s.player)) {
             self.swerve = None;
         }
@@ -2215,6 +2220,9 @@ impl Match {
             if self.owner == Some(i) && self.held {
                 self.carry_in_hands(ball, i);
             }
+            return;
+        }
+        if self.serve_booked(i, p) {
             return;
         }
         let nearest = self.closest(i);

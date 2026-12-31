@@ -4,6 +4,7 @@ use super::*;
 mod manual;
 #[cfg(test)]
 mod placement;
+pub mod winger;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -154,7 +155,8 @@ impl Match {
         let manual = self
             .live_cross
             .filter(|&(id, _, _)| id == player)
-            .and_then(|(_, stick, power)| self.wing_order(from, player, stick, power));
+            .and_then(|(_, stick, power)| self.wing_order(from, player, stick, power))
+            .or_else(|| self.booked_order(from, player));
         let (kind, profile, zone) = if let Some(order) = manual {
             (order.kind, order.profile, Some(order.zone))
         } else {

@@ -1,4 +1,5 @@
 type Trial = (Option<u32>, Option<u32>, f32);
+use football_core::ground::play::game::delivery::winger::{OUTCOMES, Serve};
 use football_core::{Cross, evaluate};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
@@ -443,6 +444,7 @@ fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(penalties, m)?)?;
     m.add_function(wrap_pyfunction!(shootout, m)?)?;
     m.add("SIGNALS", env::SIGNALS.to_vec())?;
+    m.add("OUTCOMES", OUTCOMES.to_vec())?;
     m.add("SHAPE", (env::TEAM, env::OBS, env::MASK, env::ACTION))?;
     m.add_function(wrap_pyfunction!(plays, m)?)?;
     m.add_function(wrap_pyfunction!(teams, m)?)?;
@@ -555,6 +557,10 @@ struct Row<'a> {
     signals: &'a mut [f32],
     done: &'a mut f32,
     score: &'a mut [f32],
+}
+type ServeRow = (f32, usize, usize, f32);
+fn service((delay, flight, area, pace): ServeRow) -> PyResult<Serve> {
+    Serve::new(delay, flight, area, pace).ok_or_else(|| PyValueError::new_err("invalid service"))
 }
 /// Orders with a header target carry (on, x, y) after the usual fields.
 fn order_width(aim: bool) -> usize {
@@ -743,6 +749,79 @@ impl Pitches {
             floats(py, &done),
             floats(py, &score),
         ])
+    }
+    /// Who may be given a service now, as [match, blue and red] with -1 for
+    /// nobody, and the number of practised tries begun, as [match].
+    fn servers(&self) -> (Vec<[i32; 2]>, Vec<u32>) {
+        let who = |e: &env::Env| [0, 1].map(|t| e.server(t).map_or(-1, |k| k as i32));
+        (
+            self.envs.iter().map(who).collect(),
+            self.envs.iter().map(env::Env::tries).collect(),
+        )
+    }
+    /// Goals from crosses that no teammate touched, as [match, blue and red].
+    fn direct_goals(&self) -> Vec<[usize; 2]> {
+        let count = |e: &env::Env| [0, 1].map(|t| e.direct_goals(t));
+        self.envs.iter().map(count).collect()
+    }
+    /// Order services as (match, side, (delay, flight, area, pace)). Returns
+    /// whether each was accepted.
+    fn serve(&mut self, orders: Vec<(usize, usize, ServeRow)>) -> PyResult<Vec<bool>> {
+        orders
+            .into_iter()
+            .map(|(lane, side, row)| {
+                let serve = service(row)?;
+                let env = self.envs.get_mut(lane).filter(|_| side < 2);
+                let env = env.ok_or_else(|| PyValueError::new_err("no such match or side"))?;
+                Ok(env.serve(side, serve))
+            })
+            .collect()
+    }
+    /// Play every choice on from this very moment in copies of the match, for
+    /// whoever has the ball. None is the built-in play. Returns float32
+    /// [try, len(OUTCOMES)] in the given order. The matches do not move.
+    fn try_serves<'py>(
+        &self,
+        py: Python<'py>,
+        tries: Vec<(usize, Option<ServeRow>)>,
+        seconds: f32,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if !(0.1..=30.).contains(&seconds) {
+            return Err(PyValueError::new_err("0.1 to 30 seconds"));
+        }
+        let jobs = tries
+            .into_iter()
+            .map(|(lane, row)| {
+                if lane >= self.envs.len() {
+                    return Err(PyValueError::new_err("no such match"));
+                }
+                Ok((lane, row.map(service).transpose()?))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let envs = &self.envs;
+        let mut found = py.detach(|| {
+            std::thread::scope(|scope| {
+                let work = || {
+                    let mut out = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(lane, serve)) = jobs.get(k) else {
+                            return out;
+                        };
+                        out.push((k, envs[lane].try_serves(&[serve], seconds)[0]));
+                    }
+                };
+                let threads: Vec<_> = (0..self.threads).map(|_| scope.spawn(work)).collect();
+                threads
+                    .into_iter()
+                    .flat_map(|t| t.join().expect("a copy failed"))
+                    .collect::<Vec<_>>()
+            })
+        });
+        found.sort_unstable_by_key(|x| x.0);
+        let flat: Vec<f32> = found.into_iter().flat_map(|x| x.1).collect();
+        Ok(floats(py, &flat))
     }
 }
 impl Row<'_> {

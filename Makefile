@@ -849,6 +849,31 @@ accept-a195: accept-a195-core accept-a194
 measure-a195: realism-build
 	$(A171_PY) training/relay_headers.py $(A195_RELAY_DIR)/relays.json
 
+# The winger's service (A196). Collecting, fitting and the long
+# comparison only run when asked for, on this CPU.
+.PHONY: accept-a196 collect-a196 fit-a196 measure-a196
+A196_DIR ?= target/a196
+accept-a196: realism-build
+	cargo test --release --locked -p football-core --lib -- delivery:: live::wing
+	$(A171_PY) -m unittest discover -s training -p 'test_winger.py'
+
+collect-a196: realism-build
+	$(A171_PY) training/collect_winger.py "$(A196_DIR)/train" --seed 9200000 --count 4000 --matches 1200
+	$(A171_PY) training/collect_winger.py "$(A196_DIR)/val" --seed 9300000 --count 1000 --matches 400
+
+fit-a196:
+	$(A171_PY) training/fit_winger.py "$(A196_DIR)"
+
+measure-a196: realism-build
+	$(A171_PY) training/compare_winger.py practice "$(A196_DIR)" --seed 9400000 --name practice
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23000 --count 20 --threads 4 --name match-0 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23020 --count 20 --threads 4 --name match-1 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23040 --count 20 --threads 4 --name match-2 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23060 --count 20 --threads 4 --name match-3 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23080 --count 20 --threads 4 --name match-4 &\
+	wait
+	$(A171_PY) training/compare_winger.py merge "$(A196_DIR)" --name match
+
 # The switch for aerial reads in Godot, from the home page and the command line.
 .PHONY: accept-live-aerial
 accept-live-aerial: build
