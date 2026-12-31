@@ -21,6 +21,14 @@ static func aerial()->int:
 			return flag.get_slice("=",1).to_int()
 	return 0
 
+# Defenders turn to a cross before they jump, both teams (A204).
+static var squared:=-1
+
+static func square_up()->bool:
+	if squared>=0:
+		return squared>0
+	return OS.get_cmdline_user_args().has("--square-up")
+
 # The trained winger and runner, packed by training/export_pair.py (A202).
 const PAIR:="target/a202/pair.bin"
 static var paired:=-1

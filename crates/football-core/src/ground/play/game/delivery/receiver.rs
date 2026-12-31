@@ -375,18 +375,21 @@ mod tests {
     use super::super::super::env::{Env, Start, TEAM, Trial};
     use super::*;
 
+    fn options(seed: u32) -> Options {
+        Options {
+            size: TEAM,
+            seconds: 60,
+            seed,
+            blue: Style::Wide,
+            aerial_ai: aerial::contest::AERIAL_AI | aerial::contest::GUARD,
+            ..Default::default()
+        }
+    }
+
     fn trials(level: u8, seeds: std::ops::Range<u32>) -> Vec<Trial> {
         seeds
             .map(|seed| {
-                let c = Options {
-                    size: TEAM,
-                    seconds: 60,
-                    seed,
-                    blue: Style::Wide,
-                    aerial_ai: aerial::contest::AERIAL_AI | aerial::contest::GUARD,
-                    ..Default::default()
-                };
-                let e = Env::new(c, Start::Wing(level), false).unwrap();
+                let e = Env::new(options(seed), Start::Wing(level), false).unwrap();
                 e.begin(Serve::new(0., 2, 2, 1.), 8.).unwrap()
             })
             .filter(|t| t.runner().is_some())
@@ -453,5 +456,53 @@ mod tests {
         assert_eq!(e.receiver(0), None);
         assert!(!e.finish_cross(0, Finish::new(0, 1).unwrap()));
         assert_eq!(e.receiver(1), None);
+    }
+
+    #[test]
+    fn defence_may_change_for_one_cross() {
+        use super::super::super::aerial::contest::{BOLD, DEFEND, GUARD, LINE, RUNS};
+        let usual = DEFEND | GUARD;
+        let (mut kept, mut other) = (0, 0);
+        for t in trials(3, 0..40) {
+            if t.runner().is_none() {
+                continue;
+            }
+            // The way it already defends changes nothing.
+            let now = t.stage().game().aerial_ai[1] & (usual | LINE | BOLD);
+            assert_eq!(t.finish_against(None, Some(now)), t.finish(None));
+            kept += 1;
+            other += usize::from(
+                t.finish_against(None, Some(usual | LINE))
+                    != t.finish_against(None, Some(usual | BOLD)),
+            );
+        }
+        assert!(kept > 10 && other > 0, "{kept} {other}");
+        let mut e = trials(3, 0..1).remove(0).stage();
+        let before = e.game().aerial_ai;
+        assert!(!e.defend(1, RUNS) && !e.defend(2, LINE));
+        assert_eq!(e.game().aerial_ai, before);
+        assert!(e.defend(1, LINE));
+        assert_eq!(e.game().aerial_ai[0], before[0]);
+    }
+
+    #[test]
+    fn walls_are_optional_and_change_only_where_defenders_go() {
+        use super::super::super::defence::Wall;
+        assert!(Wall::new(Wall::COUNT).is_none());
+        assert_eq!(Wall::new(0), Some(Wall::default()));
+        let mut other = [0; Wall::COUNT];
+        for seed in 0..12 {
+            let e = Env::new(options(seed), Start::Wing(3), false).unwrap();
+            let serve = Serve::new(0.35, 2, 2, 1.);
+            let play = |wall| e.begin_against(serve, 8., wall).unwrap().finish(None);
+            let usual = e.begin(serve, 8.).unwrap().finish(None);
+            for (k, n) in other.iter_mut().enumerate() {
+                let out = play(Wall::new(k));
+                assert_eq!(out, play(Wall::new(k)));
+                *n += usize::from(out != usual);
+            }
+        }
+        assert_eq!(other[0], 0);
+        assert!(other.iter().skip(1).any(|&n| n > 0), "{other:?}");
     }
 }

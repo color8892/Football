@@ -156,6 +156,10 @@ struct Args {
     #[arg(long, requires = "size", conflicts_with = "legacy_physics",
           value_parser = clap::value_parser!(u16))]
     red_aerial_ai: Option<u16>,
+    /// Defenders tell earlier who will head a cross and turn to the ball
+    /// before they jump. For both teams, on top of --aerial-ai.
+    #[arg(long, requires = "aerial_ai")]
+    square_up: bool,
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,
@@ -287,6 +291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             composure: args.composure,
             aerial_ai: args.aerial_ai.unwrap_or_default(),
             aerial_ai_red: args.red_aerial_ai,
+            square_up: args.square_up,
             cross_style: args
                 .cross_style
                 .as_deref()

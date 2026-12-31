@@ -15,7 +15,7 @@ pub mod branch;
 mod carry_inertia;
 mod combos;
 mod counter;
-mod defence;
+pub mod defence;
 pub mod delivery;
 mod dive;
 pub mod env;
@@ -98,6 +98,10 @@ pub struct Options {
     /// Another set for red, so that two settings can meet. Blue keeps the above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aerial_ai_red: Option<u16>,
+    /// Defenders sent to a cross tell earlier who will head it, and turn to
+    /// the ball before they jump (A204). Needs `aerial_ai` with DEFEND.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub square_up: bool,
     /// Force 11-a-side open-play and header practice service profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_style: Option<CrossStyle>,
@@ -170,6 +174,7 @@ impl Default for Options {
             composure: false,
             aerial_ai: 0,
             aerial_ai_red: None,
+            square_up: false,
             cross_style: None,
             size: 7,
             seconds: 60,
@@ -462,6 +467,7 @@ struct Match {
     composure: bool,
     // One set for each team.
     aerial_ai: [u16; 2],
+    box_guard: [defence::Wall; 2],
     live_control: bool,
     live_cross: Option<(usize, V, f32)>,
     // A service ordered for the winger, A196. Nothing sets it in play.
@@ -612,6 +618,7 @@ impl Match {
             realism_pass: c.realism_pass,
             composure: c.composure,
             aerial_ai: [c.aerial_ai, c.aerial_ai_red.unwrap_or(c.aerial_ai)],
+            box_guard: [defence::Wall::usual(c.square_up); 2],
             live_control: false,
             live_cross: None,
             booked: None,
@@ -1196,6 +1203,8 @@ impl Match {
                         flat(p + v * t) - dir * 0.12
                     };
                     ("race", target)
+                } else if let Some(spot) = defence.block.filter(|_| defence.ball == Some(i)) {
+                    ("press", spot)
                 } else if let Some((_, spot)) = defence.cover.filter(|c| c.0 == i) {
                     ("cover", spot)
                 } else if let Some(&(_, spot)) = defence.marks.iter().flatten().find(|m| m.0 == i) {
@@ -1424,13 +1433,13 @@ impl Match {
                 "contain" => 4.2,
                 // Slower than the runners they follow: a good run still wins space.
                 "cover" => 5.,
-                "mark" => 4.2,
+                "mark" => self.box_guard[i / f.n].pace(),
                 "drop" => 5.2,
                 _ => 3.45,
             };
             let max = self.careful(i, self.pace(i, usual) * self.skills[i].pace);
             let factor = self.data.fitness[i].capacity();
-            let look = self.watches(i, p);
+            let look = self.challenge_look(i).or_else(|| self.watches(i, p));
             if self.drives.get(i).is_some_and(active::Drive::down) {
                 let r = &mut self.players[i];
                 r.steer(V::ZERO, 13.);

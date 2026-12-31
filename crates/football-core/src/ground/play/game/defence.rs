@@ -1,6 +1,68 @@
 use super::*;
 mod composure;
 mod shot_line;
+/// How a team sets up against a cross from the wing, before it is struck.
+/// The default is the usual defence. Only where players run and how hard
+/// changes: pace limits, stamina, traction and contacts stay the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wall {
+    /// Stand in the way of the cross instead of going for the ball.
+    pub block: bool,
+    /// Two more players come back to mark in the box.
+    pub crowd: bool,
+    pub mark: Mark,
+    pub read: Reading,
+    /// Turn the brow to the ball before a header, as attackers do.
+    pub face: bool,
+}
+/// How defenders tell which attacker will head a cross, and when.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Reading {
+    /// From where the attackers are running now.
+    #[default]
+    Usual,
+    /// From who can get to the flight first, given place, pace and direction.
+    Reach,
+    /// The same, and never go for a ball the attacker meets earlier.
+    Strict,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mark {
+    #[default]
+    Usual,
+    /// Run with the attacker, on the goal side.
+    Behind,
+    /// Run with the attacker, on the side of the ball.
+    Before,
+}
+impl Wall {
+    pub const COUNT: usize = 72;
+    pub fn new(k: usize) -> Option<Self> {
+        (k < Self::COUNT).then(|| Self {
+            block: k & 1 != 0,
+            crowd: k & 2 != 0,
+            mark: [Mark::Usual, Mark::Behind, Mark::Before][k / 4 % 3],
+            read: [Reading::Usual, Reading::Reach, Reading::Strict][k / 12 % 3],
+            face: k / 36 != 0,
+        })
+    }
+    /// The usual places, with or without squaring up to the ball.
+    pub fn usual(square_up: bool) -> Self {
+        Self {
+            read: if square_up {
+                Reading::Strict
+            } else {
+                Reading::Usual
+            },
+            face: square_up,
+            ..Self::default()
+        }
+    }
+    /// Pace of a marker (m/s), the runners in the box make 6.2.
+    pub(super) fn pace(self) -> f32 {
+        if self.mark == Mark::Usual { 4.2 } else { 6.2 }
+    }
+}
 /// Pressure and marking assignments in open play.
 #[derive(Default)]
 pub(super) struct Defence {
@@ -9,7 +71,10 @@ pub(super) struct Defence {
     /// Follows the player overlapping the carrier.
     pub cover: Option<(usize, V)>,
     /// Wide deliveries use three zones. In the middle these follow receivers.
-    pub marks: [Option<(usize, V)>; 3],
+    /// The last two only come with `Wall::crowd`.
+    pub marks: [Option<(usize, V)>; 5],
+    /// Where the player on the ball shuts the cross.
+    pub block: Option<V>,
 }
 impl Match {
     pub(super) fn defend(&self, team: usize, p: V) -> Defence {
@@ -99,8 +164,20 @@ impl Match {
                 gap(a).total_cmp(&gap(b))
             })
         });
-        let mut taken = [None; 3];
-        for (k, (_, zone)) in f.zones(rival, s).into_iter().enumerate() {
+        let wall = self.box_guard[team];
+        if wall.block && carrier.is_some() {
+            let box_ = dir * (f.z - 8.);
+            out.ball = presser;
+            out.block = Some(ball + (box_ - ball).normalize_or(dir) * 1.7);
+        }
+        let mut taken = [None; 5];
+        let zones = f.zones(rival, s).map(|z| z.1);
+        let more = [
+            dir * (f.z - 9.) - V::X * s * 1.5,
+            dir * (f.z - 14.) - V::X * s * 4.,
+        ];
+        let count = if wall.crowd { 5 } else { 3 };
+        for (k, zone) in zones.into_iter().chain(more).take(count).enumerate() {
             // Take the attacker arriving there, or guard the space.
             let threat = f
                 .ids(rival)
@@ -108,7 +185,7 @@ impl Match {
                 .filter(|&j| Some(j) != carrier && Some(j) != past)
                 .filter(|&j| !taken.contains(&Some(j)))
                 .map(|j| (j, self.players[j].pos.distance(zone)))
-                .filter(|x| x.1 < 7.)
+                .filter(|x| x.1 < if k < 3 { 7. } else { 12. })
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             taken[k] = threat.map(|x| x.0);
             let at = threat.map_or(zone, |(j, _)| {
@@ -119,7 +196,12 @@ impl Match {
             let goal = dir * f.z;
             // Or in front of the runner, in the way of the cross.
             let front = self.aerial(team, aerial::contest::LANE);
-            let (behind, before) = if front { (0.3, 1.3) } else { (1., 0.5) };
+            let (behind, before) = match wall.mark {
+                Mark::Usual if front => (0.3, 1.3),
+                Mark::Usual => (1., 0.5),
+                Mark::Behind => (0.7, 0.3),
+                Mark::Before => (0.2, 0.8),
+            };
             let spot = at
                 + (goal - at).normalize_or(dir) * behind
                 + (ball - at).normalize_or_zero() * before;

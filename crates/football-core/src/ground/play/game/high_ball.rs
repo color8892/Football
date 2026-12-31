@@ -22,6 +22,13 @@ impl Match {
         self.composure && v.x.abs() > 4. && self.spin.y * v.cross(-defending).y.signum() > 12.
     }
 
+    /// Decide anew whether to come for the cross, unless already in the air.
+    pub(super) fn claim_again(&mut self, team: usize, p: V, v: V) {
+        if self.jump[team * self.field.n].is_none() {
+            self.high_ball = self.high_claim(p, v);
+        }
+    }
+
     fn high_claim(&self, p: V, v: V) -> Option<Claim> {
         let f = self.field;
         let team = 1 - self.last / f.n;

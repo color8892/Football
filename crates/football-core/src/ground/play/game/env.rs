@@ -3,6 +3,8 @@
 //! Every player decides alone from an own view of the pitch, ten times a
 //! second. Both teams see themselves attacking the same way, so one policy
 //! can play all eleven positions on either side.
+use super::aerial::contest::{BOLD, LINE, STANCE};
+use super::defence::Wall;
 use super::delivery::receiver::{CHAIN, Chain, Finish};
 use super::delivery::winger::Serve;
 use super::*;
@@ -776,9 +778,44 @@ impl Env {
     pub fn finish_cross(&mut self, team: usize, finish: Finish) -> bool {
         self.receiver(team).is_some() && self.sim.m.tell(team, finish)
     }
+    /// Choose how a team defends from now on, as parts of `aerial_ai`. Only
+    /// the parts about defending a cross change; refused with any other.
+    pub fn defend(&mut self, team: usize, stance: u16) -> bool {
+        let Some(now) = self.sim.m.aerial_ai.get_mut(team) else {
+            return false;
+        };
+        if !self::stance(stance) {
+            return false;
+        }
+        let before = std::mem::replace(now, *now & !STANCE | stance);
+        // The keeper made up his mind right after the kick. Another way to
+        // come for the ball means to look at it again.
+        if (before ^ stance) & (LINE | BOLD) != 0 && self.receiver(1 - team).is_some() {
+            let ball = self.sim.ball();
+            let (p, v) = (ball.translation(), ball.linvel());
+            self.sim.m.claim_again(team, p, v);
+        }
+        true
+    }
+    /// Choose how a team sets up against crosses from now on.
+    pub fn set_wall(&mut self, team: usize, wall: Wall) {
+        self.sim.m.box_guard[team] = wall;
+    }
     /// A copy that plays one service up to the decision of its runner.
     pub fn begin(&self, serve: Option<Serve>, seconds: f32) -> Option<Trial> {
+        self.begin_against(serve, seconds, None)
+    }
+    /// The same with the other team setting up in its own way from now on.
+    pub fn begin_against(
+        &self,
+        serve: Option<Serve>,
+        seconds: f32,
+        wall: Option<Wall>,
+    ) -> Option<Trial> {
         let mut env = self.copy();
+        if let (Some(wall), Some(i)) = (wall, env.sim.m.owner) {
+            env.set_wall(1 - i / TEAM, wall);
+        }
         let chain = Chain::new(&mut env.sim, serve, seconds)?;
         let mut trial = Trial { env, chain };
         while !trial.chain.over(&trial.env.sim) && trial.runner().is_none() {
@@ -952,6 +989,11 @@ impl Env {
     }
 }
 
+/// Whether these parts of `aerial_ai` are only about defending a cross.
+pub fn stance(parts: u16) -> bool {
+    parts & !STANCE == 0
+}
+
 /// A cross in a copy of a match, stopped where its runner has to decide.
 /// Never used in play.
 pub struct Trial {
@@ -986,8 +1028,22 @@ impl Trial {
             self.env.observe(self.chain.team(), k, out);
         }
     }
+    /// What the keeper of the other team sees at that moment.
+    pub fn observe_keeper(&self, out: &mut [f32]) {
+        if self.runner().is_some() {
+            self.env.observe(1 - self.chain.team(), 0, out);
+        }
+    }
     /// Play on to the end with this choice. The trial itself stays.
     pub fn finish(&self, finish: Option<Finish>) -> [f32; CHAIN.len()] {
+        self.finish_against(finish, None)
+    }
+    /// The same against another way to defend, chosen at this moment.
+    pub fn finish_against(
+        &self,
+        finish: Option<Finish>,
+        stance: Option<u16>,
+    ) -> [f32; CHAIN.len()] {
         let mut t = Self {
             env: self.env.copy(),
             chain: self.chain.clone(),
@@ -998,6 +1054,9 @@ impl Trial {
             if let Some(finish) = finish {
                 t.env.finish_cross(team, finish);
             }
+        }
+        if let Some(stance) = stance {
+            t.env.defend(1 - team, stance);
         }
         while !t.chain.over(&t.env.sim) {
             t.play(PERIOD);

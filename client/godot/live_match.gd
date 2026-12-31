@@ -61,9 +61,13 @@ func start() -> void:
 		"--seed",str(seed_value),"--blue","wide","--red","balanced"])
 	var flags := OS.get_cmdline_user_args()
 	var aerial := Library.aerial()
+	if Library.square_up() and aerial<=0:
+		aerial = Library.AERIAL
 	if aerial>0:
 		# Implies --composure and everything below it.
 		args.append_array(["--aerial-ai",str(aerial)])
+		if Library.square_up():
+			args.append("--square-up")
 	elif flags.has("--composure") or Library.pair():
 		args.append("--composure")
 	elif flags.has("--realism-pass"):

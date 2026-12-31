@@ -117,6 +117,27 @@ func _ready():
 		show_aerial.call())
 	show_aerial.call()
 	add_child(aerial)
+	var square:=UI.chip("",false)
+	square.name="SquareUp"
+	square.position=Vector2(752,66)
+	square.size=Vector2(160,34)
+	square.tooltip_text="用於即時對戰與傳中練習，兩隊都套用。後衛會更早看出誰要頂球，並面向來球起跳。會一併開啟進階爭頂。"
+	var show_square:=func():
+		square.text="後衛搶球："+("開" if Library.square_up() else "關")
+		UI.light(square,Library.square_up())
+	square.pressed.connect(func():
+		Library.squared=0 if Library.square_up() else 1
+		if Library.square_up() and Library.aerial()<=0:
+			Library.picked=Library.AERIAL
+			show_aerial.call()
+		show_square.call())
+	show_square.call()
+	add_child(square)
+	# It builds on the aerial reads, so it goes off with them.
+	aerial.pressed.connect(func():
+		if Library.aerial()<=0:
+			Library.squared=0
+			show_square.call())
 	var pair:=UI.chip("",false)
 	pair.name="PairAI"
 	pair.position=Vector2(922,66)

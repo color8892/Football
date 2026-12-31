@@ -974,7 +974,7 @@ pair: realism-build
 	$(A171_PY) training/export_pair.py $(PAIR_MODELS)
 
 live-pair: pair
-	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- --pair="$(CURDIR)/$(A202_DIR)/pair.bin" --aerial-ai
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- --pair="$(CURDIR)/$(A202_DIR)/pair.bin" --aerial-ai $(LIVE)
 
 accept-a202: pair
 	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery::
@@ -1041,3 +1041,18 @@ league-a201: $(A200_DIR)/bin/football_sim.so
 		--entrant "seed 2" "$(A201_DIR)/seed-2/winger.pt" "$(A201_DIR)/seed-2/receiver.pt" \
 		--entrant "seed 3" "$(A201_DIR)/seed-3/winger.pt" "$(A201_DIR)/seed-3/receiver.pt"
 	$(A200_PY) training/league.py test "$(A201_DIR)/test.json" --league "$(A201_DIR)/validate.json" --seed $(A201_TEST) --seeds 50 --workers $(A200_JOBS)
+
+# Defenders turn to a cross before they jump, and the measurements that led there (A204).
+.PHONY: accept-a204 measure-a204
+A204_DIR ?= target/a204
+A204_PAIR = --winger "$(PAIR_DIR_a201)/winger.pt" --receiver "$(PAIR_DIR_a201)/receiver.pt"
+accept-a204: build realism-build
+	cargo test --release --locked -p football-core --lib -- game::box_play:: game::delivery::
+	$(call PHYSICAL_CHECK,check_live_aerial)
+	$(call PHYSICAL_CHECK,check_live_match) --aerial-ai=317 --square-up
+	$(call PHYSICAL_CHECK,check_live_match)
+
+measure-a204: realism-build
+	mkdir -p $(A204_DIR)
+	$(A171_PY) training/wall_ceiling.py $(A204_PAIR) --seed 13800000 --walls 0 36 40 60 64
+	$(A171_PY) training/compare_wall.py $(A204_DIR)/match.json $(A204_PAIR) --wall 60 --seed 28000 --matches 160

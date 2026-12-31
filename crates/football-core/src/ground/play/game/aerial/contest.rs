@@ -41,6 +41,8 @@ pub(in super::super) const BOLD: u16 = 8192;
 pub(in super::super) const FISTS: u16 = 16384;
 /// Markers stand on the ball side of their runner, in the way of the cross.
 pub(in super::super) const LANE: u16 = 32768;
+/// What a team may change for a single cross against it.
+pub(in super::super) const STANCE: u16 = DEFEND | SHARE | GUARD | LINE | BOLD | FISTS | LANE;
 /// The parts that held up in paired tests. Runs, shared marking and the
 /// trunk swing showed no reliable gain. Placement scores beyond the balance
 /// of a match (A194).
@@ -141,6 +143,8 @@ impl Rival {
 #[derive(Clone, Copy)]
 pub(in super::super) struct Duty {
     pub target: V,
+    /// The ball at the contact, on the ground plane.
+    pub ball: V,
     pub meet: f32,
     pub leap: bool,
     pub wins: bool,
@@ -261,6 +265,12 @@ impl Match {
             .map(|(_, t, p)| (t, p))
     }
 
+    /// The earliest contact within reach of a player, as (time, ball).
+    pub(in super::super) fn first_header(&self, i: usize, arc: &[(f32, V)]) -> Option<(f32, V)> {
+        let duty = self.defend_cross(i, arc, None)?;
+        arc.iter().copied().find(|a| a.0 >= duty.meet)
+    }
+
     /// Head the ball clear before the runner if possible, else close the shot.
     pub(in super::super) fn defend_cross(
         &self,
@@ -278,9 +288,14 @@ impl Match {
             ..body
         };
         let source = self.sight.0;
+        let late = if self.box_guard[i / f.n].read == defence::Reading::Strict {
+            0.
+        } else {
+            LATE
+        };
         let mut best: Option<Duty> = None;
         for &(time, p) in arc {
-            if threat.is_some_and(|(t, _)| time > t + LATE) {
+            if threat.is_some_and(|(t, _)| time > t + late) {
                 break;
             }
             for (leap, height, coast) in
@@ -299,6 +314,7 @@ impl Match {
                 if best.is_none_or(|b| cost < b.cost) {
                     best = Some(Duty {
                         target,
+                        ball: flat(p),
                         meet: time,
                         leap,
                         wins: true,
@@ -316,6 +332,7 @@ impl Match {
         let effort = body.effort(r, target, time, if leap { 0.30 } else { 0. })?;
         (effort < 1.6).then_some(Duty {
             target,
+            ball: flat(p),
             meet: time,
             leap,
             wins: false,
