@@ -419,6 +419,22 @@ mod tests {
     }
 
     #[test]
+    fn a_keeper_who_fists_meets_the_same_ball_and_never_holds_it() {
+        let [usual, fists] = [0, aerial::contest::FISTS].map(|bits| {
+            let options = Options {
+                composure: true,
+                aerial_ai_red: Some(bits),
+                ..Options::default()
+            };
+            crossing_with(0., 12., false, options)
+        });
+        assert!(usual.held && !fists.held && fists.owner.is_none());
+        let [a, b] = [&usual, &fists].map(|m| &m.data.contacts[0]);
+        assert_eq!((a.action, b.action), ("catch", "punch"));
+        assert_eq!((a.ball, a.fraction), (b.ball, b.fraction));
+    }
+
+    #[test]
     fn two_palm_catch_and_one_fist_remain_swept_collisions() {
         let clean = crossing(0., 12., false, true);
         assert!(clean.held && clean.owner == Some(11));

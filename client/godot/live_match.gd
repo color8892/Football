@@ -23,6 +23,7 @@ var size := 11
 var seconds := 120
 var seed_value := 0
 var replay_dir := "target/played"
+var pair_file := ""
 var paused := false
 
 func _ready() -> void:
@@ -63,7 +64,7 @@ func start() -> void:
 	if aerial>0:
 		# Implies --composure and everything below it.
 		args.append_array(["--aerial-ai",str(aerial)])
-	elif flags.has("--composure"):
+	elif flags.has("--composure") or Library.pair():
 		args.append("--composure")
 	elif flags.has("--realism-pass"):
 		args.append("--realism-pass")
@@ -71,6 +72,8 @@ func start() -> void:
 		args.append("--match-tuning")
 	elif flags.has("--contact-physics") or (not wing.is_empty() and not flags.has("--a115")):
 		args.append("--contact-physics")
+	if Library.pair():
+		args.append_array(["--pair",pair_file if pair_file!="" else Library.pair_file()])
 	if not wing.is_empty():
 		args.append_array(["--wing-start",wing])
 	hud.practice(wing)
@@ -119,6 +122,12 @@ func set_pause(value: bool) -> void:
 	hud.status("paused" if paused else "")
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3:
+		view.plan_shown = hud.toggle_plan()
+		if not state.is_empty():
+			view.plan(state)
+		get_viewport().set_input_as_handled()
+		return
 	if not wing.is_empty() and event.is_pressed() and not event.is_echo():
 		var swap: bool = event is InputEventKey and event.keycode == KEY_TAB
 		var retry: bool = event is InputEventKey and event.keycode == KEY_R

@@ -3,6 +3,8 @@
 //! Every player decides alone from an own view of the pitch, ten times a
 //! second. Both teams see themselves attacking the same way, so one policy
 //! can play all eleven positions on either side.
+use super::delivery::receiver::{CHAIN, Chain, Finish};
+use super::delivery::winger::Serve;
 use super::*;
 
 pub const TEAM: usize = 11;
@@ -59,6 +61,9 @@ pub enum Start {
     Solo(u8),
     /// The same with a red player on the ball and the blue keeper.
     Guard(u8),
+    /// Blue number 8 on the ball on the wing, before the cross. Level 1 has
+    /// only the keeper against it, 2 also markers in the box, 3 both teams.
+    Wing(u8),
 }
 /// How long a practised header may take, and how close the ball comes to the
 /// player at each level.
@@ -66,6 +71,8 @@ const HEADER: u32 = 7 * HZ / 2;
 const REACH: [f32; 4] = [1., 1.5, 2., 2.5];
 /// How long a player may take to beat the keeper alone.
 const SOLO: u32 = 12 * HZ;
+/// How long a move down the wing is played on.
+const WING: u32 = 9 * HZ;
 /// How long a practised corner is played on after the kick.
 const DRILL: u32 = 8 * HZ;
 impl Start {
@@ -89,8 +96,11 @@ impl Start {
             "guard-duo" => Ok(Self::Guard(3)),
             "guard-1" => Ok(Self::Guard(1)),
             "guard-2" => Ok(Self::Guard(2)),
+            "wing-1" => Ok(Self::Wing(1)),
+            "wing-2" => Ok(Self::Wing(2)),
+            "wing-3" => Ok(Self::Wing(3)),
             _ => Err(
-                "expected kickoff, open, attack, defend, corner, header-1 to header-4, header-dive, solo-1, solo-2, guard-1, guard-2, duo, guard-duo, feed-1 or feed-2",
+                "expected kickoff, open, attack, defend, corner, header-1 to header-4, header-dive, solo-1, solo-2, guard-1, guard-2, duo, guard-duo, feed-1, feed-2 or wing-1 to wing-3",
             ),
         }
     }
@@ -126,6 +136,119 @@ pub struct Env {
 }
 /// Height at which a ball can be headed.
 const HEAD: f32 = 1.95;
+impl Sim {
+    /// Where a free ball comes down to head height, as anybody can tell from
+    /// seeing it fly.
+    pub(super) fn landing(&self) -> Option<(V, f32)> {
+        let (ball, m) = (self.ball(), &self.m);
+        (m.owner.is_none() && !m.held)
+            .then(|| setpiece::drop_point(ball.translation(), ball.linvel(), ball.angvel(), HEAD))
+            .flatten()
+    }
+    /// View of player `k` of a team, always playing towards positive z.
+    pub(super) fn observe(
+        &self,
+        landing: Option<(V, f32)>,
+        team: usize,
+        k: usize,
+        out: &mut [f32],
+    ) {
+        let m = &self.m;
+        let f = m.field;
+        let i = team * TEAM + k;
+        let s = f.dir(team).z;
+        let r = m.players[i];
+        let ball = self.ball();
+        let (p, v) = (ball.translation(), ball.linvel());
+        let fit = &m.data.fitness[i];
+        let yes = |b: bool| f32::from(b);
+        let mut n = 0;
+        let mut put = |x: f32| {
+            out[n] = x.clamp(-5., 5.);
+            n += 1;
+        };
+        // The player.
+        for x in [
+            r.pos.x * s / f.x,
+            r.pos.z * s / f.z,
+            r.vel.x * s / 8.,
+            r.vel.z * s / 8.,
+            r.face.x * s,
+            r.face.z * s,
+            fit.energy,
+            fit.burst,
+            yes(m.winded[i]),
+            yes(m.tick < m.recovery[i]),
+        ] {
+            put(x);
+        }
+        for j in 0..TEAM {
+            put(yes(j == k));
+        }
+        // The ball and who has it.
+        let gap = |j: usize| m.players[j].pos.distance_squared(flat(p));
+        let nearer = f.ids(team).skip(1).filter(|&j| gap(j) < gap(i)).count();
+        let mates = m.owner.is_some_and(|o| o / TEAM == team);
+        for x in [
+            (p.x - r.pos.x) * s / 30.,
+            (p.z - r.pos.z) * s / 30.,
+            p.y / 3.,
+            v.x * s / 20.,
+            v.y / 10.,
+            v.z * s / 20.,
+            p.x * s / f.x,
+            p.z * s / f.z,
+            yes(m.owner == Some(i)),
+            yes(mates),
+            yes(m.owner.is_some() && !mates),
+            yes(m.held),
+            yes(m.pending == Some(i)),
+            yes(m.strike.is_some_and(|t| t.0 == i)),
+            // Close up, where a few centimetres decide the next touch.
+            (p.x - r.pos.x) * s,
+            (p.z - r.pos.z) * s,
+            yes(m.trial.is_some_and(|t| t.0 == i)),
+            yes(m.trial.is_some_and(|t| t.0 / TEAM == team)),
+            // Time since the last kick or change of possession.
+            (m.tick - m.since) as f32 / (3 * HZ) as f32,
+            nearer as f32 / 5.,
+            m.closest(i) / 5.,
+        ] {
+            put(x);
+        }
+        // Everybody else, the own team first.
+        let offside = f.offside(team, p, &m.players);
+        for j in f.all(team).filter(|&j| j != i) {
+            let q = m.players[j];
+            put((q.pos.x - r.pos.x) * s / 30.);
+            put((q.pos.z - r.pos.z) * s / 30.);
+            put(q.vel.x * s / 8.);
+            put(q.vel.z * s / 8.);
+            put(yes(offside & (1 << j) != 0));
+            put(yes(m.owner == Some(j)));
+        }
+        for j in f.all(1 - team) {
+            let q = m.players[j];
+            put((q.pos.x - r.pos.x) * s / 30.);
+            put((q.pos.z - r.pos.z) * s / 30.);
+            put(q.vel.x * s / 8.);
+            put(q.vel.z * s / 8.);
+            put(yes(m.owner == Some(j)));
+        }
+        let [us, them] = [m.data.score[team], m.data.score[1 - team]];
+        put((us as f32 - them as f32) / 3.);
+        put((1. - self.tick as f32 / (self.c.seconds * HZ) as f32).max(0.));
+        // Time since leaving the ground.
+        put(m.jump[i].map_or(0., |t| (m.tick - t) as f32 / 78.));
+        // Way to where the ball comes down, from afar and close up, and the
+        // time left. All zero without such a ball.
+        let (gap, time) = landing.map_or((V::ZERO, 0.), |(at, t)| ((at - r.pos) * s, t));
+        for x in [gap.x / 30., gap.z / 30., gap.x, gap.z, time] {
+            put(x);
+        }
+        debug_assert_eq!(n, OBS);
+    }
+}
 impl Match {
     /// Clear the practice area before placing the participants. Each side
     /// waits in its own row, at the given distance back from halfway.
@@ -169,20 +292,16 @@ impl Env {
             | Start::HeaderDive
             | Start::Header(_)
             | Start::Solo(_)
-            | Start::Guard(_) => {}
+            | Start::Guard(_)
+            | Start::Wing(_) => {}
             _ => env.scatter(),
         }
         env.play_on();
         env.look_ahead();
         Ok(env)
     }
-    /// What anybody can tell from seeing the ball fly.
     fn look_ahead(&mut self) {
-        let ball = self.sim.ball();
-        let m = &self.sim.m;
-        self.landing = (m.owner.is_none() && !m.held)
-            .then(|| setpiece::drop_point(ball.translation(), ball.linvel(), ball.angvel(), HEAD))
-            .flatten();
+        self.landing = self.sim.landing();
     }
     pub fn done(&self) -> bool {
         self.sim.done()
@@ -299,6 +418,7 @@ impl Env {
                     }
                     Start::Solo(level) => self.next_solo(level, 0),
                     Start::Guard(level) => self.next_solo(level, 1),
+                    Start::Wing(level) => self.next_wing(level),
                     _ => self.next_corner(),
                 }
             } else if self.live() {
@@ -373,6 +493,11 @@ impl Env {
                     || self.live()
                         && (m.tick - self.since >= SOLO
                             || m.owner.is_some_and(|i| i / TEAM != team))
+            }
+            Start::Wing(_) => {
+                self.sim.next.is_some()
+                    || m.dead.is_some()
+                    || self.live() && m.tick - self.since >= WING
             }
             _ => false,
         }
@@ -557,6 +682,143 @@ impl Env {
         self.tries += 1;
         self.since = m.tick;
     }
+    /// The winger has the ball at the feet and has not kicked it yet.
+    fn next_wing(&mut self, level: u8) {
+        let mut dice =
+            Noise::new(self.sim.c.seed ^ 0x3196_0000 ^ self.tries.wrapping_mul(0x9E37_79B9));
+        let Sim {
+            m,
+            world,
+            id,
+            old,
+            next,
+            ..
+        } = &mut self.sim;
+        let mut roll = |a: f32, b: f32| a + (b - a) * dice.uniform();
+        let f = m.field;
+        let d = f.dir(0);
+        *next = None;
+        let ball = &mut world.bodies[*id];
+        m.restart(Restart::new("drill", 0, d * (f.z - 20.)), ball);
+        m.dead = None;
+        m.line_up_away(0, 14., 20.);
+        let side = if roll(0., 1.) < 0.5 { -1. } else { 1. };
+        let depth = roll(6., 24.);
+        let spot = d * (f.z - depth) + V::X * side * roll(18., 27.);
+        let face = (d * roll(0.2, 1.) - V::X * side * roll(0., 1.)).normalize_or(d);
+        let mut put = |i: usize, p: V, face: V| m.players[i] = Runner::new(p, face, 0);
+        put(live::KICKER, spot - face * 0.31, face);
+        let (blue, red) = live::SHAPE;
+        for (i, (x, back)) in blue.into_iter().chain(red).enumerate() {
+            let take = match level {
+                1 => matches!(i, 7 | 9 | 10 | 11),
+                2 => matches!(i, 5 | 7 | 9 | 10 | 11 | 13 | 14 | 16),
+                _ => true,
+            };
+            if i == live::KICKER || !take {
+                continue;
+            }
+            let loose = if i % f.n == 0 { 0.6 } else { 2.5 };
+            let own = i < f.n;
+            let mut back = back + roll(-loose, loose);
+            if own {
+                // Nobody waits ahead of the ball, so all of blue is onside.
+                back = back.max(depth + 0.5);
+            }
+            let mut at = d * (f.z - back) + V::X * (x * side + roll(-loose, loose));
+            if i == f.n + 1 {
+                // The full-back closes the winger down.
+                at = spot + d * roll(0.5, 4.) - V::X * side * roll(1.5, 5.);
+            }
+            let at = f.clamp(at);
+            let face = if own { d } else { (spot - at).normalize_or(-d) };
+            put(i, at, face);
+        }
+        ball.set_translation(spot + UP * R, true);
+        ball.set_linvel(V::ZERO, true);
+        ball.set_angvel(V::ZERO, true);
+        m.last = live::KICKER;
+        m.owner = Some(m.last);
+        m.control = Some(0);
+        m.since = m.tick;
+        m.booked = None;
+        m.told = None;
+        m.bump();
+        m.capture(old);
+        self.tries += 1;
+        self.since = m.tick;
+    }
+    /// The winger of a team who may be given a service now.
+    pub fn server(&self, team: usize) -> Option<usize> {
+        let m = &self.sim.m;
+        let i = m.owner.filter(|i| i / TEAM == team)?;
+        (self.live() && m.may_serve(i, self.sim.ball().translation())).then_some(i % TEAM)
+    }
+    /// Order one service. It is refused when nobody is there to take it.
+    pub fn serve(&mut self, team: usize, serve: Serve) -> bool {
+        let ball = self.sim.ball().translation();
+        self.server(team)
+            .is_some_and(|k| self.sim.m.book(team * TEAM + k, ball, serve))
+    }
+    /// What each choice would lead to, for the winger now on the ball.
+    pub fn try_serves(&self, serves: &[Option<Serve>], seconds: f32) -> Vec<[f32; 11]> {
+        serves
+            .iter()
+            .map(|&s| self.sim.try_serve(s, seconds))
+            .collect()
+    }
+    /// The runner of a team who may be told now how to meet a cross.
+    pub fn receiver(&self, team: usize) -> Option<usize> {
+        let i = self.sim.m.may_finish(team).filter(|_| self.live())?;
+        (self.sim.m.tick - self.sim.m.since <= PERIOD).then_some(i % TEAM)
+    }
+    /// Tell the runner once. It is refused when no cross is on its way.
+    pub fn finish_cross(&mut self, team: usize, finish: Finish) -> bool {
+        self.receiver(team).is_some() && self.sim.m.tell(team, finish)
+    }
+    /// A copy that plays one service up to the decision of its runner.
+    pub fn begin(&self, serve: Option<Serve>, seconds: f32) -> Option<Trial> {
+        let mut env = self.copy();
+        let chain = Chain::new(&mut env.sim, serve, seconds)?;
+        let mut trial = Trial { env, chain };
+        while !trial.chain.over(&trial.env.sim) && trial.runner().is_none() {
+            trial.play(PERIOD);
+        }
+        Some(trial)
+    }
+    fn copy(&self) -> Self {
+        Self {
+            sim: self.sim.fork(),
+            start: self.start,
+            frames: None,
+            tries: self.tries,
+            whole: self.whole,
+            runs: self.runs,
+            since: self.since,
+            landing: self.landing,
+        }
+    }
+    /// Goals of a team from a cross that no teammate touched on the way.
+    pub fn direct_goals(&self, team: usize) -> usize {
+        let data = &self.sim.m.data;
+        data.events
+            .iter()
+            .filter(|e| e.kind == "goal" && e.team == team)
+            .filter(|e| {
+                data.contacts
+                    .iter()
+                    .rev()
+                    .skip_while(|c| c.tick > e.tick)
+                    .take_while(|c| c.tick + 6 * HZ > e.tick)
+                    .find(|c| c.player / TEAM == team)
+                    .is_some_and(|c| c.action == "cross")
+            })
+            .count()
+    }
+    /// Practised tries begun so far, to tell one from the next.
+    pub fn tries(&self) -> u32 {
+        self.tries
+    }
     fn totals(&self) -> Totals {
         let m = &self.sim.m;
         Totals {
@@ -650,102 +912,7 @@ impl Env {
     }
     /// View of player `k` of a team, always playing towards positive z.
     pub fn observe(&self, team: usize, k: usize, out: &mut [f32]) {
-        let m = &self.sim.m;
-        let f = m.field;
-        let i = team * TEAM + k;
-        let s = f.dir(team).z;
-        let r = m.players[i];
-        let ball = self.sim.ball();
-        let (p, v) = (ball.translation(), ball.linvel());
-        let fit = &m.data.fitness[i];
-        let yes = |b: bool| f32::from(b);
-        let mut n = 0;
-        let mut put = |x: f32| {
-            out[n] = x.clamp(-5., 5.);
-            n += 1;
-        };
-        // The player.
-        for x in [
-            r.pos.x * s / f.x,
-            r.pos.z * s / f.z,
-            r.vel.x * s / 8.,
-            r.vel.z * s / 8.,
-            r.face.x * s,
-            r.face.z * s,
-            fit.energy,
-            fit.burst,
-            yes(m.winded[i]),
-            yes(m.tick < m.recovery[i]),
-        ] {
-            put(x);
-        }
-        for j in 0..TEAM {
-            put(yes(j == k));
-        }
-        // The ball and who has it.
-        let gap = |j: usize| m.players[j].pos.distance_squared(flat(p));
-        let nearer = f.ids(team).skip(1).filter(|&j| gap(j) < gap(i)).count();
-        let mates = m.owner.is_some_and(|o| o / TEAM == team);
-        for x in [
-            (p.x - r.pos.x) * s / 30.,
-            (p.z - r.pos.z) * s / 30.,
-            p.y / 3.,
-            v.x * s / 20.,
-            v.y / 10.,
-            v.z * s / 20.,
-            p.x * s / f.x,
-            p.z * s / f.z,
-            yes(m.owner == Some(i)),
-            yes(mates),
-            yes(m.owner.is_some() && !mates),
-            yes(m.held),
-            yes(m.pending == Some(i)),
-            yes(m.strike.is_some_and(|t| t.0 == i)),
-            // Close up, where a few centimetres decide the next touch.
-            (p.x - r.pos.x) * s,
-            (p.z - r.pos.z) * s,
-            yes(m.trial.is_some_and(|t| t.0 == i)),
-            yes(m.trial.is_some_and(|t| t.0 / TEAM == team)),
-            // Time since the last kick or change of possession.
-            (m.tick - m.since) as f32 / (3 * HZ) as f32,
-            nearer as f32 / 5.,
-            m.closest(i) / 5.,
-        ] {
-            put(x);
-        }
-        // Everybody else, the own team first.
-        let offside = f.offside(team, p, &m.players);
-        for j in f.all(team).filter(|&j| j != i) {
-            let q = m.players[j];
-            put((q.pos.x - r.pos.x) * s / 30.);
-            put((q.pos.z - r.pos.z) * s / 30.);
-            put(q.vel.x * s / 8.);
-            put(q.vel.z * s / 8.);
-            put(yes(offside & (1 << j) != 0));
-            put(yes(m.owner == Some(j)));
-        }
-        for j in f.all(1 - team) {
-            let q = m.players[j];
-            put((q.pos.x - r.pos.x) * s / 30.);
-            put((q.pos.z - r.pos.z) * s / 30.);
-            put(q.vel.x * s / 8.);
-            put(q.vel.z * s / 8.);
-            put(yes(m.owner == Some(j)));
-        }
-        let [us, them] = [m.data.score[team], m.data.score[1 - team]];
-        put((us as f32 - them as f32) / 3.);
-        put((1. - self.sim.tick as f32 / (self.sim.c.seconds * HZ) as f32).max(0.));
-        // Time since leaving the ground.
-        put(m.jump[i].map_or(0., |t| (m.tick - t) as f32 / 78.));
-        // Way to where the ball comes down, from afar and close up, and the
-        // time left. All zero without such a ball.
-        let (gap, time) = self
-            .landing
-            .map_or((V::ZERO, 0.), |(at, t)| ((at - r.pos) * s, t));
-        for x in [gap.x / 30., gap.z / 30., gap.x, gap.z, time] {
-            put(x);
-        }
-        debug_assert_eq!(n, OBS);
+        self.sim.observe(self.landing, team, k, out);
     }
     /// Orders that can do something now: the acts, the receivers, the jumps,
     /// the powers of a header.
@@ -782,6 +949,60 @@ impl Env {
         for (a, x) in Power::ALL.into_iter().zip(powers) {
             *x = f32::from(a == Power::Usual || m.can_head(i, p));
         }
+    }
+}
+
+/// A cross in a copy of a match, stopped where its runner has to decide.
+/// Never used in play.
+pub struct Trial {
+    env: Env,
+    chain: Chain,
+}
+impl Trial {
+    fn play(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            if self.chain.over(&self.env.sim) {
+                break;
+            }
+            self.env.sim.advance();
+            self.chain.follow(&self.env.sim);
+        }
+        self.env.look_ahead();
+    }
+    /// Who has to decide, if the cross got that far.
+    pub fn runner(&self) -> Option<usize> {
+        if self.chain.over(&self.env.sim) {
+            return None;
+        }
+        self.env.receiver(self.chain.team())
+    }
+    #[cfg(test)]
+    pub(super) fn stage(&self) -> Env {
+        self.env.copy()
+    }
+    /// What the runner sees at that moment.
+    pub fn observe(&self, out: &mut [f32]) {
+        if let Some(k) = self.runner() {
+            self.env.observe(self.chain.team(), k, out);
+        }
+    }
+    /// Play on to the end with this choice. The trial itself stays.
+    pub fn finish(&self, finish: Option<Finish>) -> [f32; CHAIN.len()] {
+        let mut t = Self {
+            env: self.env.copy(),
+            chain: self.chain.clone(),
+        };
+        let team = t.chain.team();
+        if let Some(k) = t.runner() {
+            t.chain.tell(team * TEAM + k);
+            if let Some(finish) = finish {
+                t.env.finish_cross(team, finish);
+            }
+        }
+        while !t.chain.over(&t.env.sim) {
+            t.play(PERIOD);
+        }
+        t.chain.result(&t.env.sim)
     }
 }
 

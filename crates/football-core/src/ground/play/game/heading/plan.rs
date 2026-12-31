@@ -13,7 +13,9 @@ impl Match {
     }
 
     pub(in super::super) fn ai_heading(&self, i: usize) -> bool {
-        self.open_header(i) && (!self.live_control || i >= self.field.n) && self.pilot[i].is_none()
+        self.open_header(i)
+            && (!self.live_control || i >= self.field.n || self.finish_of(i).is_some())
+            && self.pilot[i].is_none()
     }
 
     pub(in super::super) fn heading_plan(&self, i: usize, p: V) -> Option<(V, f32)> {
@@ -45,7 +47,7 @@ impl Match {
             let width = if pressed { 1.65 } else { 2.35 };
             (goal + V::X * (corner * width) + UP * 0.77, 7.)
         };
-        if attacking && (!pressed || range < 7.5) {
+        if attacking && (!pressed || range < 7.5 || self.finish_at_goal(i)) {
             return Some(finish());
         }
         // Do not try to cushion a contested cross inside the own box.

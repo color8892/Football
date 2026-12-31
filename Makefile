@@ -849,6 +849,62 @@ accept-a195: accept-a195-core accept-a194
 measure-a195: realism-build
 	$(A171_PY) training/relay_headers.py $(A195_RELAY_DIR)/relays.json
 
+# The winger's service (A196). Collecting, fitting and the long
+# comparison only run when asked for, on this CPU.
+.PHONY: accept-a196 collect-a196 fit-a196 measure-a196
+A196_DIR ?= target/a196
+accept-a196: realism-build
+	cargo test --release --locked -p football-core --lib -- delivery:: live::wing
+	$(A171_PY) -m unittest discover -s training -p 'test_winger.py'
+
+collect-a196: realism-build
+	$(A171_PY) training/collect_winger.py "$(A196_DIR)/train" --seed 9200000 --count 4000 --matches 1200
+	$(A171_PY) training/collect_winger.py "$(A196_DIR)/val" --seed 9300000 --count 1000 --matches 400
+
+fit-a196:
+	$(A171_PY) training/fit_winger.py "$(A196_DIR)"
+
+measure-a196: realism-build
+	$(A171_PY) training/compare_winger.py practice "$(A196_DIR)" --seed 9400000 --name practice
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23000 --count 20 --threads 4 --name match-0 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23020 --count 20 --threads 4 --name match-1 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23040 --count 20 --threads 4 --name match-2 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23060 --count 20 --threads 4 --name match-3 &\
+	$(A171_PY) training/compare_winger.py match "$(A196_DIR)" --seed 23080 --count 20 --threads 4 --name match-4 &\
+	wait
+	$(A171_PY) training/compare_winger.py merge "$(A196_DIR)" --name match
+
+# Winger and runner in turn (A197). Training and the long comparison only run
+# when asked for, on this CPU. Rounds already finished are kept.
+.PHONY: accept-a197 train-a197 measure-a197
+A197_DIR ?= target/a197
+accept-a197: realism-build
+	cargo test --release --locked -p football-core --lib -- delivery:: game::heading game::aerial
+	$(A171_PY) -m unittest discover -s training -p 'test_pair.py'
+	$(A171_PY) -m unittest discover -s training -p 'test_winger.py'
+
+train-a197: realism-build
+	$(subst python3 -B,,$(A171_PY)) training/train_pair.sh "$(A197_DIR)/run"
+
+A197_PAIR = --old-winger "$(A196_DIR)/winger.pt" --winger "$(A197_DIR)/run/3-winger/winger.pt" --receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+measure-a197: realism-build
+	$(A171_PY) training/compare_pair.py practice "$(A197_DIR)/practice.json" $(A197_PAIR) --seed 10900000 --count 800 --matches 250
+	$(A171_PY) training/compare_pair.py match "$(A197_DIR)/match.json" $(A197_PAIR) --seed 23400 --matches 60
+
+# The keeper against crosses that nobody meets (A198). The long comparison
+# needs the winger of A196 and only runs when asked for.
+.PHONY: accept-a198-keeper measure-a198-keeper
+A198_DIR ?= target/a198
+A198_WINGER ?= $(A196_DIR)/winger.pt
+accept-a198-keeper: realism-build
+	cargo test --release --locked -p football-core --lib -- goalkeeper::
+	$(A171_PY) -m unittest discover -s training -p 'test_keeper.py'
+
+measure-a198-keeper: realism-build
+	$(A171_PY) training/compare_keeper.py practice "$(A198_WINGER)" "$(A198_DIR)/practice.json" --seed 9600000 --count 1000 --matches 300
+	$(A171_PY) training/compare_keeper.py match "$(A198_WINGER)" "$(A198_DIR)/match.json" --seed 23200 --matches 60
+	$(A171_PY) training/duel_matches.py "$(A198_DIR)/duel.json" 2365 317 --seed 23300 --count 10
+
 # The switch for aerial reads in Godot, from the home page and the command line.
 .PHONY: accept-live-aerial
 accept-live-aerial: build
@@ -869,3 +925,119 @@ accept-duel: realism-build
 # 400 full matches. Use a new seed for every new comparison.
 measure-duel: realism-build
 	$(A171_PY) training/duel_matches.py $(DUEL_DIR)/duel-$(DUEL_SEED).json $(DUEL) --seed $(DUEL_SEED)
+
+# Winger and runner against many ways to defend a cross (A198). The opponents
+# kept back are only for the comparison after training.
+.PHONY: accept-a198 train-a198 measure-a198
+accept-a198: accept-a198-keeper
+	cargo test --release --locked -p football-core --lib -- game::tests:: delivery::
+	$(A171_PY) -m unittest discover -s training -p 'test_pool.py'
+
+train-a198: realism-build
+	$(subst python3 -B,,$(A171_PY)) training/train_pool.sh "$(A198_DIR)/pool" "$(A197_DIR)/run/4-receiver/receiver.pt"
+
+A198_PAIR = --old-winger "$(A197_DIR)/run/3-winger/winger.pt" --old-receiver "$(A197_DIR)/run/4-receiver/receiver.pt" \
+	--winger "$(A198_DIR)/pool/1-winger/winger.pt" --receiver "$(A198_DIR)/pool/2-receiver/receiver.pt"
+measure-a198: realism-build
+	$(A171_PY) training/compare_pool.py practice held_out "$(A198_DIR)/pool-held-out.json" $(A198_PAIR) --seed 11600000
+	$(A171_PY) training/compare_pool.py match held_out "$(A198_DIR)/pool-match.json" $(A198_PAIR) --seed 23500 --matches 60
+	$(A171_PY) training/compare_pool.py match usual "$(A198_DIR)/pool-usual.json" $(A198_PAIR) --seed 23600 --matches 60
+
+# What follows the first contact, with three rewards for the second ball (A199).
+.PHONY: accept-a199 train-a199 measure-a199
+A199_DIR ?= target/a199
+A199_PAIR = --winger "$(A197_DIR)/run/3-winger/winger.pt" --receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+accept-a199: realism-build
+	cargo test --release --locked -p football-core --lib -- delivery:: box_play:: game::env
+	$(A171_PY) -m unittest discover -s training -p 'test_second.py'
+	$(A171_PY) -m unittest discover -s training -p 'test_pair.py'
+
+train-a199: realism-build
+	$(subst python3 -B,,$(A171_PY)) training/train_second.sh "$(A199_DIR)/run" "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt"
+
+measure-a199: realism-build
+	$(A171_PY) training/compare_second.py practice "$(A199_DIR)/run" "$(A199_DIR)/practice.json" $(A199_PAIR) --seed 12200000
+	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/match.json" $(A199_PAIR) --seed 23700 --matches 60
+	$(A171_PY) training/compare_second.py match "$(A199_DIR)/run" "$(A199_DIR)/again.json" $(A199_PAIR) --seed 23800 --matches 120 --groups before none won
+
+# The trained winger and runner in live matches (A202, A203). Without trained
+# models there is nothing to pack, and the built-in play goes on.
+.PHONY: pair live-pair accept-a202 accept-a203-core accept-a203 measure-a203
+A202_DIR ?= target/a202
+# The champion of A201. PAIR=a200 or PAIR=a197 packs an earlier one.
+PAIR ?= a201
+PAIR_DIR_a201 = $(or $(A201_DIR),target/a201)/seed-2
+PAIR_DIR_a200 = $(or $(A200_DIR),target/a200)/run
+PAIR_FROM = $(if $(filter a197,$(PAIR)),"$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt","$(PAIR_DIR_$(PAIR))/winger.pt" "$(PAIR_DIR_$(PAIR))/receiver.pt")
+PAIR_MODELS = $(PAIR_FROM) "$(A202_DIR)/pair.bin"
+pair: realism-build
+	$(A171_PY) training/export_pair.py $(PAIR_MODELS)
+
+live-pair: pair
+	XDG_DATA_HOME="$(CURDIR)/target/godot-data" godot --path client/godot res://live_cross.tscn -- --pair="$(CURDIR)/$(A202_DIR)/pair.bin" --aerial-ai
+
+accept-a202: pair
+	cargo test --release --locked -p football-core --lib -- game::live:: game::delivery::
+	$(A171_PY) -m unittest discover -s training -p 'test_live_pair.py'
+	$(A171_PY) training/check_live_pair.py $(PAIR_MODELS) "$(A199_DIR)/run/winger/val" "$(A199_DIR)/run/receiver/val" --out "$(A202_DIR)/check.json"
+
+accept-a203-core: accept-a202
+
+accept-a203: accept-a203-core
+	$(call PHYSICAL_CHECK,check_live_pair)
+	$(call PHYSICAL_CHECK,check_live_match) --pair --aerial-ai=317
+	$(call PHYSICAL_CHECK,check_live_match)
+
+measure-a203: pair
+	python3 -B tools/live_pair_cases.py "$(A202_DIR)/pair.bin" target/a203 --replays
+
+# Ten million steps of whole matches in shards that can be resumed (A200).
+# Long runs start only by name. The game is frozen so that a rebuild does not mix.
+.PHONY: accept-a200 bench-a200 train-a200 measure-a200
+A200_DIR ?= target/a200
+A200_STEPS ?= 10000000
+A200_JOBS ?= 22
+A200_PY = PYTHONPATH=$(A200_DIR)/bin python3 -B
+A200_PAIR = --winger "$(A197_DIR)/run/3-winger/winger.pt" --receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+A200_OLD = --old-winger "$(A197_DIR)/run/3-winger/winger.pt" --old-receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+$(A200_DIR)/bin/football_sim.so:
+	$(MAKE) realism-build
+	mkdir -p $(A200_DIR)/bin
+	cp target/release/football_sim.so $@
+
+accept-a200: realism-build
+	$(A171_PY) -m unittest discover -s training -p 'test_closed.py'
+
+bench-a200: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/bench_closed.py --workers 1 12 $(A200_JOBS)
+
+train-a200: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/collect_closed.py "$(A200_DIR)/run/train" $(A200_PAIR) --steps $(A200_STEPS) --seed 12600000 --workers $(A200_JOBS)
+	$(A200_PY) training/collect_closed.py "$(A200_DIR)/run/val" $(A200_PAIR) --steps 1000000 --seed 12700000 --workers $(A200_JOBS)
+	$(A200_PY) training/fit_closed.py "$(A200_DIR)/run" --old "$(A199_DIR)/run" --base-winger "$(A197_DIR)/run/3-winger/winger.pt" --base-receiver "$(A197_DIR)/run/4-receiver/receiver.pt"
+
+measure-a200: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/compare_pool.py practice every "$(A200_DIR)/practice.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 12800000 --count 70 --matches 24
+	$(A200_PY) training/compare_pool.py match every "$(A200_DIR)/match.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 24100 --matches 240
+	$(A200_PY) training/compare_pool.py match every "$(A200_DIR)/again.json" $(A200_OLD) --winger "$(A200_DIR)/run/winger.pt" --receiver "$(A200_DIR)/run/receiver.pt" --seed 24400 --matches 240
+
+# Three independent repetitions of A200 and earlier versions against each other (A201).
+.PHONY: accept-a201 train-a201 league-a201
+A201_DIR ?= target/a201
+A201_VALIDATE ?= 25800
+A201_TEST ?= 26800
+accept-a201: realism-build
+	$(A171_PY) -m unittest discover -s training -p 'test_league.py'
+
+train-a201: $(A200_DIR)/bin/football_sim.so
+	$(subst python3 -B,,$(A200_PY)) sh training/train_seeds.sh "$(A201_DIR)" "$(A199_DIR)/run" "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt" $(A200_STEPS) $(A200_JOBS)
+
+league-a201: $(A200_DIR)/bin/football_sim.so
+	$(A200_PY) training/league.py validate "$(A201_DIR)/validate.json" --seed $(A201_VALIDATE) --seeds 20 --workers $(A200_JOBS) --old "$(A199_DIR)/run" \
+		--entrant built-in - - --entrant A196 target/a196/direct-goals/winger.pt - \
+		--entrant A197 "$(A197_DIR)/run/3-winger/winger.pt" "$(A197_DIR)/run/4-receiver/receiver.pt" \
+		--entrant A198 target/a198/pool/1-winger/winger.pt target/a198/pool/2-receiver/receiver.pt \
+		--entrant "seed 1" "$(A200_DIR)/run/winger.pt" "$(A200_DIR)/run/receiver.pt" \
+		--entrant "seed 2" "$(A201_DIR)/seed-2/winger.pt" "$(A201_DIR)/seed-2/receiver.pt" \
+		--entrant "seed 3" "$(A201_DIR)/seed-3/winger.pt" "$(A201_DIR)/seed-3/receiver.pt"
+	$(A200_PY) training/league.py test "$(A201_DIR)/test.json" --league "$(A201_DIR)/validate.json" --seed $(A201_TEST) --seeds 50 --workers $(A200_JOBS)

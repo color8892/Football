@@ -14,6 +14,7 @@ class Stadium:
 const CHALK:=Color("#edf5e7")
 const GREEN:=Color("#c6ff4a")
 const INK:=Color("#092030")
+const AMBER:=Color("#ffc15c")
 const FLAT:=Vector3(1.,0.,1.)
 var squad:Array[Actor]=[]
 var camera:Camera3D
@@ -23,6 +24,10 @@ var shade:MeshInstance3D
 var marker:MeshInstance3D
 var pointer:MeshInstance3D
 var landing:MeshInstance3D
+# Shown with F3: who follows the model, and where the ball comes down to head height.
+var plan_shown:=false
+var chosen:MeshInstance3D
+var meeting:MeshInstance3D
 # Dark panels around the twelve vertices of an icosahedron.
 # The pitch uses a distant camera, so leave most of the ball white.
 const PANELS="""
@@ -91,6 +96,10 @@ func setup(pitch:Dictionary):
 	shade=_blob(_field,0.16)
 	landing=_ring(0.31,0.34,CHALK)
 	marker=_ring(0.55,0.64,GREEN)
+	chosen=_ring(0.74,0.84,AMBER)
+	meeting=_ring(0.42,0.52,AMBER)
+	chosen.visible=false
+	meeting.visible=false
 	var cone:=CylinderMesh.new()
 	cone.top_radius=0.17
 	cone.bottom_radius=0.
@@ -136,6 +145,7 @@ func present(state:Dictionary):
 		runner=actor.get_bone_global_pose(0).origin*FLAT
 		marker.position=runner+Vector3.UP*0.038
 		pointer.position=actor.get_bone_global_pose(3).origin+Vector3.UP*0.49
+	plan(state)
 	if tick<_last_tick:
 		_overview_until=-1
 	for event in state.get("events",[]):
@@ -153,6 +163,17 @@ func present(state:Dictionary):
 				if not stadium.goals.has(goal):
 					stadium.goals.append(goal)
 		stadium.show_at(tick/120.,camera)
+
+func plan(state:Dictionary):
+	var pair=state.get("pair")
+	var on:bool=plan_shown and pair!=null and pair.on
+	var who:=int(pair.runner) if on and pair.runner!=null else -1
+	chosen.visible=who>=0 and who<squad.size() and squad[who].visible
+	if chosen.visible:
+		chosen.position=squad[who].get_bone_global_pose(0).origin*FLAT+Vector3.UP*0.034
+	meeting.visible=on and pair.landing!=null
+	if meeting.visible:
+		meeting.position=Vector3(pair.landing[0],0.03,pair.landing[1])
 
 # Fit the ball and selected player in the actual orthographic projection.
 # Ground depth contributes less screen height than a high ball does.

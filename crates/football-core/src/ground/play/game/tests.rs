@@ -909,6 +909,24 @@ fn each_dangerous_zone_in_the_box_gets_its_own_defender() {
 }
 
 #[test]
+fn markers_can_stand_in_the_way_of_the_cross() {
+    let (mut m, _, s, ..) = wide_defence();
+    let f = m.field;
+    let p = V::X * s * 24. + f.dir(0) * (f.z - 12.);
+    m.players[10].pos = p;
+    let at = f.zones(0, s)[0].1;
+    m.players[9].pos = at;
+    m.players[9].vel = V::ZERO;
+    let [usual, front] = [0, aerial::contest::LANE].map(|bits| {
+        m.aerial_ai = [0, bits];
+        m.defend(1, p).marks[0].unwrap().1
+    });
+    let toward = (flat(p) - at).normalize();
+    assert!((front - at).dot(toward) > (usual - at).dot(toward) + 0.5);
+    assert!(front.distance(at) < 1.7);
+}
+
+#[test]
 fn counter_defends_in_a_narrow_short_block_behind_the_ball() {
     let mut m = open_play();
     let f = m.field;

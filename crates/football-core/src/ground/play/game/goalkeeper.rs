@@ -1,6 +1,7 @@
 use super::*;
 use skills::chance;
 mod claim;
+mod cross;
 pub(super) mod handling;
 mod positioning;
 /// Rough place of a rolling ball after some time.

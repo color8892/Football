@@ -8,6 +8,40 @@ pub enum Wing {
     Right,
 }
 
+/// The player on the ball.
+pub(in super::super) const KICKER: usize = 8;
+type Side = [(f32, f32); 11];
+/// Across towards the ball and depth from the goal line, blue then red.
+/// Keeper, back four, midfield, wide player, centre-forward, far runner.
+pub(in super::super) const SHAPE: (Side, Side) = (
+    [
+        (0., 97.),
+        (-22., 55.),
+        (-8., 60.),
+        (8., 59.),
+        (20., 43.),
+        (2., 32.),
+        (-12., 23.),
+        (1., 18.),
+        (24., 13.),
+        (4., 10.),
+        (-5., 12.),
+    ],
+    [
+        (0., 1.6),
+        (19., 13.),
+        (3.2, 8.7),
+        (-4., 9.9),
+        (-15., 14.),
+        (-8., 21.),
+        (7., 17.),
+        (13., 28.),
+        (-20., 38.),
+        (3., 47.),
+        (23., 37.),
+    ],
+);
+
 impl Wing {
     pub(super) fn place(self, sim: &mut Sim) -> Result<(), &'static str> {
         if sim.c.size != 11 || sim.c.red_starts {
@@ -22,34 +56,8 @@ impl Wing {
                 Wing::Right => 1.,
             };
         let spot = |x: f32, depth: f32| d * (f.z - depth) + across * x;
-        // Keeper, back four, midfield, wide player, centre-forward, far runner.
-        let blue = [
-            (0., 97.),
-            (-22., 55.),
-            (-8., 60.),
-            (8., 59.),
-            (20., 43.),
-            (2., 32.),
-            (-12., 23.),
-            (1., 18.),
-            (24., 13.),
-            (4., 10.),
-            (-5., 12.),
-        ];
-        let red = [
-            (0., 1.6),
-            (19., 13.),
-            (3.2, 8.7),
-            (-4., 9.9),
-            (-15., 14.),
-            (-8., 21.),
-            (7., 17.),
-            (13., 28.),
-            (-20., 38.),
-            (3., 47.),
-            (23., 37.),
-        ];
-        let kicker = 8;
+        let (blue, red) = SHAPE;
+        let kicker = KICKER;
         let ball = spot(24., 13.) + UP * R;
         for (i, (x, depth)) in blue.into_iter().chain(red).enumerate() {
             let pos = spot(x, depth);
