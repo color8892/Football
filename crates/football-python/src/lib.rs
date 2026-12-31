@@ -986,9 +986,11 @@ impl Row<'_> {
     }
 }
 /// Play one episode with a recorded replay. `policy` gets the observation and
-/// mask bytes and returns the orders, as in `Pitches.step`.
+/// mask bytes and returns the orders, as in `Pitches.step`. `server` and
+/// `runner` get the observation of blue's winger on the ball, or of the runner
+/// a cross is meant for, and return a service, a finish or None.
 #[pyfunction]
-#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None))]
+#[pyo3(signature=(policy,*,seconds,start,blue,red,both=false,seed=1,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None,server=None,runner=None))]
 #[allow(clippy::too_many_arguments)]
 fn record(
     py: Python<'_>,
@@ -1011,6 +1013,8 @@ fn record(
     assist: bool,
     aim: bool,
     cross_style: Option<&str>,
+    server: Option<Bound<'_, PyAny>>,
+    runner: Option<Bound<'_, PyAny>>,
 ) -> PyResult<String> {
     use env::{MASK, OBS, TEAM};
     let c = Options {
@@ -1039,6 +1043,22 @@ fn record(
     let wide = TEAM * (1 + usize::from(both));
     let width = order_width(aim);
     while !e.done() {
+        let seen = |k: usize| {
+            let mut obs = vec![0.; OBS];
+            e.observe(0, k, &mut obs);
+            floats(py, &obs)
+        };
+        if let Some((k, f)) = e.server(0).zip(server.as_ref()) {
+            let row: Option<ServeRow> = f.call1((seen(k),))?.extract()?;
+            if let Some(row) = row {
+                e.serve(0, service(row)?);
+            }
+        } else if let Some((k, f)) = e.receiver(0).zip(runner.as_ref()) {
+            let row: Option<(usize, usize)> = f.call1((seen(k),))?.extract()?;
+            if let Some(row) = row {
+                e.finish_cross(0, ending(row)?);
+            }
+        }
         let mut obs = vec![0.; wide * OBS];
         let mut mask = vec![0.; wide * MASK];
         for i in 0..wide {
