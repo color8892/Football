@@ -443,11 +443,13 @@ fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Pitches>()?;
     m.add_class::<Trials>()?;
     m.add_class::<LivePair>()?;
+    m.add_class::<LiveCarrier>()?;
     m.add_function(wrap_pyfunction!(record, m)?)?;
     m.add_function(wrap_pyfunction!(header_branches, m)?)?;
     m.add_function(wrap_pyfunction!(penalties, m)?)?;
     m.add_function(wrap_pyfunction!(shootout, m)?)?;
     m.add("SIGNALS", env::SIGNALS.to_vec())?;
+    m.add("LED", env::LED.to_vec())?;
     m.add("OUTCOMES", OUTCOMES.to_vec())?;
     m.add("CHAIN", CHAIN.to_vec())?;
     m.add("SHAPE", (env::TEAM, env::OBS, env::MASK, env::ACTION))?;
@@ -586,6 +588,24 @@ impl LivePair {
             );
         }
         Ok((floats(py, &values), taken, time))
+    }
+}
+/// The carrier exactly as a live match uses it (A205).
+#[pyclass]
+struct LiveCarrier(std::sync::Arc<football_core::ground::play::game::delivery::carrier::Carrier>);
+#[pymethods]
+impl LiveCarrier {
+    #[new]
+    fn new(raw: &[u8]) -> PyResult<Self> {
+        football_core::ground::play::game::delivery::carrier::Carrier::read(raw)
+            .map(|c| Self(std::sync::Arc::new(c)))
+            .map_err(PyValueError::new_err)
+    }
+    /// For one view and plan the value of each choice, and the choice taken.
+    fn choose(&self, obs: Vec<f32>, idea: Vec<f32>) -> PyResult<(Vec<f32>, usize)> {
+        let broken = |_| PyValueError::new_err("broken view or forecast");
+        let values = self.0.values(&obs, &idea).map_err(broken)?;
+        Ok((values, self.0.choose(&obs, &idea).map_err(broken)?))
     }
 }
 /// Several matches side by side. Blue always takes orders, red does when
@@ -856,6 +876,61 @@ impl Pitches {
             self.envs.iter().map(who).collect(),
             self.envs.iter().map(env::Env::tries).collect(),
         )
+    }
+    /// Who has the ball at the feet and may lead it, as [match, side] with -1 for nobody.
+    fn carriers(&self) -> Vec<[i32; 2]> {
+        let who = |e: &env::Env| [0, 1].map(|t| e.carrier(t).map_or(-1, |k| k as i32));
+        self.envs.iter().map(who).collect()
+    }
+    /// From now on this model leads the ball for a team, as (match, side).
+    /// It ends with the match.
+    fn lead_by(&mut self, model: &LiveCarrier, teams: Vec<(usize, usize)>) -> PyResult<()> {
+        for (lane, side) in teams {
+            let env = self.envs.get_mut(lane).filter(|_| side < 2);
+            let env = env.ok_or_else(|| PyValueError::new_err("no such match or side"))?;
+            env.lead_by(side, model.0.clone());
+        }
+        Ok(())
+    }
+    /// The built-in plan of the carrier, float32 [match, side, IDEA]; zeros for nobody.
+    fn ideas<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let of = |e: &env::Env| [0, 1].map(|t| e.carrier_idea(t).unwrap_or([0.; env::IDEA]));
+        let all: Vec<_> = self.envs.iter().flat_map(of).collect();
+        floats(py, &all.concat())
+    }
+    /// Lead the ball another way in copies of the match, as (match, None or
+    /// (across, ahead, sprint, steps), shake). Returns float32 [try, len(LED)].
+    fn try_leads<'py>(
+        &self,
+        py: Python<'py>,
+        tries: Vec<(usize, Option<(f32, f32, bool, u32)>, u32)>,
+        seconds: f32,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if !(1.2..=30.).contains(&seconds) {
+            return Err(PyValueError::new_err("1.2 to 30 seconds"));
+        }
+        let valid = |t: &(usize, Option<(f32, f32, bool, u32)>, u32)| {
+            t.0 < self.envs.len() && t.1.is_none_or(|l| l.0.is_finite() && l.1.is_finite())
+        };
+        if !tries.iter().all(valid) {
+            return Err(PyValueError::new_err("no such match or direction"));
+        }
+        let envs = &self.envs;
+        let found = py.detach(|| {
+            spread(self.threads, tries.len(), |k| {
+                let (lane, lead, shake) = tries[k];
+                let lead = lead.map(|(across, ahead, sprint, steps)| env::Lead {
+                    across,
+                    ahead,
+                    sprint,
+                    steps,
+                });
+                envs[lane].try_lead(lead, shake, seconds)
+            })
+        });
+        let found: Option<Vec<_>> = found.into_iter().collect();
+        let found = found.ok_or_else(|| PyValueError::new_err("nobody has the ball"))?;
+        Ok(floats(py, &found.concat()))
     }
     /// Goals from crosses that no teammate touched, as [match, blue and red].
     fn direct_goals(&self) -> Vec<[usize; 2]> {

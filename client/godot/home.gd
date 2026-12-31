@@ -155,6 +155,23 @@ func _ready():
 		pair.tooltip_text="找不到模型。請先在專案目錄執行 make pair。"
 	show_pair.call()
 	add_child(pair)
+	var dribble:=UI.chip("",false)
+	dribble.name="DribbleAI"
+	dribble.position=Vector2(582,66)
+	dribble.size=Vector2(160,34)
+	var show_dribble:=func():
+		dribble.text="AI 盤帶："+("開" if Library.dribble() else "關")
+		UI.light(dribble,Library.dribble())
+	dribble.pressed.connect(func():
+		Library.dribbling=0 if Library.dribble() else 1
+		show_dribble.call())
+	dribble.tooltip_text="實驗功能，用於即時對戰與傳中練習。對手在前場被逼近時，照訓練過的模型選帶球方向。比賽中按 F3 看決策。"
+	dribble.disabled=not FileAccess.file_exists(Library.dribble_file())
+	if dribble.disabled:
+		Library.dribbling=0
+		dribble.tooltip_text="找不到模型。請先在專案目錄執行 make carry。"
+	show_dribble.call()
+	add_child(dribble)
 	var scroll:=ScrollContainer.new()
 	scroll.position=Vector2(22,116)
 	scroll.size=Vector2(1250,604)

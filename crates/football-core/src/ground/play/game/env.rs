@@ -5,9 +5,11 @@
 //! can play all eleven positions on either side.
 use super::aerial::contest::{BOLD, LINE, STANCE};
 use super::defence::Wall;
+use super::delivery::carrier::{Carrier, Leading};
 use super::delivery::receiver::{CHAIN, Chain, Finish};
 use super::delivery::winger::Serve;
 use super::*;
+use std::sync::Arc;
 
 pub const TEAM: usize = 11;
 /// Physics ticks between two decisions.
@@ -135,6 +137,8 @@ pub struct Env {
     since: u32,
     /// Where a free ball in the air comes down to head height, and when.
     landing: Option<(V, f32)>,
+    /// Who leads the ball by a trained model. Copies play on without it.
+    led: [Option<(Arc<Carrier>, Leading)>; 2],
 }
 /// Height at which a ball can be headed.
 const HEAD: f32 = 1.95;
@@ -146,6 +150,67 @@ impl Sim {
         (m.owner.is_none() && !m.held)
             .then(|| setpiece::drop_point(ball.translation(), ball.linvel(), ball.angvel(), HEAD))
             .flatten()
+    }
+    /// The outfield player of a team with the ball at the feet, free to choose.
+    pub(super) fn carrier(&self, team: usize) -> Option<usize> {
+        let m = &self.m;
+        let i = m.owner.filter(|i| i / TEAM == team && i % TEAM != 0)?;
+        let free = self.running()
+            && !m.held
+            && m.strike.is_none()
+            && m.feint.is_none()
+            && m.swerving(i).is_none()
+            && m.tick >= m.since + 24
+            && m.tick >= m.recovery[i];
+        free.then_some(i % TEAM)
+    }
+    /// What the built-in play has in mind for the carrier of a team right now,
+    /// in the order of `IDEA`. Only what that player knows; nothing is played on.
+    pub(super) fn carrier_idea(&self, team: usize) -> Option<[f32; IDEA]> {
+        let i = team * TEAM + self.carrier(team)?;
+        let m = &self.m;
+        let f = m.field;
+        let s = f.dir(team).z;
+        let r = m.players[i];
+        let p = flat(self.ball().translation());
+        let give = m.wall_pass(i, p);
+        let wait = m.patience(i, p, give.is_some());
+        let first = f.decide(i, p, &m.players, m.styles[team], None);
+        let mut plan = give.unwrap_or(first);
+        if m.calibrated {
+            plan = m.tempo_plan(i, p, plan);
+        }
+        let counter = m.counter_outlet(i, p);
+        let plan = counter.unwrap_or(plan);
+        let age = m.tick - m.since;
+        let mut out = [0.; IDEA];
+        let kinds = ["carry", "pass", "long", "shot", "cross", "through"];
+        if let Some(k) = kinds.iter().position(|&k| k == plan.kind) {
+            out[k] = 1.;
+        }
+        let roles = ["drive", "cut", "shield", "rush", "check", "turn"];
+        if let Some(k) = roles.iter().position(|&k| k == m.roles[i]) {
+            out[6 + k] = 1.;
+        }
+        let to = plan.target - r.pos;
+        let run = (m.targets[i] - r.pos).clamp_length_max(10.);
+        out[12..].copy_from_slice(&[
+            to.x * s / 20.,
+            to.z * s / 20.,
+            run.x * s / 5.,
+            run.z * s / 5.,
+            f.lane(p, plan.target, team, &m.players).clamp(-3., 4.) / 2.,
+            age as f32 / 240.,
+            (wait as f32 - age as f32).clamp(-120., 480.) / 240.,
+            f32::from(counter.is_some()),
+            f32::from(give.is_some()),
+            f32::from(first.kind == "shot"),
+        ]);
+        Some(out)
+    }
+    /// Whether play goes on, without a whistle, a foul or a restart.
+    fn running(&self) -> bool {
+        self.next.is_none() && self.m.halt.is_none() && self.m.dead.is_none()
     }
     /// View of player `k` of a team, always playing towards positive z.
     pub(super) fn observe(
@@ -286,6 +351,7 @@ impl Env {
             runs: 0,
             since: 0,
             landing: None,
+            led: [None, None],
         };
         env.tick();
         match start {
@@ -381,8 +447,7 @@ impl Env {
         self.tries += 1;
     }
     fn live(&self) -> bool {
-        let sim = &self.sim;
-        sim.next.is_none() && sim.m.halt.is_none() && sim.m.dead.is_none()
+        self.sim.running()
     }
     fn tick(&mut self) {
         self.sim.advance();
@@ -769,6 +834,73 @@ impl Env {
             .map(|&s| self.sim.try_serve(s, seconds))
             .collect()
     }
+    /// The outfield player of a team with the ball at the feet, free to choose.
+    pub fn carrier(&self, team: usize) -> Option<usize> {
+        self.sim.carrier(team)
+    }
+    /// What the built-in play has in mind for that player.
+    pub fn carrier_idea(&self, team: usize) -> Option<[f32; IDEA]> {
+        self.sim.carrier_idea(team)
+    }
+    /// A trained model leads the ball for this team from now on (A205).
+    pub fn lead_by(&mut self, team: usize, model: Arc<Carrier>) {
+        self.led[team] = Some((model, Leading::default()));
+    }
+    /// Play on in a copy in which the carrier leads the ball this way first
+    /// and the built-in tactics then take over. None is the built-in play.
+    /// `shake` varies what nobody can foresee: the errors of later kicks and
+    /// a few centimetres in the roll of the ball.
+    pub fn try_lead(
+        &self,
+        lead: Option<Lead>,
+        shake: u32,
+        seconds: f32,
+    ) -> Option<[f32; LED.len()]> {
+        let mut e = self.copy();
+        let i = e.sim.m.owner?;
+        let team = i / TEAM;
+        let mut dice = Noise::new(shake ^ 0x1EAD_0000);
+        e.sim.m.noise = Noise::new(shake.max(1));
+        let id = e.sim.id;
+        let ball = &mut e.sim.world.bodies[id];
+        let nudge = V::new(dice.uniform() - 0.5, 0., dice.uniform() - 0.5) * 0.3;
+        ball.set_linvel(ball.linvel() + nudge, true);
+        let before = e.totals();
+        let mut mine = true;
+        let mut kept = false;
+        for step in 0..(seconds * HZ as f32 / PERIOD as f32) as u32 {
+            let mut orders = [None; 2 * TEAM];
+            mine &= e.sim.m.owner == Some(i);
+            if let Some(lead) = lead.filter(|l| mine && step < l.steps) {
+                orders[i] = Some(Command {
+                    across: lead.across,
+                    ahead: lead.ahead,
+                    sprint: lead.sprint,
+                    ..Command::default()
+                });
+            }
+            e.step(&orders);
+            if step == 11 {
+                kept = e.sim.m.control == Some(team);
+            }
+            if e.done() {
+                break;
+            }
+        }
+        let now = e.totals();
+        let f = e.sim.m.field;
+        let p = e.sim.ball().translation();
+        let more = |t: usize| (now.score[t] - before.score[t]) as f32;
+        Some([
+            more(team),
+            more(1 - team),
+            f32::from(kept),
+            now.control.map_or(0., |t| if t == team { 1. } else { -1. }),
+            p.x.abs() / f.x,
+            p.dot(f.dir(team)) / f.z,
+            (now.shots[team] - before.shots[team]) as f32,
+        ])
+    }
     /// The runner of a team who may be told now how to meet a cross.
     pub fn receiver(&self, team: usize) -> Option<usize> {
         let i = self.sim.m.may_finish(team).filter(|_| self.live())?;
@@ -833,6 +965,7 @@ impl Env {
             runs: self.runs,
             since: self.since,
             landing: self.landing,
+            led: [None, None],
         }
     }
     /// Goals of a team from a cross that no teammate touched on the way.
@@ -889,6 +1022,12 @@ impl Env {
         let before = self.totals();
         let first_event = self.sim.m.data.events.len();
         self.sim.m.pilot.copy_from_slice(orders);
+        for (team, led) in self.led.iter_mut().enumerate() {
+            if let Some((model, leading)) = led {
+                // A broken view leaves the built-in play.
+                let _ = leading.order(model, &mut self.sim, team, true);
+            }
+        }
         for _ in 0..PERIOD {
             if self.done() || !self.live() || self.try_over() {
                 break;
@@ -988,6 +1127,25 @@ impl Env {
         }
     }
 }
+
+/// Lead the ball one way for a while (A205). Directions as in `Command`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lead {
+    pub across: f32,
+    pub ahead: f32,
+    pub sprint: bool,
+    /// Decisions it lasts, a tenth of a second each.
+    pub steps: u32,
+}
+/// Length of `Env::carrier_idea`: the plan (carry, pass, long, shot, cross,
+/// through), the way of running (drive, cut, shield, rush, check, turn), where
+/// the plan and the run lead, the free lane, time on the ball and time left,
+/// and whether a counter, a return pass or a shot is on.
+pub const IDEA: usize = 22;
+/// What `Env::try_lead` returns, for the team of the carrier.
+pub const LED: [&str; 7] = [
+    "points", "conceded", "kept", "control", "width", "depth", "shots",
+];
 
 /// Whether these parts of `aerial_ai` are only about defending a cross.
 pub fn stance(parts: u16) -> bool {

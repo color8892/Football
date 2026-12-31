@@ -1,8 +1,8 @@
 //! A request advances the match once. No simulation clock runs while paused.
 use football_core::ground::play::game::{
     Act, Options,
-    delivery::policy::Pair,
-    live::{Input, Learned, Session, Wing},
+    delivery::{carrier::Carrier, policy::Pair},
+    live::{Dribble, Input, Learned, Session, Wing},
 };
 use serde_json::{Value, json};
 use std::{
@@ -73,6 +73,7 @@ pub fn run(
     path: Option<PathBuf>,
     wing: Option<&str>,
     pair: Option<&Path>,
+    dribble: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let side = match wing {
         Some("left") => Some(Wing::Left),
@@ -81,12 +82,16 @@ pub fn run(
         _ => return Err("expected left or right wing".into()),
     };
     let mut session = Session::start(c, path.is_some(), side)?;
+    // A bad file must not keep anybody from playing.
+    let read =
+        |file: &Path| std::fs::read(file).map_err(|_| "the model file is missing".to_string());
     if let Some(file) = pair {
-        // A bad file must not keep anybody from playing.
-        let model = std::fs::read(file)
-            .map_err(|_| "the model file is missing".to_string())
-            .and_then(|raw| Pair::read(&raw).map_err(str::to_string));
+        let model = read(file).and_then(|raw| Pair::read(&raw).map_err(str::to_string));
         session.learn(Learned::new(model));
+    }
+    if let Some(file) = dribble {
+        let model = read(file).and_then(|raw| Carrier::read(&raw).map_err(str::to_string));
+        session.dribble(Dribble::new(model));
     }
     let mut out = BufWriter::new(io::stdout().lock());
     let mut lines = io::stdin().lock().lines();

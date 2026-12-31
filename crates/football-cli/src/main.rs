@@ -170,6 +170,10 @@ struct Args {
     /// Needs --composure. The built-in play goes on without a usable file.
     #[arg(long, requires = "live")]
     pair: Option<PathBuf>,
+    /// Trained carrier for red in live play, from training/export_carrier.py.
+    /// Needs --composure. The built-in play goes on without a usable file.
+    #[arg(long, requires = "live")]
+    dribble: Option<PathBuf>,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
     #[arg(long, requires = "size")]
     cross_style: Option<String>,
@@ -317,6 +321,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 args.replay,
                 args.wing_start.as_deref(),
                 args.pair.as_deref(),
+                args.dribble.as_deref(),
             );
         }
         let books = [book.clone(), book];

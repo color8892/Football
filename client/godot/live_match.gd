@@ -24,6 +24,7 @@ var seconds := 120
 var seed_value := 0
 var replay_dir := "target/played"
 var pair_file := ""
+var dribble_file := ""
 var paused := false
 
 func _ready() -> void:
@@ -68,7 +69,7 @@ func start() -> void:
 		args.append_array(["--aerial-ai",str(aerial)])
 		if Library.square_up():
 			args.append("--square-up")
-	elif flags.has("--composure") or Library.pair():
+	elif flags.has("--composure") or Library.pair() or Library.dribble():
 		args.append("--composure")
 	elif flags.has("--realism-pass"):
 		args.append("--realism-pass")
@@ -78,6 +79,8 @@ func start() -> void:
 		args.append("--contact-physics")
 	if Library.pair():
 		args.append_array(["--pair",pair_file if pair_file!="" else Library.pair_file()])
+	if Library.dribble():
+		args.append_array(["--dribble",dribble_file if dribble_file!="" else Library.dribble_file()])
 	if not wing.is_empty():
 		args.append_array(["--wing-start",wing])
 	hud.practice(wing)

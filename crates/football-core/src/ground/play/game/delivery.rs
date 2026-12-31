@@ -1,6 +1,7 @@
 //! Open-play service. Only the kick is planned. From boot contact onwards
 //! both attackers and defenders must read the actual spinning ball.
 use super::*;
+pub mod carrier;
 mod manual;
 #[cfg(test)]
 mod placement;

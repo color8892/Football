@@ -47,6 +47,24 @@ static func pair()->bool:
 			return true
 	return false
 
+# The trained carrier, packed by training/export_carrier.py (A205).
+const DRIBBLE:="target/a205/carry.bin"
+static var dribbling:=-1
+
+static func dribble_file()->String:
+	for flag in OS.get_cmdline_user_args():
+		if flag.begins_with("--dribble="):
+			return flag.get_slice("=",1)
+	return root().path_join(DRIBBLE)
+
+static func dribble()->bool:
+	if dribbling>=0:
+		return dribbling>0
+	for flag in OS.get_cmdline_user_args():
+		if flag=="--dribble" or flag.begins_with("--dribble="):
+			return true
+	return false
+
 static func root()->String:
 	return ProjectSettings.globalize_path("res://").path_join("../..").simplify_path()
 

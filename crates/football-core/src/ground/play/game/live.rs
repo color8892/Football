@@ -2,11 +2,13 @@
 //! world-space axes so half-time never reverses the on-screen controls.
 use super::*;
 
+mod dribble;
 mod orders;
 mod pair;
 mod selection;
 mod wing;
 
+pub use dribble::Dribble;
 pub use pair::Learned;
 pub use wing::Wing;
 pub(super) use wing::{KICKER, SHAPE};
@@ -42,6 +44,8 @@ pub struct State<'a> {
     pursuits: &'a [box_play::Pursuit],
     #[serde(skip_serializing_if = "Option::is_none")]
     pair: Option<pair::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dribble: Option<dribble::Report>,
 }
 
 pub struct Session {
@@ -55,6 +59,7 @@ pub struct Session {
     record: bool,
     frames: Vec<Sample>,
     learned: Option<Learned>,
+    dribble: Option<Dribble>,
 }
 
 impl Session {
@@ -95,12 +100,18 @@ impl Session {
             pursuit_start: 0,
             record,
             learned: None,
+            dribble: None,
         })
     }
 
     /// Let a trained winger and runner order crosses in this match.
     pub fn learn(&mut self, learned: Learned) {
         self.learned = Some(learned);
+    }
+
+    /// Let a trained model lead the ball for red in this match.
+    pub fn dribble(&mut self, dribble: Dribble) {
+        self.dribble = Some(dribble);
     }
 
     pub fn state(&self) -> State<'_> {
@@ -127,6 +138,7 @@ impl Session {
                 &[]
             },
             pair: self.learned.as_ref().map(|l| l.report(&self.sim)),
+            dribble: self.dribble.as_ref().map(|d| d.report(m)),
         }
     }
 
@@ -188,6 +200,9 @@ impl Session {
         }
         if let Some(learned) = &mut self.learned {
             learned.decide(sim, i);
+        }
+        if let Some(dribble) = &mut self.dribble {
+            dribble.decide(sim);
         }
         for _ in 0..4 {
             sim.advance();

@@ -82,7 +82,7 @@ impl<'a> View<'a> {
 }
 
 /// Indices of the smallest values, the first of equals first.
-fn order(n: usize, key: impl Fn(usize) -> f64) -> Vec<usize> {
+pub(super) fn order(n: usize, key: impl Fn(usize) -> f64) -> Vec<usize> {
     let mut all: Vec<_> = (0..n).collect();
     all.sort_by(|&a, &b| key(a).total_cmp(&key(b)));
     all
@@ -289,13 +289,13 @@ fn wish(w: &View, when: usize, goal: usize) -> Vec<f32> {
 }
 
 /// Weights with one row per output.
-struct Layer {
+pub(super) struct Layer {
     inputs: usize,
     weight: Vec<f32>,
     bias: Vec<f32>,
 }
 impl Layer {
-    fn apply(&self, x: &[f32], out: &mut Vec<f32>) {
+    pub(super) fn apply(&self, x: &[f32], out: &mut Vec<f32>) {
         out.clear();
         for (row, b) in self.weight.chunks_exact(self.inputs).zip(&self.bias) {
             // Eight sums side by side, so that the compiler can use wide registers.
@@ -311,7 +311,7 @@ impl Layer {
         }
     }
 }
-fn silu(x: &mut [f32]) {
+pub(super) fn silu(x: &mut [f32]) {
     for v in x {
         *v /= 1. + (-*v).exp();
     }
@@ -355,7 +355,7 @@ impl Model {
 pub struct Broken;
 
 /// The best choice if it beats the usual one by the margin.
-fn best(values: &[f32], usual: usize, margin: f32) -> Result<Option<usize>, Broken> {
+pub(super) fn best(values: &[f32], usual: usize, margin: f32) -> Result<Option<usize>, Broken> {
     if values.iter().any(|v| !v.is_finite()) {
         return Err(Broken);
     }
@@ -364,17 +364,17 @@ fn best(values: &[f32], usual: usize, margin: f32) -> Result<Option<usize>, Brok
     Ok(top.filter(|&top| values[top] > values[usual] + margin))
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 impl Reader<'_> {
     fn word(&mut self) -> Result<[u8; 4], &'static str> {
         let (word, rest) = self.0.split_first_chunk().ok_or("the model file is cut")?;
         self.0 = rest;
         Ok(*word)
     }
-    fn count(&mut self) -> Result<usize, &'static str> {
+    pub(super) fn count(&mut self) -> Result<usize, &'static str> {
         Ok(u32::from_le_bytes(self.word()?) as usize)
     }
-    fn numbers(&mut self, n: usize) -> Result<Vec<f32>, &'static str> {
+    pub(super) fn numbers(&mut self, n: usize) -> Result<Vec<f32>, &'static str> {
         let out = (0..n)
             .map(|_| Ok(f32::from_le_bytes(self.word()?)))
             .collect::<Result<Vec<_>, &'static str>>()?;
@@ -382,6 +382,13 @@ impl Reader<'_> {
             return Err("the model holds broken numbers");
         }
         Ok(out)
+    }
+    pub(super) fn layer(&mut self, inputs: usize, outputs: usize) -> Result<Layer, &'static str> {
+        Ok(Layer {
+            inputs,
+            weight: self.numbers(inputs * outputs)?,
+            bias: self.numbers(outputs)?,
+        })
     }
     fn model(
         &mut self,
@@ -407,13 +414,7 @@ impl Reader<'_> {
             (128, 64),
             (64, heads),
         ];
-        let mut layer = |(inputs, outputs): (usize, usize)| {
-            Ok(Layer {
-                inputs,
-                weight: self.numbers(inputs * outputs)?,
-                bias: self.numbers(outputs)?,
-            })
-        };
+        let mut layer = |(inputs, outputs)| self.layer(inputs, outputs);
         let nets = (0..nets)
             .map(|_| {
                 let [a, b, c, d, e] = sizes.map(&mut layer);
@@ -428,6 +429,28 @@ impl Reader<'_> {
     }
 }
 
+fn checksum(body: &[u8]) -> [u8; 8] {
+    let hash = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash.to_le_bytes()
+}
+/// The numbers of an undamaged file that begins with these letters.
+pub(super) fn unseal<'a>(raw: &'a [u8], magic: &[u8; 8]) -> Result<&'a [u8], &'static str> {
+    let (body, sum) = raw.split_last_chunk::<8>().ok_or("not a model file")?;
+    let body = body
+        .strip_prefix(magic.as_slice())
+        .ok_or("not a model file")?;
+    if checksum(body) != *sum {
+        return Err("the model file is damaged");
+    }
+    Ok(body)
+}
+#[cfg(test)]
+pub(super) fn seal(body: &[u8], magic: &[u8; 8]) -> Vec<u8> {
+    [&magic[..], body, &checksum(body)].concat()
+}
+
 /// Winger and runner that learnt to play together.
 pub struct Pair {
     winger: Model,
@@ -436,15 +459,7 @@ pub struct Pair {
 impl Pair {
     /// Reads what `training/export_pair.py` wrote.
     pub fn read(raw: &[u8]) -> Result<Self, &'static str> {
-        let (body, sum) = raw.split_last_chunk::<8>().ok_or("not a model file")?;
-        let body = body.strip_prefix(MAGIC).ok_or("not a model file")?;
-        let hash = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        if hash != u64::from_le_bytes(*sum) {
-            return Err("the model file is damaged");
-        }
-        let mut r = Reader(body);
+        let mut r = Reader(unseal(raw, MAGIC)?);
         let winger = r.model(STATE, CHOICE, services().as_flattened())?;
         let runner = r.model(FEEL, WISH, finishes().as_flattened())?;
         if !r.0.is_empty() {
@@ -541,10 +556,7 @@ pub(in super::super) mod tests {
         seal(&body)
     }
     fn seal(body: &[u8]) -> Vec<u8> {
-        let hash = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        [&MAGIC[..], body, &hash.to_le_bytes()].concat()
+        super::seal(body, MAGIC)
     }
 
     #[test]
