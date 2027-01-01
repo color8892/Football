@@ -77,8 +77,14 @@ bool FLiveSession::Advance(double Delta, TFunctionRef<FString()> Command, TFunct
 		{
 			return true;
 		}
+		const FString Order = Command();
+		if (Order.IsEmpty())
+		{
+			Elapsed = Step;
+			return true;
+		}
 		Elapsed -= Step;
-		Host.Send(Command());
+		Host.Send(Order);
 		bPending = true;
 	}
 }

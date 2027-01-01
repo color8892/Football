@@ -26,7 +26,7 @@ bool ALiveController::InputKey(const FInputKeyEventArgs& Params)
 			bUsed = Pad.Key(Params.Key, bPressed, Device);
 			if (!bUsed && bPressed && Mode)
 			{
-				Mode->Command(Params.Key);
+				bUsed = Mode->Command(Params.Key);
 			}
 		}
 	}

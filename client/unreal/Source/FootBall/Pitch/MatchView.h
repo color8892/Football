@@ -56,6 +56,8 @@ public:
 	void Watch(int32 Player) { Watched = Player; }
 	/** Rings for the player a model directs and for where the ball comes down. */
 	void ShowPlan(bool bShown) { bPlan = bShown; }
+	/** The empty stadium, behind the front page. */
+	void Rest();
 	const FLiveCamera& Lens() const { return Follow; }
 
 private:
@@ -96,6 +98,7 @@ private:
 	UPROPERTY()
 	TObjectPtr<UProceduralMeshComponent> Meeting;
 	bool bPlan = false;
+	bool bResting = false;
 	TArray<FVector> Spots;
 	FLiveCamera Follow;
 };

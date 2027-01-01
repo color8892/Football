@@ -98,6 +98,8 @@ namespace
 #if WITH_EDITORONLY_DATA
 		Slot.ImportedMaterialSlotName = TEXT("Crowd");
 #endif
+		// Only the editor works this out. The texture streamer asks for it.
+		Slot.UVChannelData = FMeshUVChannelInfo(1.f);
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bFastBuild = true;
 		Params.bMarkPackageDirty = false;

@@ -31,7 +31,7 @@ public:
 	/** Why it ended. Read after HasEnded. */
 	const FString& Reason() const { return EndReason; }
 	uint32 ProcessId() const { return Id; }
-	/** The default place of a cargo build in this repository. */
+	/** Where cargo builds it in this repository, or beside a packaged game. -FootBallCli= names another. */
 	static FString DefaultProgram();
 
 private:

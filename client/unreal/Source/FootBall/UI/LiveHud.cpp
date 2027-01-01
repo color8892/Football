@@ -1,105 +1,17 @@
 #include "UI/LiveHud.h"
 
-#include "Brushes/SlateRoundedBoxBrush.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
+#include "Misc/Paths.h"
 #include "Sim/SimState.h"
-#include "Styling/CoreStyle.h"
-#include "Widgets/Images/SImage.h"
+#include "UI/Style.h"
 #include "Widgets/Input/SButton.h"
-#include "Widgets/Layout/SBorder.h"
-#include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SConstraintCanvas.h"
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SOverlay.h"
-#include "Widgets/Text/STextBlock.h"
 
-namespace
-{
-	/** Layout numbers are those of the Godot client, for a picture 720 high. Slate counts 1080. */
-	constexpr float Unit = 1.5f;
-
-	FLinearColor Hex(const TCHAR* Code)
-	{
-		return FLinearColor::FromSRGBColor(FColor::FromHex(Code));
-	}
-
-	const FLinearColor Ink = Hex(TEXT("0d1621ee"));
-	const FLinearColor Sheet = Hex(TEXT("1c232af2"));
-	const FLinearColor Raised = Hex(TEXT("2a333c"));
-	const FLinearColor Paper = Hex(TEXT("f3f6f8"));
-	const FLinearColor Soft = Hex(TEXT("a9b4bd"));
-	const FLinearColor SoftBlue = Hex(TEXT("96c7ff"));
-	const FLinearColor Lime = Hex(TEXT("c6f24e"));
-	const FLinearColor Amber = Hex(TEXT("ffc15c"));
-	const FLinearColor Dark = Hex(TEXT("14202c"));
-	const FLinearColor Blue = Hex(TEXT("2f6fe4"));
-	const FLinearColor Red = Hex(TEXT("ec4a1c"));
-
-	FSlateFontInfo Font(float Size)
-	{
-		return FCoreStyle::GetDefaultFontStyle("Regular", Size * Unit * 0.75f);
-	}
-
-	const FSlateBrush* Plate()
-	{
-		static const FSlateRoundedBoxBrush Brush(FLinearColor::White, 8.f * Unit);
-		return &Brush;
-	}
-
-	const FSlateBrush* White()
-	{
-		return FCoreStyle::Get().GetBrush("WhiteBrush");
-	}
-
-	/** Anchor 0..1 picks the corner or edge the position counts from. */
-	void Put(SConstraintCanvas& Canvas, const TSharedRef<SWidget>& Item, float X, float Y, float W, float H, FVector2D Anchor = FVector2D::ZeroVector)
-	{
-		Canvas.AddSlot()
-			.Anchors(FAnchors(Anchor.X, Anchor.Y))
-			.Alignment(FVector2D::ZeroVector)
-			.Offset(FMargin(X, Y, W, H) * Unit)
-			[
-				Item
-			];
-	}
-
-	TSharedRef<STextBlock> Words(SConstraintCanvas& Canvas, const FString& Text, FMargin Box, float Size, const FLinearColor& Color = Paper)
-	{
-		TSharedRef<STextBlock> Block = SNew(STextBlock)
-			.Text(FText::FromString(Text)).Font(Font(Size)).ColorAndOpacity(Color).Justification(ETextJustify::Center);
-		Put(Canvas, SNew(SBox).VAlign(VAlign_Center)[Block], Box.Left, Box.Top, Box.Right, Box.Bottom);
-		return Block;
-	}
-
-	/** A bar whose width can change. */
-	TSharedRef<SBox> Bar(SConstraintCanvas& Canvas, FMargin Box, TAttribute<FSlateColor> Color)
-	{
-		TSharedRef<SBox> Fill = SNew(SBox).WidthOverride(Box.Right * Unit)[SNew(SImage).Image(White()).ColorAndOpacity(Color)];
-		Put(Canvas, SNew(SBox).HAlign(HAlign_Left)[Fill], Box.Left, Box.Top, Box.Right, Box.Bottom);
-		return Fill;
-	}
-
-	TSharedRef<SBorder> Panel(const FLinearColor& Color, TSharedPtr<SConstraintCanvas>& Inside)
-	{
-		return SNew(SBorder).BorderImage(Plate()).BorderBackgroundColor(Color).Padding(0.f)
-			[
-				SAssignNew(Inside, SConstraintCanvas)
-			];
-	}
-
-	void Say(const TSharedPtr<STextBlock>& Block, const FString& Text)
-	{
-		Block->SetText(FText::FromString(Text));
-	}
-
-	void See(const TSharedPtr<SWidget>& Item, bool bShown)
-	{
-		Item->SetVisibility(bShown ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
-	}
-}
+using namespace FootBallStyle;
 
 /** Points from the edge of the picture to a player outside it. */
 class SEdgePin : public SLeafWidget
@@ -224,10 +136,32 @@ void SLiveHud::Construct(const FArguments& Args)
 	{
 		Plan[I] = Words(*In, FString(), FMargin(10, 5 + 27 * I, 280, 27), 14, I ? Paper : Amber);
 	}
+	// Between the score and the pause button, also in 4:3.
+	DrillPanel = Panel(Ink, In);
+	See(DrillPanel, false);
+	Put(*Strip, DrillPanel.ToSharedRef(), -167, 20, 500, 40, FVector2D(0.5, 0.));
+	DrillLine = Words(*In, FString(), FMargin(4, 0, 492, 40), 13, Lime);
+	TouchPanel = Panel(Ink, In);
+	See(TouchPanel, false);
+	Put(*Strip, TouchPanel.ToSharedRef(), -496, -126, 472, 56, BottomRight);
+	for (int32 I = 0; I < 3; ++I)
+	{
+		Touch[I] = Words(*In, FString(), FMargin(4 + 155 * I, 3, 154, 25), 15);
+		Speed[I] = Words(*In, FString(), FMargin(4 + 155 * I, 28, 154, 24), 14);
+	}
 	LeadPanel = Panel(Ink, In);
 	See(LeadPanel, false);
 	Put(*Strip, LeadPanel.ToSharedRef(), -324, 190, 300, 34, TopRight);
 	Lead = Words(*In, FString(), FMargin(10, 3, 280, 27), 14);
+}
+
+void SLiveHud::Practice(ELiveWing InWing)
+{
+	Wing = InWing;
+	Drill.Reset();
+	LastTick = INDEX_NONE;
+	See(DrillPanel, Wing != ELiveWing::None);
+	See(TouchPanel, false);
 }
 
 bool SLiveHud::TogglePlan()
@@ -308,6 +242,20 @@ void SLiveHud::Show(const FSimState& State, const FootBallNotes::FGuide& Guide, 
 		}
 		Announce(State);
 		LastTick = State.Tick;
+		if (Wing != ELiveWing::None)
+		{
+			Drill.Read(State);
+			Say(DrillLine, Drill.Line(Wing == ELiveWing::Left, State.Tick));
+			const TArray<FootBallNotes::FDrill::FTouch>& Touches = Drill.Touches();
+			See(TouchPanel, !Touches.IsEmpty());
+			for (int32 I = 0; I < 3; ++I)
+			{
+				const bool bShown = Touches.IsValidIndex(I);
+				Say(Touch[I], bShown ? Touches[I].Who : FString());
+				Say(Speed[I], bShown ? Touches[I].Speed : FString());
+				Touch[I]->SetColorAndOpacity(bShown && !Touches[I].bBlue ? Hex(TEXT("ffab91")) : SoftBlue);
+			}
+		}
 	}
 	// Trouble with a model is shown unasked.
 	const TArray<FString> Lines = FootBallNotes::Pair(State, LastHeader);
@@ -336,12 +284,12 @@ void SLiveHud::Open(EScreen Screen, const FString& Reason)
 	}
 	if (Screen == EScreen::Paused)
 	{
-		Buttons.Add({TEXT("繼續比賽"), Resume});
+		Buttons.Add({Wing == ELiveWing::None ? TEXT("繼續比賽") : TEXT("繼續練習"), Resume});
 	}
 	if (Screen != EScreen::Loading)
 	{
-		Buttons.Add({Screen == EScreen::Finished ? TEXT("再踢一場") : TEXT("重新開始"), Restart});
-		Buttons.Add({TEXT("離開遊戲"), Leave});
+		Buttons.Add({Screen != EScreen::Finished ? TEXT("重新開始") : Wing == ELiveWing::None ? TEXT("再踢一場") : TEXT("再練一次"), Restart});
+		Buttons.Add({TEXT("回首頁"), Leave});
 	}
 	Modal->SetContent(Card(Reason));
 }
@@ -368,10 +316,10 @@ TSharedRef<SWidget> SLiveHud::Card(const FString& Reason)
 {
 	const bool bPaused = Current == EScreen::Paused;
 	const bool bFinished = Current == EScreen::Finished;
-	const float Height = bPaused ? 488 : Current == EScreen::Loading ? 146 : 246;
+	const float Height = bPaused ? 520 : Current == EScreen::Loading ? 146 : 246;
 	TSharedPtr<SConstraintCanvas> In;
 	const TSharedRef<SWidget> Body = Panel(Sheet, In);
-	Words(*In, bPaused ? TEXT("暫停　·　") + Time : bFinished ? TEXT("終場　·　") + Outcome
+	Words(*In, bPaused ? TEXT("暫停　·　") + Time : bFinished ? (Wing == ELiveWing::None ? TEXT("終場　·　") + Outcome : FString(TEXT("練習結束")))
 		: Current == EScreen::Loading ? TEXT("正在準備比賽…") : TEXT("無法繼續比賽"), FMargin(24, 20, 628, 34), 20, Lime);
 	if (bPaused || bFinished)
 	{
@@ -383,11 +331,11 @@ TSharedRef<SWidget> SLiveHud::Card(const FString& Reason)
 			{TEXT("移動"), TEXT("WASD／方向鍵"), TEXT("左搖桿／十字鍵")}, {TEXT("加速"), TEXT("Shift"), TEXT("RT／RB")},
 			{TEXT("趟球"), TEXT("E"), TEXT("按右搖桿")}, {TEXT("起跳"), TEXT("空白鍵"), TEXT("LT")},
 			{TEXT("切換球員"), TEXT("Q"), TEXT("LB")}, {TEXT("暫停"), TEXT("P／Esc"), TEXT("Start")},
-			{TEXT("鏡頭／日夜"), TEXT("F2／F4"), TEXT("—")},
+			{TEXT("回首頁"), TEXT("Backspace"), TEXT("Back")}, {TEXT("鏡頭／日夜"), TEXT("F2／F4"), TEXT("—")},
 			{TEXT("傳球"), TEXT("J"), TEXT("A")}, {TEXT("射門"), TEXT("K"), TEXT("B")},
 			{TEXT("頭球瞄準"), TEXT("Z C／V X"), TEXT("右搖桿")}, {TEXT("傳中"), TEXT("L"), TEXT("X")},
 			{TEXT("長傳"), TEXT("I"), TEXT("LB + X")}, {TEXT("直塞"), TEXT("U"), TEXT("Y")},
-			{TEXT("重新開始"), TEXT("R"), TEXT("—")}};
+			{TEXT("重新開始"), TEXT("R"), TEXT("—")}, {TEXT("練習換邊"), TEXT("Tab"), TEXT("—")}};
 		static const TCHAR* const Heads[] = {TEXT("操作"), TEXT("鍵盤"), TEXT("手把")};
 		constexpr int32 Rows = UE_ARRAY_COUNT(Keys) / 2;
 		const float Left[] = {0, 82, 198}, Wide[] = {82, 116, 116};
@@ -404,11 +352,11 @@ TSharedRef<SWidget> SLiveHud::Card(const FString& Reason)
 				}
 			}
 		}
-		Words(*In, TEXT("按住球路鍵蓄力，放開出球。射門放開時按住瞄準鍵，可指定頭球落點。"), FMargin(24, 372, 628, 28), 15, Soft);
+		Words(*In, TEXT("按住球路鍵蓄力，放開出球。射門放開時按住瞄準鍵，可指定頭球落點。"), FMargin(24, 404, 628, 28), 15, Soft);
 	}
 	else if (bFinished)
 	{
-		Words(*In, TEXT("比賽時間　") + Time, FMargin(24, 105, 628, 36), 16, Soft);
+		Words(*In, File.IsEmpty() ? TEXT("比賽時間　") + Time : TEXT("回放已存　") + FPaths::GetCleanFilename(File), FMargin(24, 105, 628, 36), 16, Soft);
 	}
 	else if (Current == EScreen::Loading)
 	{

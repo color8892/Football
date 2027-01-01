@@ -166,3 +166,67 @@ FString FootBallNotes::Hint(FGuide::ETip Tip, bool bPad)
 		return bPad ? TEXT("A 傳球　B 射門　X 傳中　LT 起跳　LB 切人") : TEXT("J 傳球　K 射門　L 傳中　空白鍵 起跳　Q 切人");
 	}
 }
+
+void FootBallNotes::FDrill::Reset()
+{
+	*this = FDrill();
+}
+
+void FootBallNotes::FDrill::Read(const FSimState& State)
+{
+	static const TMap<FString, const TCHAR*> Words = {
+		{TEXT("cross"), TEXT("傳中")}, {TEXT("header"), TEXT("頭球")}, {TEXT("shot"), TEXT("射門")}, {TEXT("block"), TEXT("擋球")},
+		{TEXT("chest"), TEXT("胸停")}, {TEXT("thigh"), TEXT("腿停")}, {TEXT("catch"), TEXT("摘球")}, {TEXT("parry"), TEXT("撲擋")},
+		{TEXT("punch"), TEXT("擊出")}, {TEXT("trap"), TEXT("停球")}, {TEXT("long"), TEXT("長傳")}, {TEXT("pass"), TEXT("傳球")}};
+	if (!Last.IsEmpty() && State.Tick - Last.Last().Tick > 480)
+	{
+		Last.Reset();
+	}
+	for (const FSimContact& Contact : State.Contacts)
+	{
+		const TCHAR* const* Word = Words.Find(Contact.Action);
+		if (!Word)
+		{
+			continue;
+		}
+		if (Contact.Action == TEXT("cross"))
+		{
+			Last.Reset();
+		}
+		const bool bBlue = Contact.Player < State.TeamSize;
+		Last.Add({bBlue, FString::Printf(TEXT("%s %d　%s"), bBlue ? TEXT("藍") : TEXT("紅"), 1 + Contact.Player % State.TeamSize, *Word),
+			FString::Printf(TEXT("%d → %d km/h"), FMath::RoundToInt32(Contact.Before * 3.6), FMath::RoundToInt32(Contact.After * 3.6)), Contact.Tick});
+		if (Last.Num() > 3)
+		{
+			Last.RemoveAt(0);
+		}
+	}
+	// The sides may show up one after the other. The first reaction of each counts.
+	for (const FSimPursuit& Pursuit : State.Pursuits)
+	{
+		const int32 Origin = Pursuit.Tick - Pursuit.Reaction;
+		if (Origin != Loose)
+		{
+			Loose = Origin;
+			Runners[0].Reset();
+			Runners[1].Reset();
+		}
+		for (int32 Team = 0; Team < 2; ++Team)
+		{
+			if (Pursuit.Runners[Team] >= 0 && Runners[Team].IsEmpty())
+			{
+				Runners[Team] = Who(Pursuit.Runners[Team], State.TeamSize)
+					+ FString::Printf(TEXT(" %d ms"), FMath::RoundToInt32(Pursuit.Reaction * 1000. / 120.));
+			}
+		}
+	}
+}
+
+FString FootBallNotes::FDrill::Line(bool bLeft, int32 Tick) const
+{
+	if (Loose >= 0 && Tick - Loose < 300)
+	{
+		return TEXT("二點球反應　") + Runners[0] + TEXT("　") + Runners[1] + TEXT("　R 重試");
+	}
+	return FString(bLeft ? TEXT("左路") : TEXT("右路")) + TEXT("　斜前近柱　橫向蓄力遠柱　後拉倒三角　R 重試　Tab 換邊");
+}

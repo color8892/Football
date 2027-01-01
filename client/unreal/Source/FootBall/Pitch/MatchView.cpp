@@ -204,6 +204,13 @@ void AMatchView::Show(const FSimState& State)
 		const FVector At = State.Players[Watched].Points[2] * FVector(1., 0., 1.) + FVector(0., 0.95, 0.);
 		Next.Lens = At + FVector(0., FMath::Sin(FMath::DegreesToRadians(Next.Pitch)), FMath::Cos(FMath::DegreesToRadians(Next.Pitch))) * 7.;
 	}
+	if (bResting)
+	{
+		Next.Lens = FVector(0., 9., 46.);
+		Next.Pitch = 7.;
+		Next.FieldOfView = 62.;
+		Follow.Reset();
+	}
 	// The same state again, as after a change of camera, replaces itself.
 	if (Next.Tick != Newest.Tick)
 	{
@@ -214,6 +221,27 @@ void AMatchView::Show(const FSimState& State)
 	{
 		Draw(Newest);
 	}
+}
+
+void AMatchView::Rest()
+{
+	FSimState State;
+	State.TeamSize = 11;
+	State.HalfWidth = 34.;
+	State.HalfLength = 52.5;
+	State.Players.SetNum(2 * State.TeamSize);
+	for (FSimPlayer& Player : State.Players)
+	{
+		for (FVector& Point : Player.Points)
+		{
+			Point = FVector(1000., 0., 0.);
+		}
+	}
+	State.Ball = FVector(0., 0.11, 0.);
+	bResting = true;
+	Show(State);
+	bResting = false;
+	Glide(1.);
 }
 
 void AMatchView::Glide(double Alpha)

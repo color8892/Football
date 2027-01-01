@@ -107,6 +107,11 @@ FVector2D FLiveInput::Aim() const
 	return Keys.IsZero() && AimStick.Size() > AimDead ? AimStick : Keys;
 }
 
+bool FLiveInput::IsIdle() const
+{
+	return Direction().IsZero() && !Charging.IsValid() && Kicks.IsEmpty() && !bJump && !bSwitch;
+}
+
 void FLiveInput::Queue(const FString& Action, double Power)
 {
 	// Keep the aim of the moment of release. Movement may change before the next step.

@@ -36,6 +36,17 @@ struct FSimContact
 	/** Which of the seven marks of the player met it, or none of them. */
 	int32 Part = INDEX_NONE;
 	int32 Tick = 0;
+	/** Speed of the ball, in metres a second. */
+	double Before = 0;
+	double After = 0;
+};
+
+/** Who of each side goes for a ball that came loose. */
+struct FSimPursuit
+{
+	int32 Tick = 0;
+	int32 Reaction = 0;
+	int32 Runners[2] = {INDEX_NONE, INDEX_NONE};
 };
 
 /** What a player has decided to do with the ball and has not done yet. */
@@ -89,6 +100,7 @@ struct FSimState
 	TArray<FSimContact> Contacts;
 	/** First touches of a ball that somebody brings under control. Sent in every mode. */
 	TArray<FSimContact> Touches;
+	TArray<FSimPursuit> Pursuits;
 	/** Empty from a simulator built before these were sent. */
 	TArray<FSimCue> Cues;
 	/** How fresh each player is, 0 to 1. */

@@ -14,7 +14,8 @@ public:
 	bool Start(const FString& Arguments);
 	void Stop();
 	/**
-	 * Call once per picture. Command gives the next line and is called once per step.
+	 * Call once per picture. Command gives the next line and is called once per step. An empty line keeps the clock
+	 * where it is.
 	 * Presented is called for every new state. Returns false once the match has failed.
 	 */
 	bool Advance(double Delta, TFunctionRef<FString()> Command, TFunctionRef<void(const FSimState&)> Presented);

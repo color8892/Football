@@ -96,7 +96,36 @@ void FLiveCamera::Update(const FSimState& State, double InAspect)
 	Aim.X = FMath::Clamp(Aim.X, 7. - State.HalfWidth, State.HalfWidth - 7.);
 	Aim.Z = FMath::Clamp(Aim.Z, 7. - State.HalfLength, State.HalfLength - 2.);
 	Aim.Y = 0.9;
-	const double Room = FMath::Min(54., 31. + Reach.Size() * 1.0 + State.Ball.Y * 1.2);
+	double Room = FMath::Min(54., 31. + Reach.Size() * 1.0 + State.Ball.Y * 1.2);
+	if (State.Owner != INDEX_NONE && State.Owner == State.Selected && State.TeamSize == 11
+		&& FMath::Abs(Spot.X) > 0.42 * State.HalfWidth && Spot.Z * State.AttackZ > State.HalfLength - 35.)
+	{
+		// Out wide in front of their goal: show where a cross can go, the far post and the cutback lane.
+		const FVector Targets[] = {FVector(-6. * FMath::Sign(Spot.X), 2.4, State.AttackZ * State.HalfLength),
+			FVector(0., 0., State.AttackZ * (State.HalfLength - 18.)), State.Ball, Runner};
+		FBox Around(Targets, UE_ARRAY_COUNT(Targets));
+		FLiveCamera Wide = *this;
+		Wide.Focus = Around.GetCenter() * FVector(1., 0., 1.) + FVector(0., 0.9, 0.);
+		for (Wide.Distance = Room; Wide.Distance < 66.; Wide.Distance += 0.5)
+		{
+			bool bAll = true;
+			for (const FVector& Target : Targets)
+			{
+				Wide.Keep(Target);
+			}
+			for (const FVector& Target : Targets)
+			{
+				const FVector2D At = Wide.Project(Target);
+				bAll &= FMath::Abs(At.X) < SafeX + 0.01 && FMath::Abs(At.Y) < SafeY + 0.01;
+			}
+			if (bAll)
+			{
+				break;
+			}
+		}
+		Aim = Wide.Focus;
+		Room = Wide.Distance;
+	}
 	// Where both fit, head for a picture of both. The ball wins otherwise.
 	FLiveCamera Goal = *this;
 	Goal.Focus = Aim;

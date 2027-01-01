@@ -24,6 +24,8 @@ public:
 	/** The command for the next step, as a line of JSON. */
 	FString Sample(double Delta);
 	double Charge() const { return Charged; }
+	/** Nothing is asked of the player: no direction, kick, jump or change. */
+	bool IsIdle() const;
 	bool TakePause();
 	bool TakeBack();
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Play/LiveSetup.h"
 #include "UI/LiveNotes.h"
 #include "Widgets/SCompoundWidget.h"
 
@@ -30,6 +31,10 @@ public:
 	/** Reason is shown when the match failed. */
 	void Open(EScreen Screen, const FString& Reason = FString());
 	EScreen Screen() const { return Current; }
+	/** Tips and the last touches for crosses from one side. Nothing in a match. */
+	void Practice(ELiveWing InWing);
+	/** Said on the last page: where the match was kept. */
+	void Kept(const FString& InFile) { File = InFile; }
 	bool TogglePlan();
 
 	/** The buttons of the open menu, for keys and gamepads. */
@@ -52,14 +57,17 @@ private:
 	TSharedPtr<SBox> Modal;
 	TSharedPtr<STextBlock> Clock, Score, Selected, Possession, Attack, Hint, Headline, Lead;
 	TSharedPtr<STextBlock> Plan[4];
-	TSharedPtr<SWidget> PlanPanel, LeadPanel, Notice, ChargePanel;
+	TSharedPtr<SWidget> PlanPanel, LeadPanel, Notice, ChargePanel, DrillPanel, TouchPanel;
+	TSharedPtr<STextBlock> DrillLine, Touch[3], Speed[3];
+	FootBallNotes::FDrill Drill;
+	ELiveWing Wing = ELiveWing::None;
 	TSharedPtr<SBox> Progress, Stamina, ChargeFill;
 	TSharedPtr<SEdgePin> Pin;
 	TArray<FButton> Buttons;
 	int32 Chosen = 0;
 	EScreen Current = EScreen::None;
 	FLinearColor StaminaColor = FLinearColor::White;
-	FString Time, Scoreline, Outcome, LastHeader;
+	FString Time, Scoreline, Outcome, LastHeader, File;
 	int32 LastTick = INDEX_NONE;
 	double NoticeTime = 0;
 	bool bGoal = false;

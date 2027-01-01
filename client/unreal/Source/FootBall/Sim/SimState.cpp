@@ -238,6 +238,33 @@ bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Erro
 			{
 				Contact.Part = Part == Parts[I] ? I : Contact.Part;
 			}
+			FVector Speed;
+			Contact.Before = VectorField(**Item, TEXT("before"), Speed) ? Speed.Size() : 0.;
+			Contact.After = VectorField(**Item, TEXT("after"), Speed) ? Speed.Size() : 0.;
+		}
+	}
+	const FValues* Pursuits;
+	if (Root->TryGetArrayField(TEXT("pursuits"), Pursuits))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Pursuits)
+		{
+			const TSharedPtr<FJsonObject>* Item;
+			const FValues* Runners;
+			FSimPursuit& Pursuit = Out.Pursuits.AddDefaulted_GetRef();
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetNumberField(TEXT("tick"), Pursuit.Tick)
+				|| !(*Item)->TryGetNumberField(TEXT("reaction_ticks"), Pursuit.Reaction)
+				|| !(*Item)->TryGetArrayField(TEXT("runners"), Runners) || Runners->Num() != 2)
+			{
+				return false;
+			}
+			for (int32 Team = 0; Team < 2; ++Team)
+			{
+				const TSharedPtr<FJsonObject>* Runner;
+				if ((*Runners)[Team]->TryGetObject(Runner))
+				{
+					(*Runner)->TryGetNumberField(TEXT("player"), Pursuit.Runners[Team]);
+				}
+			}
 		}
 	}
 	const FValues* Cues;

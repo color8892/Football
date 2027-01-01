@@ -4,13 +4,17 @@
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
+#include "HAL/FileManager.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
+#include "Misc/Paths.h"
 #include "Pitch/MatchView.h"
 #include "Play/LiveController.h"
 #include "Play/Quality.h"
+#include "TimerManager.h"
+#include "UI/Home.h"
 #include "UI/LiveHud.h"
 #include "UnrealClient.h"
 
@@ -63,7 +67,7 @@ void ALiveGameMode::BeginPlay()
 			.OnPause(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Hold, true))
 			.OnResume(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Hold, false))
 			.OnRestart(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Begin))
-			.OnLeave(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Leave));
+			.OnLeave(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::GoHome));
 		Viewport->AddViewportWidgetContent(Hud.ToSharedRef());
 	}
 	if (FParse::Param(Line, TEXT("Overhead")))
@@ -76,7 +80,13 @@ void ALiveGameMode::BeginPlay()
 		FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(this, &ALiveGameMode::Activated);
 	}
 	IPlatformInputDeviceMapper::Get().GetOnInputDeviceConnectionChange().AddUObject(this, &ALiveGameMode::Connected);
-	Begin();
+	Setup.Read(Line);
+	bool bDirect = bUnattended || Setup.Wing != ELiveWing::None || FParse::Param(Line, TEXT("Play"));
+	for (const TCHAR* Word : {TEXT("MatchSeconds="), TEXT("MatchSeed="), TEXT("SimArgs=")})
+	{
+		bDirect |= FParse::Value(Line, Word, Value);
+	}
+	bDirect ? Begin() : GoHome();
 }
 
 void ALiveGameMode::EndPlay(const EEndPlayReason::Type Reason)
@@ -91,16 +101,58 @@ void ALiveGameMode::EndPlay(const EEndPlayReason::Type Reason)
 	if (Viewport && Hud)
 	{
 		Viewport->RemoveViewportWidgetContent(Hud.ToSharedRef());
+		if (Home)
+		{
+			Viewport->RemoveViewportWidgetContent(Home.ToSharedRef());
+		}
 	}
+	Home.Reset();
 	Hud.Reset();
 	Super::EndPlay(Reason);
+}
+
+void ALiveGameMode::GoHome()
+{
+	UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
+	if (Home || !Viewport)
+	{
+		return;
+	}
+	Session.Stop();
+	bPaused = bEnded = false;
+	Hud->Open(SLiveHud::EScreen::None);
+	Hud->SetVisibility(EVisibility::Collapsed);
+	View->Watch(INDEX_NONE);
+	View->Rest();
+	Home = SNew(SHome)
+		.Setup(&Setup)
+		.OnPlay(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Begin))
+		.OnLeave(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Leave));
+	Viewport->AddViewportWidgetContent(Home.ToSharedRef(), 1);
+	UE_LOG(LogFootBall, Display, TEXT("Front page"));
+	if (!ShotFolder.IsEmpty())
+	{
+		FTimerHandle Once;
+		GetWorldTimerManager().SetTimer(Once, FTimerDelegate::CreateLambda([File = ShotFolder / TEXT("home.png")]
+		{
+			FScreenshotRequest::RequestScreenshot(File, true, false);
+		}), 4.f, false);
+	}
 }
 
 void ALiveGameMode::Begin()
 {
 	const TCHAR* Line = FCommandLine::Get();
-	int32 Seconds = 120;
-	int32 Seed = FMath::RandRange(1, 999999);
+	const bool bPractice = Setup.Wing != ELiveWing::None;
+	if (Home)
+	{
+		GetWorld()->GetGameViewport()->RemoveViewportWidgetContent(Home.ToSharedRef());
+		Home.Reset();
+		Hud->SetVisibility(EVisibility::SelfHitTestInvisible);
+	}
+	int32 Seconds = Setup.Seconds();
+	// The same start every time in the practice, so that two tries compare.
+	int32 Seed = bPractice ? 0 : FMath::RandRange(1, 999999);
 	FString Extra;
 	FParse::Value(Line, TEXT("MatchSeconds="), Seconds);
 	FParse::Value(Line, TEXT("MatchSeed="), Seed);
@@ -112,16 +164,38 @@ void ALiveGameMode::Begin()
 	{
 		Player->Pad.Reset();
 	}
+	Replay.Reset();
+	// Recorded commands and special arguments are for tests.
+	if (Recorded.IsEmpty() && Extra.IsEmpty() && IFileManager::Get().MakeDirectory(*FLiveSetup::ReplayFolder(), true))
+	{
+		Replay = FLiveSetup::ReplayFolder() / FLiveSetup::ReplayName();
+	}
+	Hud->Practice(Setup.Wing);
 	Hud->Open(SLiveHud::EScreen::Loading);
-	UE_LOG(LogFootBall, Display, TEXT("New match: %d seconds, seed %d"), Seconds, Seed);
-	Session.Start(FString::Printf(TEXT("--live --match 11 --seconds %d --seed %d --blue wide --red balanced %s"),
-		Seconds, Seed, *Extra));
+	const FString Arguments = Setup.Arguments(Seconds, Seed, Replay) + (Extra.IsEmpty() ? FString() : TEXT(" ") + Extra);
+	UE_LOG(LogFootBall, Display, TEXT("New match: %s"), *Arguments);
+	Session.Start(Arguments);
 }
 
-void ALiveGameMode::Command(const FKey& Key)
+bool ALiveGameMode::Command(const FKey& Key)
 {
-	if (Key == EKeys::R)
+	if (Key == EKeys::F4)
 	{
+		View->Light(!View->IsNight());
+		return true;
+	}
+	if (Home)
+	{
+		return false;
+	}
+	const bool bPractice = Setup.Wing != ELiveWing::None;
+	if (Key == EKeys::R || (bPractice && Key == EKeys::Gamepad_LeftThumbstick))
+	{
+		Begin();
+	}
+	else if (bPractice && Key == EKeys::Tab)
+	{
+		Setup.SwapWing();
 		Begin();
 	}
 	else if (Key == EKeys::F2)
@@ -133,10 +207,6 @@ void ALiveGameMode::Command(const FKey& Key)
 			Refresh();
 		}
 	}
-	else if (Key == EKeys::F4)
-	{
-		View->Light(!View->IsNight());
-	}
 	else if (Key == EKeys::F3)
 	{
 		View->ShowPlan(Hud->TogglePlan());
@@ -146,23 +216,44 @@ void ALiveGameMode::Command(const FKey& Key)
 			Refresh();
 		}
 	}
+	else
+	{
+		return false;
+	}
+	return true;
 }
 
 bool ALiveGameMode::Menu(const FKey& Key)
 {
+	const auto One = [&Key](const FKey& A, const FKey& B, const FKey& C, const FKey& D) { return Key == A || Key == B || Key == C || Key == D; };
+	const int32 Right = One(EKeys::Right, EKeys::D, EKeys::Gamepad_DPad_Right, EKeys::Gamepad_LeftStick_Right)
+		- One(EKeys::Left, EKeys::A, EKeys::Gamepad_DPad_Left, EKeys::Gamepad_LeftStick_Left);
+	const bool bPress = Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom;
+	if (Home)
+	{
+		const int32 Down = One(EKeys::Down, EKeys::S, EKeys::Gamepad_DPad_Down, EKeys::Gamepad_LeftStick_Down)
+			- One(EKeys::Up, EKeys::W, EKeys::Gamepad_DPad_Up, EKeys::Gamepad_LeftStick_Up);
+		if (bPress)
+		{
+			// Starting a match closes the page.
+			const TSharedRef<SHome> Page = Home.ToSharedRef();
+			Page->Press();
+		}
+		else if (Right || Down)
+		{
+			Home->Move(Right, Down);
+		}
+		return bPress || Right || Down;
+	}
 	if (!Hud || !Hud->HasButtons())
 	{
 		return false;
 	}
-	if (Key == EKeys::Left || Key == EKeys::A || Key == EKeys::Gamepad_DPad_Left || Key == EKeys::Gamepad_LeftStick_Left)
+	if (Right)
 	{
-		Hud->Move(-1);
+		Hud->Move(Right);
 	}
-	else if (Key == EKeys::Right || Key == EKeys::D || Key == EKeys::Gamepad_DPad_Right || Key == EKeys::Gamepad_LeftStick_Right)
-	{
-		Hud->Move(1);
-	}
-	else if (Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom)
+	else if (bPress)
 	{
 		Hud->Press();
 	}
@@ -179,7 +270,7 @@ bool ALiveGameMode::Menu(const FKey& Key)
 
 void ALiveGameMode::Hold(bool bNow)
 {
-	if (bNow == bPaused || bEnded || !Session.HasState())
+	if (bNow == bPaused || bEnded || Home || !Session.HasState())
 	{
 		return;
 	}
@@ -247,11 +338,16 @@ void ALiveGameMode::Tick(float Delta)
 	{
 		return;
 	}
-	if (Player->Pad.TakePause() || Player->Pad.TakeBack())
+	const bool bPause = Player->Pad.TakePause();
+	if (Player->Pad.TakeBack())
+	{
+		GoHome();
+	}
+	else if (bPause)
 	{
 		Hold(true);
 	}
-	if (bPaused || bEnded)
+	if (Home || bPaused || bEnded)
 	{
 		return;
 	}
@@ -262,6 +358,11 @@ void ALiveGameMode::Tick(float Delta)
 	}
 	const auto Next = [this, Player]
 	{
+		// The defence waits until the player has looked around and moves.
+		if (Setup.Wing != ELiveWing::None && Recorded.IsEmpty() && Session.State().Tick == 0 && Player->Pad.IsIdle())
+		{
+			return FString();
+		}
 		const FString Live = Player->Pad.Sample(FLiveSession::Step);
 		return Recorded.IsValidIndex(NextRecorded) ? Recorded[NextRecorded++] : Live;
 	};
@@ -278,6 +379,12 @@ void ALiveGameMode::Tick(float Delta)
 		bEnded = true;
 		Session.Stop();
 		Report();
+		const bool bKept = !Replay.IsEmpty() && FPaths::FileExists(Replay);
+		if (bKept)
+		{
+			UE_LOG(LogFootBall, Display, TEXT("Replay kept in %s"), *Replay);
+		}
+		Hud->Kept(bKept ? Replay : FString());
 		Hud->Open(SLiveHud::EScreen::Finished);
 	}
 	if (bEnded && FParse::Param(FCommandLine::Get(), TEXT("QuitAtEnd")))

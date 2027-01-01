@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class FLiveCamera;
+struct FSimContact;
 struct FSimEvent;
 struct FSimState;
 
@@ -32,4 +33,29 @@ namespace FootBallNotes
 	};
 	FGuide Guide(const FSimState& State, const FLiveCamera& Camera);
 	FString Hint(FGuide::ETip Tip, bool bPad);
+
+	/** What the practice of crosses tells about the last touches and a loose ball. */
+	class FDrill
+	{
+	public:
+		struct FTouch
+		{
+			bool bBlue = true;
+			FString Who;
+			FString Speed;
+			int32 Tick = 0;
+		};
+		void Reset();
+		/** Once for every new state. */
+		void Read(const FSimState& State);
+		/** At most three, oldest first. They go after four seconds. */
+		const TArray<FTouch>& Touches() const { return Last; }
+		/** Who reacted to the loose ball, or how to cross. */
+		FString Line(bool bLeft, int32 Tick) const;
+
+	private:
+		TArray<FTouch> Last;
+		FString Runners[2];
+		int32 Loose = INDEX_NONE;
+	};
 }

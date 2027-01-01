@@ -6,6 +6,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Play/LiveSetup.h"
 
 namespace
 {
@@ -19,9 +20,10 @@ FString FSimHost::DefaultProgram()
 	FString Program;
 	if (!FParse::Value(FCommandLine::Get(), TEXT("FootBallCli="), Program))
 	{
-		Program = FPaths::ProjectDir() / TEXT("../../target/release/football-cli");
 #if PLATFORM_WINDOWS
-		Program += TEXT(".exe");
+		Program = FLiveSetup::BesideProgram(TEXT("football-cli.exe"), TEXT("target/release/football-cli.exe"));
+#else
+		Program = FLiveSetup::BesideProgram(TEXT("football-cli"), TEXT("target/release/football-cli"));
 #endif
 	}
 	return FPaths::ConvertRelativePathToFull(Program);
@@ -55,7 +57,7 @@ bool FSimHost::Start(const FString& Program, const FString& Arguments)
 		FPlatformProcess::ClosePipe(Output, Input);
 		FPlatformProcess::ClosePipe(Errors, nullptr);
 		Input = Output = Errors = nullptr;
-		EndReason = TEXT("無法啟動模擬器，請先執行 cargo build --release");
+		EndReason = TEXT("無法啟動模擬器：") + Program;
 		bEnded = true;
 		return false;
 	}

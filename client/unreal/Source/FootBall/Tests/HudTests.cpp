@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "Play/LiveCamera.h"
 #include "Sim/SimState.h"
+#include "UI/Home.h"
 #include "UI/LiveHud.h"
 #include "UI/LiveNotes.h"
 #include "Widgets/Input/SButton.h"
@@ -197,7 +198,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLayoutTest, "FootBall.Live.Layout", Flags)
 bool FLayoutTest::RunTest(const FString&)
 {
 	int32 Seen = 0;
-	const auto Check = [&](const TSharedRef<SLiveHud>& Hud, const FString& Label, const TSet<FString>& Needed)
+	const auto Check = [&](const TSharedRef<SWidget>& Hud, const FString& Label, const TSet<FString>& Needed)
 	{
 		for (const FVector2f Size : {FVector2f(1280, 720), FVector2f(1920, 1080), FVector2f(1024, 768)})
 		{
@@ -314,7 +315,7 @@ bool FLayoutTest::RunTest(const FString&)
 	TestFalse(TEXT("nothing to press while loading"), Hud->HasButtons());
 	Check(Hud, TEXT("loading"), {TEXT("正在準備比賽…")});
 	Hud->Open(SLiveHud::EScreen::Paused);
-	Check(Hud, TEXT("paused"), {TEXT("繼續比賽"), TEXT("重新開始"), TEXT("離開遊戲"), TEXT("頭球瞄準")});
+	Check(Hud, TEXT("paused"), {TEXT("繼續比賽"), TEXT("重新開始"), TEXT("回首頁"), TEXT("頭球瞄準")});
 	Hud->Press();
 	Hud->Move(1);
 	Hud->Press();
@@ -326,6 +327,72 @@ bool FLayoutTest::RunTest(const FString&)
 	Check(Hud, TEXT("failed"), {TEXT("無法繼續比賽")});
 	Hud->Open(SLiveHud::EScreen::None);
 	Check(Hud, TEXT("back"), {TEXT("藍隊 11 號")});
+	// The practice: its own line, three touches with the longest words, a loose ball.
+	Hud->Practice(ELiveWing::Left);
+	State.Seconds = 20;
+	State.Tick = 1200;
+	State.Events.Reset();
+	for (const TCHAR* Action : {TEXT("cross"), TEXT("header"), TEXT("parry")})
+	{
+		FSimContact& Touch = State.Contacts.AddDefaulted_GetRef();
+		Touch.Player = 21;
+		Touch.Tick = State.Tick;
+		Touch.Action = Action;
+		Touch.Before = Touch.After = 30.;
+	}
+	Hud->Show(State, FGuide(), 0., false);
+	Check(Hud, TEXT("practice"), {TEXT("紅 11　傳中"), TEXT("紅 11　撲擋"), TEXT("108 → 108 km/h"), FootBallNotes::FDrill().Line(true, 0)});
+	State.Contacts.Reset();
+	State.Tick += 4;
+	FSimPursuit& Loose = State.Pursuits.AddDefaulted_GetRef();
+	Loose.Tick = State.Tick;
+	Loose.Reaction = 30;
+	Loose.Runners[0] = 10;
+	Loose.Runners[1] = 21;
+	Hud->Show(State, FGuide(), 0., false);
+	Check(Hud, TEXT("loose ball"), {FString(TEXT("二點球反應　")) + FootBallNotes::Who(10, 11) + TEXT(" 250 ms　") + FootBallNotes::Who(21, 11) + TEXT(" 250 ms　R 重試")});
+	Hud->Open(SLiveHud::EScreen::Paused);
+	Check(Hud, TEXT("practice paused"), {TEXT("繼續練習"), TEXT("重新開始"), TEXT("回首頁")});
+	Hud->Kept(TEXT("C:/Users/a-rather-long-name/AppData/Local/FootBall/Replays/live-1798761600-4294967295.json"));
+	Hud->Open(SLiveHud::EScreen::Finished);
+	Check(Hud, TEXT("practice finished"), {TEXT("練習結束"), TEXT("再練一次"), TEXT("回首頁")});
+
+	FLiveSetup Setup;
+	Setup.PairFile = Setup.DribbleFile = TEXT("C:/not/there.bin");
+	int32 Played = 0, Quit = 0;
+	const auto Page = [&] { return SNew(SHome).Setup(&Setup).OnPlay_Lambda([&] { ++Played; }).OnLeave_Lambda([&] { ++Quit; }); };
+	TSharedRef<SHome> Home = Page();
+	Check(Home, TEXT("home"), {TEXT("即時對戰"), TEXT("左路傳中"), TEXT("右路傳中"), TEXT("進階爭頂：關"), TEXT("後衛搶球：關"),
+		TEXT("AI 傳中：關"), TEXT("AI 盤帶：關"), TEXT("離開遊戲")});
+	Home->Press();
+	TestTrue(TEXT("a match comes first"), Played == 1 && Setup.Wing == ELiveWing::None);
+	Home->Move(1, 0);
+	Home->Press();
+	TestTrue(TEXT("then the left wing"), Played == 2 && Setup.Wing == ELiveWing::Left);
+	Home->Move(1, 0);
+	Home->Move(1, 0);
+	Home->Press();
+	TestTrue(TEXT("the right wing is the last of the row"), Played == 3 && Setup.Wing == ELiveWing::Right);
+	Home->Move(0, 1);
+	Home->Press();
+	TestFalse(TEXT("no model, no switch"), Setup.bDribble || Setup.bPair);
+	Check(Home, TEXT("home without models"), {TEXT("找不到模型檔，不能開啟。"), TEXT("AI 盤帶：關")});
+	Home->Move(-1, 0);
+	Home->Move(-1, 0);
+	Home->Press();
+	Check(Home, TEXT("home, squaring up"), {TEXT("進階爭頂：開"), TEXT("後衛搶球：開")});
+	Home->Move(-1, 0);
+	Home->Press();
+	Check(Home, TEXT("home, off again"), {TEXT("進階爭頂：關"), TEXT("後衛搶球：關")});
+	Home->Move(0, 1);
+	Home->Press();
+	TestTrue(TEXT("the last row leaves"), Quit == 1);
+	Setup = FLiveSetup();
+	Home = Page();
+	Home->Move(0, 1);
+	Home->Move(1, 0);
+	Home->Press();
+	TestTrue(TEXT("with a model the switch works"), Setup.bPair || Setup.bSquareUp);
 	TestTrue(TEXT("texts were looked at"), Seen > 500);
 	return true;
 }
