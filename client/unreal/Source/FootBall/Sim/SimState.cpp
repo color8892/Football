@@ -52,6 +52,40 @@ namespace
 		}
 		return true;
 	}
+
+	bool Advice(const FJsonObject& Root, const TCHAR* Name, FSimAdvice& Out)
+	{
+		const TSharedPtr<FJsonObject>* Item;
+		if (!Root.HasTypedField<EJson::Object>(Name))
+		{
+			return true;
+		}
+		Root.TryGetObjectField(Name, Item);
+		Out.bPresent = true;
+		if (!(*Item)->TryGetBoolField(TEXT("on"), Out.bOn))
+		{
+			return false;
+		}
+		(*Item)->TryGetStringField(TEXT("reason"), Out.Reason);
+		(*Item)->TryGetNumberField(TEXT("runner"), Out.Runner);
+		(*Item)->TryGetBoolField(TEXT("airborne"), Out.bAirborne);
+		const TSharedPtr<FJsonObject>* Last;
+		if ((*Item)->TryGetObjectField(TEXT("last"), Last))
+		{
+			if (!(*Last)->TryGetNumberField(TEXT("player"), Out.Player)
+				|| !(*Last)->TryGetNumberField(TEXT("choice"), Out.Choice))
+			{
+				return false;
+			}
+			(*Last)->TryGetStringField(TEXT("kind"), Out.Kind);
+		}
+		FVector At;
+		if (VectorField(**Item, TEXT("landing"), At))
+		{
+			Out.Landing = At;
+		}
+		return true;
+	}
 }
 
 bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Error)
@@ -146,7 +180,37 @@ bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Erro
 			{
 				return false;
 			}
+			(*Item)->TryGetNumberField(TEXT("team"), Event.Team);
+			(*Item)->TryGetNumberField(TEXT("points"), Event.Points);
 		}
+	}
+
+	const FValues* Contacts;
+	if (Root->TryGetArrayField(TEXT("contacts"), Contacts))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Contacts)
+		{
+			const TSharedPtr<FJsonObject>* Item;
+			FSimContact& Contact = Out.Contacts.AddDefaulted_GetRef();
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetStringField(TEXT("action"), Contact.Action)
+				|| !(*Item)->TryGetNumberField(TEXT("player"), Contact.Player))
+			{
+				return false;
+			}
+		}
+	}
+	const FValues* Energy;
+	if ((*Frame)->TryGetArrayField(TEXT("energy"), Energy))
+	{
+		Out.Energy.SetNum(Energy->Num());
+		if (!Numbers(*Energy, Out.Energy.GetData(), Energy->Num()))
+		{
+			return false;
+		}
+	}
+	if (!Advice(*Root, TEXT("pair"), Out.Pair) || !Advice(*Root, TEXT("dribble"), Out.Dribble))
+	{
+		return false;
 	}
 	Error.Reset();
 	return true;

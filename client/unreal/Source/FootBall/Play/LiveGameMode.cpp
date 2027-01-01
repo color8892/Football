@@ -2,12 +2,15 @@
 
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Pitch/MatchView.h"
 #include "Play/LiveController.h"
-#include "UI/LiveOverlay.h"
+#include "UI/LiveHud.h"
 #include "UnrealClient.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogFootBall, Log, All);
@@ -42,29 +45,47 @@ void ALiveGameMode::BeginPlay()
 	if (APlayerController* Player = GetWorld()->GetFirstPlayerController())
 	{
 		Player->SetViewTarget(View);
+		// The first gives the keyboard to the picture, the second frees the mouse for the buttons.
 		Player->SetInputMode(FInputModeGameOnly());
+		Player->SetInputMode(FInputModeGameAndUI().SetHideCursorDuringCapture(false));
+		Player->SetShowMouseCursor(true);
 	}
 	if (UGameViewportClient* Viewport = GetWorld()->GetGameViewport())
 	{
-		Overlay = SNew(SLiveOverlay);
-		Viewport->AddViewportWidgetContent(Overlay.ToSharedRef());
+		Hud = SNew(SLiveHud)
+			.OnPause(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Hold, true))
+			.OnResume(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Hold, false))
+			.OnRestart(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Begin))
+			.OnLeave(FSimpleDelegate::CreateUObject(this, &ALiveGameMode::Leave));
+		Viewport->AddViewportWidgetContent(Hud.ToSharedRef());
 	}
 	if (FParse::Param(Line, TEXT("Overhead")))
 	{
 		View->ToggleCamera();
 	}
+	bUnattended = !Recorded.IsEmpty() || FParse::Param(Line, TEXT("QuitAtEnd"));
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(this, &ALiveGameMode::Activated);
+	}
+	IPlatformInputDeviceMapper::Get().GetOnInputDeviceConnectionChange().AddUObject(this, &ALiveGameMode::Connected);
 	Begin();
 }
 
 void ALiveGameMode::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().OnApplicationActivationStateChanged().RemoveAll(this);
+	}
+	IPlatformInputDeviceMapper::Get().GetOnInputDeviceConnectionChange().RemoveAll(this);
 	Session.Stop();
 	UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
-	if (Viewport && Overlay)
+	if (Viewport && Hud)
 	{
-		Viewport->RemoveViewportWidgetContent(Overlay.ToSharedRef());
+		Viewport->RemoveViewportWidgetContent(Hud.ToSharedRef());
 	}
-	Overlay.Reset();
+	Hud.Reset();
 	Super::EndPlay(Reason);
 }
 
@@ -80,7 +101,11 @@ void ALiveGameMode::Begin()
 	NextRecorded = 0;
 	Pictures.Reset();
 	bPaused = bEnded = false;
-	Overlay->Message(TEXT("正在開始比賽…"));
+	if (ALiveController* Player = Cast<ALiveController>(GetWorld()->GetFirstPlayerController()))
+	{
+		Player->Pad.Reset();
+	}
+	Hud->Open(SLiveHud::EScreen::Loading);
 	UE_LOG(LogFootBall, Display, TEXT("New match: %d seconds, seed %d"), Seconds, Seed);
 	Session.Start(FString::Printf(TEXT("--live --match 11 --seconds %d --seed %d --blue wide --red balanced %s"),
 		Seconds, Seed, *Extra));
@@ -98,17 +123,92 @@ void ALiveGameMode::Command(const FKey& Key)
 		if (Session.HasState())
 		{
 			View->Show(Session.State());
+			Refresh();
 		}
 	}
-	else if ((Key == EKeys::P || Key == EKeys::Escape) && Session.HasState() && !bEnded)
+	else if (Key == EKeys::F3)
 	{
-		bPaused = !bPaused;
-		UE_LOG(LogFootBall, Display, TEXT("%s at tick %d"), bPaused ? TEXT("Paused") : TEXT("Resumed"), Session.State().Tick);
-		Overlay->Message(bPaused ? TEXT("暫停　按 P 繼續") : TEXT(""));
-		if (ALiveController* Player = Cast<ALiveController>(GetWorld()->GetFirstPlayerController()))
+		View->ShowPlan(Hud->TogglePlan());
+		if (Session.HasState())
 		{
-			Player->Pad.Reset();
+			View->Show(Session.State());
+			Refresh();
 		}
+	}
+}
+
+bool ALiveGameMode::Menu(const FKey& Key)
+{
+	if (!Hud || !Hud->HasButtons())
+	{
+		return false;
+	}
+	if (Key == EKeys::Left || Key == EKeys::A || Key == EKeys::Gamepad_DPad_Left || Key == EKeys::Gamepad_LeftStick_Left)
+	{
+		Hud->Move(-1);
+	}
+	else if (Key == EKeys::Right || Key == EKeys::D || Key == EKeys::Gamepad_DPad_Right || Key == EKeys::Gamepad_LeftStick_Right)
+	{
+		Hud->Move(1);
+	}
+	else if (Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom)
+	{
+		Hud->Press();
+	}
+	else if (Key == EKeys::P || Key == EKeys::Escape || Key == EKeys::Gamepad_Special_Right)
+	{
+		Hold(false);
+	}
+	else
+	{
+		return false;
+	}
+	return true;
+}
+
+void ALiveGameMode::Hold(bool bNow)
+{
+	if (bNow == bPaused || bEnded || !Session.HasState())
+	{
+		return;
+	}
+	bPaused = bNow;
+	UE_LOG(LogFootBall, Display, TEXT("%s at tick %d"), bPaused ? TEXT("Paused") : TEXT("Resumed"), Session.State().Tick);
+	Hud->Open(bPaused ? SLiveHud::EScreen::Paused : SLiveHud::EScreen::None);
+	if (ALiveController* Player = Cast<ALiveController>(GetWorld()->GetFirstPlayerController()))
+	{
+		Player->Pad.Reset();
+	}
+}
+
+void ALiveGameMode::Leave()
+{
+	UKismetSystemLibrary::QuitGame(this, GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
+}
+
+void ALiveGameMode::Activated(bool bActive)
+{
+	if (!bActive && !bUnattended)
+	{
+		Hold(true);
+	}
+}
+
+void ALiveGameMode::Connected(EInputDeviceConnectionState State, FPlatformUserId, FInputDeviceId Device)
+{
+	ALiveController* Player = Cast<ALiveController>(GetWorld()->GetFirstPlayerController());
+	if (Player && State == EInputDeviceConnectionState::Disconnected)
+	{
+		Player->Pad.Disconnect(Device.GetId());
+		Player->bPad = false;
+	}
+}
+
+void ALiveGameMode::Refresh()
+{
+	if (const ALiveController* Player = Cast<ALiveController>(GetWorld()->GetFirstPlayerController()))
+	{
+		Hud->Show(Session.State(), FootBallNotes::Guide(Session.State(), View->Lens()), Player->Pad.Charge(), Player->bPad);
 	}
 }
 
@@ -116,9 +216,10 @@ void ALiveGameMode::Present(const FSimState& State)
 {
 	if (State.Tick == 0)
 	{
-		Overlay->Message(TEXT(""));
+		Hud->Open(SLiveHud::EScreen::None);
 	}
 	View->Show(State);
+	Refresh();
 	if (!ShotFolder.IsEmpty() && ShotTicks.Contains(State.Tick))
 	{
 		FScreenshotRequest::RequestScreenshot(ShotFolder / FString::Printf(TEXT("%d.png"), State.Tick), true, false);
@@ -129,10 +230,19 @@ void ALiveGameMode::Tick(float Delta)
 {
 	Super::Tick(Delta);
 	ALiveController* Player = Cast<ALiveController>(GetWorld()->GetFirstPlayerController());
-	if (bPaused || bEnded || !Player)
+	if (!Player)
 	{
 		return;
 	}
+	if (Player->Pad.TakePause() || Player->Pad.TakeBack())
+	{
+		Hold(true);
+	}
+	if (bPaused || bEnded)
+	{
+		return;
+	}
+	Hud->Advance(Delta);
 	if (Session.HasState())
 	{
 		Pictures.Add(Delta);
@@ -146,16 +256,15 @@ void ALiveGameMode::Tick(float Delta)
 	{
 		bEnded = true;
 		UE_LOG(LogFootBall, Error, TEXT("Match stopped: %s"), *Session.Error());
-		Overlay->Message(Session.Error() + TEXT("\n按 R 重新開始"));
+		Hud->Open(SLiveHud::EScreen::Failed, Session.Error());
 	}
 	else if (Session.IsDone())
 	{
 		bEnded = true;
 		Session.Stop();
 		Report();
-		Overlay->Message(TEXT("比賽結束　按 R 再踢一場"));
+		Hud->Open(SLiveHud::EScreen::Finished);
 	}
-	Overlay->Show(Session.State(), Player->Pad.Charge());
 	if (bEnded && FParse::Param(FCommandLine::Get(), TEXT("QuitAtEnd")))
 	{
 		FPlatformMisc::RequestExit(false);

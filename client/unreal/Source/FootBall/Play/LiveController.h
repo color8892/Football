@@ -5,7 +5,7 @@
 #include "Play/LiveInput.h"
 #include "LiveController.generated.h"
 
-/** Hands every key to FLiveInput in the order of the presses, also within one picture. */
+/** Hands every key, button and stick to FLiveInput in the order of the presses, also within one picture. */
 UCLASS()
 class ALiveController : public APlayerController
 {
@@ -16,4 +16,6 @@ public:
 	virtual void FlushPressedKeys() override;
 
 	FLiveInput Pad;
+	/** The player used a gamepad last, so hints name its buttons. */
+	bool bPad = false;
 };

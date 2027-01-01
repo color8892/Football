@@ -58,6 +58,8 @@ void AMatchView::Build(const FSimState& State)
 		Ball.Add(FootBallShapes::Add(*this, FootBallShapes::Sphere(), Hex(TEXT("10182a")), false));
 	}
 	Marker = FootBallShapes::Ring(*this, 0.55, 0.66, Hex(TEXT("c6ff4a")));
+	Runner = FootBallShapes::Ring(*this, 0.72, 0.84, Hex(TEXT("ffc15c")));
+	Meeting = FootBallShapes::Ring(*this, 0.3, 0.42, Hex(TEXT("ffc15c")));
 	Landing = FootBallShapes::Add(*this, FootBallShapes::Cylinder(), Hex(TEXT("1c3a12")), false);
 }
 
@@ -103,6 +105,19 @@ void AMatchView::Show(const FSimState& State)
 	{
 		const FVector At = State.Players[State.Selected].Points[2];
 		Marker->SetWorldLocation(Position(FVector(At.X, 0.02, At.Z)));
+	}
+	const FSimAdvice& Advice = State.Pair;
+	const bool bPlanned = bPlan && Advice.bPresent && Advice.bOn;
+	Runner->SetVisibility(bPlanned && State.Players.IsValidIndex(Advice.Runner));
+	if (Runner->IsVisible())
+	{
+		const FVector At = State.Players[Advice.Runner].Points[2];
+		Runner->SetWorldLocation(Position(FVector(At.X, 0.022, At.Z)));
+	}
+	Meeting->SetVisibility(bPlanned && Advice.Landing.IsSet());
+	if (Meeting->IsVisible())
+	{
+		Meeting->SetWorldLocation(Position(FVector(Advice.Landing->X, 0.024, Advice.Landing->Y)));
 	}
 
 	FVector2D Size(16., 9.);

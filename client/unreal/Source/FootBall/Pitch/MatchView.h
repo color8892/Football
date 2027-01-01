@@ -22,6 +22,9 @@ public:
 	AMatchView();
 	void Show(const FSimState& State);
 	void ToggleCamera();
+	/** Rings for the player a model directs and for where the ball comes down. */
+	void ShowPlan(bool bShown) { bPlan = bShown; }
+	const FLiveCamera& Lens() const { return Follow; }
 
 private:
 	void Build(const FSimState& State);
@@ -40,6 +43,11 @@ private:
 	TObjectPtr<UProceduralMeshComponent> Marker;
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> Landing;
+	UPROPERTY()
+	TObjectPtr<UProceduralMeshComponent> Runner;
+	UPROPERTY()
+	TObjectPtr<UProceduralMeshComponent> Meeting;
+	bool bPlan = false;
 	TArray<FVector> Spots;
 	FLiveCamera Follow;
 };

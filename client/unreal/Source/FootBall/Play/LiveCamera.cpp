@@ -56,13 +56,13 @@ FVector2D FLiveCamera::Project(const FVector& Point) const
 }
 
 /** Moves the focus over the grass until the point is inside the safe part. */
-void FLiveCamera::Keep(const FVector& Point)
+void FLiveCamera::Keep(const FVector& Point, double WideX, double WideY)
 {
 	const double Sin = FMath::Sin(FMath::DegreesToRadians(Pitch()));
 	for (int32 I = 0; I < 12; ++I)
 	{
 		const FVector2D At = Project(Point);
-		const FVector2D Over(At.X - FMath::Clamp(At.X, -SafeX, SafeX), At.Y - FMath::Clamp(At.Y, -SafeY, SafeY));
+		const FVector2D Over(At.X - FMath::Clamp(At.X, -WideX, WideX), At.Y - FMath::Clamp(At.Y, -WideY, WideY));
 		if (Over.IsNearlyZero(1e-6))
 		{
 			return;
@@ -97,6 +97,17 @@ void FLiveCamera::Update(const FSimState& State, double InAspect)
 	Aim.Z = FMath::Clamp(Aim.Z, 7. - State.HalfLength, State.HalfLength - 2.);
 	Aim.Y = 0.9;
 	const double Room = FMath::Min(54., 31. + Reach.Size() * 1.0 + State.Ball.Y * 1.2);
+	// Where both fit, head for a picture of both. The ball wins otherwise.
+	FLiveCamera Goal = *this;
+	Goal.Focus = Aim;
+	Goal.Distance = Room;
+	Goal.Keep(Runner, 0.9, 0.78);
+	Goal.Keep(State.Ball);
+	const FVector2D Seen = Goal.Project(Runner);
+	if (FMath::Abs(Seen.X) < 0.93 && FMath::Abs(Seen.Y) < 0.82)
+	{
+		Aim = Goal.Focus;
+	}
 	if (bCut)
 	{
 		Focus = Aim;
@@ -104,9 +115,10 @@ void FLiveCamera::Update(const FSimState& State, double InAspect)
 	}
 	else
 	{
-		Focus = FMath::Lerp(Focus, Aim, 1. - FMath::Exp(-4.5 * Delta));
+		// No faster than the eye can follow when the player changes far away.
+		Focus += ((Aim - Focus) * (1. - FMath::Exp(-4.5 * Delta))).GetClampedToMaxSize(36. * Delta);
 		// Open out quickly, come closer slowly.
-		Distance = FMath::Lerp(Distance, Room, 1. - FMath::Exp(-(Room > Distance ? 3.5 : 1.2) * Delta));
+		Distance += FMath::Min((Room - Distance) * (1. - FMath::Exp(-(Room > Distance ? 3.5 : 1.2) * Delta)), 24. * Delta);
 	}
 	// The ball always wins, even over the selected player.
 	Keep(State.Ball);

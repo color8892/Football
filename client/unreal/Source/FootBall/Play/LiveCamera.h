@@ -42,7 +42,7 @@ private:
 	double TanX() const;
 	double TanY() const { return TanX() / Aspect; }
 	double Depth(const FVector& Point) const;
-	void Keep(const FVector& Point);
+	void Keep(const FVector& Point, double WideX = SafeX, double WideY = SafeY);
 
 	EView Mode = EView::Broadcast;
 	FVector Focus = FVector::ZeroVector;

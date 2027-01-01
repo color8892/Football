@@ -6,7 +6,7 @@ public class FootBall : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "ProceduralMeshComponent", "Slate", "SlateCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "ApplicationCore", "Json", "ProceduralMeshComponent", "Slate", "SlateCore" });
 		PublicIncludePaths.Add(ModuleDirectory);
 	}
 }

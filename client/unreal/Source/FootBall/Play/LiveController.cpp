@@ -5,13 +5,29 @@
 
 bool ALiveController::InputKey(const FInputKeyEventArgs& Params)
 {
-	const bool bUsed = (Params.Event == IE_Pressed || Params.Event == IE_Released)
-		&& Pad.Key(Params.Key, Params.Event == IE_Pressed);
-	if (!bUsed && Params.Event == IE_Pressed)
+	ALiveGameMode* Mode = GetWorld()->GetAuthGameMode<ALiveGameMode>();
+	const int32 Device = Params.InputDevice.GetId();
+	const bool bPressed = Params.Event == IE_Pressed;
+	bool bUsed = false;
+	if (Params.Key.IsAnalog())
 	{
-		if (ALiveGameMode* Mode = GetWorld()->GetAuthGameMode<ALiveGameMode>())
+		bUsed = Pad.Axis(Params.Key, Params.AmountDepressed, Device);
+	}
+	else if (bPressed || Params.Event == IE_Released)
+	{
+		if (bPressed)
 		{
-			Mode->Command(Params.Key);
+			bPad = Params.Key.IsGamepadKey();
+		}
+		// An open menu takes the presses. Releases are harmless: nothing is held.
+		bUsed = bPressed && Mode && Mode->Menu(Params.Key);
+		if (!bUsed)
+		{
+			bUsed = Pad.Key(Params.Key, bPressed, Device);
+			if (!bUsed && bPressed && Mode)
+			{
+				Mode->Command(Params.Key);
+			}
 		}
 	}
 	return Super::InputKey(Params) || bUsed;

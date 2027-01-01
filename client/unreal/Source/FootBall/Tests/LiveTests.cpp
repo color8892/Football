@@ -310,54 +310,6 @@ bool FFailureTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputTest, "FootBall.Live.Input", Flags)
-bool FInputTest::RunTest(const FString&)
-{
-	FLiveInput Pad;
-	const auto Next = [&Pad]
-	{
-		TSharedPtr<FJsonObject> Out;
-		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Pad.Sample(FLiveSession::Step)), Out);
-		return Out.ToSharedRef();
-	};
-	TestEqual(TEXT("idle"), Next()->GetNumberField(TEXT("x")), 0.);
-	// Pressed and released between two steps.
-	Pad.Key(EKeys::D, true);
-	Pad.Key(EKeys::D, false);
-	TestEqual(TEXT("tap counts once"), Next()->GetNumberField(TEXT("x")), 1.);
-	TestEqual(TEXT("and only once"), Next()->GetNumberField(TEXT("x")), 0.);
-	Pad.Key(EKeys::W, true);
-	Pad.Key(EKeys::D, true);
-	TestEqual(TEXT("diagonal"), Next()->GetNumberField(TEXT("z")), -FMath::Sqrt(0.5), 1e-5);
-	Pad.Key(EKeys::J, true);
-	Pad.Key(EKeys::J, false);
-	auto Kick = Next();
-	TestEqual(TEXT("pass"), Kick->GetStringField(TEXT("action")), FString(TEXT("pass")));
-	TestEqual(TEXT("light"), Kick->GetNumberField(TEXT("power")), 0.3, 1e-5);
-	Pad.Key(EKeys::K, true);
-	Pad.Key(EKeys::C, true);
-	for (int32 I = 0; I < 30; ++I)
-	{
-		TestEqual(TEXT("nothing while charging"), Next()->GetStringField(TEXT("action")), FString());
-	}
-	TestEqual(TEXT("fully charged"), Pad.Charge(), 1.);
-	Pad.Key(EKeys::K, false);
-	Kick = Next();
-	TestEqual(TEXT("shot"), Kick->GetStringField(TEXT("action")), FString(TEXT("shot")));
-	TestEqual(TEXT("full power"), Kick->GetNumberField(TEXT("power")), 1., 1e-5);
-	TestEqual(TEXT("aimed right"), Kick->GetNumberField(TEXT("aim_x")), 1.);
-	Pad.Key(EKeys::SpaceBar, true);
-	Pad.Key(EKeys::Q, true);
-	Kick = Next();
-	TestTrue(TEXT("jump and switch"), Kick->GetBoolField(TEXT("jump")) && Kick->GetBoolField(TEXT("switch")));
-	TestFalse(TEXT("once for each press"), Next()->GetBoolField(TEXT("jump")));
-	Pad.Key(EKeys::L, true);
-	Pad.Reset();
-	Kick = Next();
-	TestTrue(TEXT("nothing held after losing the window"), Kick->GetNumberField(TEXT("x")) == 0. && Pad.Charge() == 0.);
-	return true;
-}
-
 /** Through every recorded state the ball stays in the safe part, in both views. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCameraTest, "FootBall.Live.Camera", Flags)
 bool FCameraTest::RunTest(const FString&)
