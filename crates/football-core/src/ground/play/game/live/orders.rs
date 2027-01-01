@@ -23,7 +23,7 @@ struct Buffered {
     had_ball: bool,
 }
 
-fn stick(x: f32, z: f32) -> V {
+pub(super) fn stick(x: f32, z: f32) -> V {
     let v = V::new(x.clamp(-1., 1.), 0., z.clamp(-1., 1.));
     if v.is_finite() && v.length_squared() > 0.12 * 0.12 {
         v.clamp_length_max(1.)
@@ -154,12 +154,25 @@ impl Orders {
             })
     }
 
+    #[cfg(test)]
     pub(super) fn command(
         &mut self,
         m: &Match,
         ball: V,
         i: usize,
         input: Input,
+    ) -> Option<Command> {
+        self.aimed(m, ball, i, input, stick(input.x, input.z))
+    }
+
+    /// `aim` is the stick for a kick, which may say more than the run.
+    pub(super) fn aimed(
+        &mut self,
+        m: &Match,
+        ball: V,
+        i: usize,
+        input: Input,
+        aim: V,
     ) -> Option<Command> {
         if i == 0 || i >= m.field.n || m.field.gone(i) || m.halt.is_some() || m.dead.is_some() {
             *self = Self::default();
@@ -185,7 +198,7 @@ impl Orders {
             };
             self.kick = Some(Buffered {
                 act: input.act,
-                aim: direction,
+                aim,
                 head: input
                     .aim
                     .filter(|_| input.act == Act::Shot)

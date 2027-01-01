@@ -1,0 +1,9 @@
+/Binaries/
+/DerivedDataCache/
+/Intermediate/
+/Saved/
+/Content/Local/
+/.vs/
+*.sln
+*.slnx
+/Build/

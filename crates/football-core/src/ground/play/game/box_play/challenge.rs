@@ -1,13 +1,19 @@
 //! Select a defender for the descending cross. The plan changes the run and
 //! takeoff only. Ground traction, airborne momentum and swept contacts still
 //! decide whether the ball is won, glanced or missed entirely.
+use super::defence::Reading;
 use super::*;
+
+/// Time to square up to the ball (ticks).
+const SQUARE: u32 = 54;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in super::super) struct Challenge {
     player: usize,
     meet: u32,
     target: V,
+    /// Where the brow has to look, if the plan says so.
+    look: Option<V>,
     cover: Option<(usize, V)>,
     // Set by the A191 read: whether this contact needs a jump at all.
     leap: Option<bool>,
@@ -63,6 +69,16 @@ impl Match {
         }
     }
 
+    /// When and where an attacker will meet the ball, from what can be seen.
+    fn read_attacker(&self, team: usize, j: usize, arc: &[(f32, V)]) -> Option<(f32, V)> {
+        if self.box_guard[team].read != Reading::Usual
+            && let Some(first) = self.first_header(j, arc)
+        {
+            return Some(first);
+        }
+        self.read_run(j, arc)
+    }
+
     /// Read the runner as well as the ball: head it first, or shut the line.
     fn read_threat(&self, p: V, v: V) -> Option<Challenge> {
         let f = self.field;
@@ -78,7 +94,7 @@ impl Match {
             .ids(1 - team)
             .skip(1)
             .filter(|&j| j != self.last && !f.gone(j) && self.tick >= self.recovery[j])
-            .filter_map(|j| self.read_run(j, &arc))
+            .filter_map(|j| self.read_attacker(team, j, &arc))
             .collect();
         threats.sort_by(|a, b| a.0.total_cmp(&b.0));
         let threat = threats.first().copied();
@@ -128,6 +144,9 @@ impl Match {
         Some(Challenge {
             player,
             target: duty.target,
+            look: self.box_guard[team]
+                .face
+                .then(|| (duty.ball - duty.target).normalize_or(-d)),
             meet: self.tick + (duty.meet * HZ as f32).round() as u32,
             cover,
             leap: Some(duty.leap),
@@ -204,6 +223,7 @@ impl Match {
         Some(Challenge {
             player,
             target,
+            look: None,
             meet: self.tick + (time * HZ as f32).round() as u32,
             cover,
             leap: None,
@@ -233,6 +253,13 @@ impl Match {
         c.cover
             .filter(|&(j, _)| j == i)
             .map(|(_, target)| ("cover", target))
+    }
+
+    /// Facing for the last strides before a header.
+    pub(in super::super) fn challenge_look(&self, i: usize) -> Option<V> {
+        let c = self.challenge.filter(|c| c.player == i)?;
+        c.look
+            .filter(|_| c.meet.saturating_sub(self.tick) <= SQUARE)
     }
 
     // None leaves the existing reflex and manual-control paths untouched.
@@ -521,6 +548,7 @@ mod tests {
             player: 13,
             meet: m.tick + 37,
             target: m.players[13].pos,
+            look: None,
             cover: None,
         });
         assert_eq!(m.challenge_jump(13, p, v), Some(true));
@@ -540,6 +568,7 @@ mod tests {
             player: 13,
             meet: m.tick + 37,
             target: at,
+            look: None,
             cover: None,
         });
         let start = m.players[13].pos;
@@ -547,5 +576,62 @@ mod tests {
         assert_eq!(m.jump[13], Some(m.tick));
         assert!(m.players[13].pos.distance(start) < 0.02);
         assert!(m.jump[14].is_none());
+    }
+
+    /// Crosses from the wing with a full box: headers by defenders, and how
+    /// many of those who jumped for the ball had their back to it.
+    fn contested(wall: usize) -> (usize, usize, usize) {
+        use super::super::super::env::{Env, Start, TEAM};
+        let (mut headed, mut jumps, mut turned) = (0, 0, 0);
+        for seed in 0..40 {
+            let c = Options {
+                size: TEAM,
+                seconds: 60,
+                seed: 13_900_000 + seed,
+                blue: Style::Wide,
+                aerial_ai: aerial::contest::AERIAL_AI,
+                ..Options::default()
+            };
+            let mut e = Env::new(c, Start::Wing(3), false).unwrap();
+            e.set_wall(1, defence::Wall::new(wall).unwrap());
+            for _ in 0..20 {
+                if e.server(0).is_some() {
+                    break;
+                }
+                e.step(&[None; 2 * TEAM]);
+            }
+            if !e.serve(0, delivery::winger::Serve::new(0., 2, 2, 1.).unwrap()) {
+                continue;
+            }
+            let mut s = e.sim().fork();
+            let from = s.m.data.contacts.len();
+            for _ in 0..3 * HZ {
+                s.advance();
+                if let Some(c) = s.m.challenge
+                    && s.m.tick == c.meet
+                    && s.m.jump[c.player].is_some()
+                {
+                    jumps += 1;
+                    let r = s.m.players[c.player];
+                    let ball = flat(s.ball().translation() - r.pos);
+                    turned += usize::from(r.face.dot(ball) < 0.);
+                }
+                // The cross itself, then whoever meets it.
+                if let Some(c) = s.m.data.contacts.get(from + 1) {
+                    headed += usize::from(c.action == "header" && c.player > TEAM);
+                    break;
+                }
+            }
+        }
+        (headed, jumps, turned)
+    }
+
+    #[test]
+    fn defenders_face_the_ball_they_jump_for() {
+        let (usual, _, away) = contested(0);
+        let (squared, jumps, turned) = contested(60);
+        assert!(away > 0 && jumps > 5, "{away} {jumps}");
+        assert!(turned * 5 <= jumps, "{turned} of {jumps}");
+        assert!(squared > usual, "{squared} {usual}");
     }
 }

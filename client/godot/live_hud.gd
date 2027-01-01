@@ -80,6 +80,7 @@ var practice_text := ""
 var scramble_at := -1
 var plan: Panel
 var plan_lines: Array[Label] = []
+var lead_line: Label
 var plan_wanted := false
 var last_header := ""
 var runners := ["", ""]
@@ -88,6 +89,8 @@ const SERVE_FLIGHTS := ["低平快球", "半高球", "內弧", "外弧", "高吊
 const SERVE_AREAS := ["近柱", "中路", "遠柱"]
 const FINISH_TIMES := ["提早", "照常", "延後"]
 const FINISH_GOALS := ["照常處理", "近柱低", "近柱高", "遠柱低", "遠柱高", "頂給隊友"]
+const LEADS := ["照內建打法", "向前慢帶", "向前衝刺", "左前慢帶", "左前衝刺", "右前慢帶", "右前衝刺",
+	"向左慢帶", "向左衝刺", "向右慢帶", "向右衝刺", "回頭慢帶", "回頭衝刺"]
 const PAIR_TROUBLE := {
 	"the model file is missing": "找不到模型檔", "the model file is damaged": "模型檔損壞",
 	"not a model file": "不是模型檔", "too many late or broken answers": "模型反應太慢或輸出異常",
@@ -157,6 +160,9 @@ func _ready() -> void:
 	for i in 4:
 		plan_lines.append(_text(plan, "", Rect2(10, 5 + 27 * i, 280, 27), 14, AMBER if i == 0 else UI.PAPER))
 	plan.hide()
+	var lead := _panel(strip, Rect2(956, 66, 300, 34), INK)
+	lead_line = _text(lead, "", Rect2(10, 3, 280, 27), 14, UI.PAPER)
+	lead.hide()
 	_update_hints()
 	Input.joy_connection_changed.connect(_update_hints.unbind(2))
 	modal = ColorRect.new()
@@ -206,6 +212,20 @@ func _plan(state: Dictionary) -> void:
 	var runner := "無人執行" if pair.runner == null else _who(int(pair.runner), n) + (" 已起跳" if pair.airborne else " 執行中")
 	plan_lines[2].text = runner + ("" if pair.landing == null else "    落點 %.1f 秒後" % pair.landing[2])
 	plan_lines[3].text = "最近頭球  " + (last_header if last_header != "" else "無")
+
+# Which way the trained carrier leads the ball, seen from its own team.
+func _lead(state: Dictionary) -> void:
+	var dribble = state.get("dribble")
+	lead_line.get_parent().visible = dribble != null and (plan_wanted or not dribble.on)
+	if dribble == null:
+		return
+	lead_line.get_parent().position.y = 66 + (plan.size.y + 6 if plan.visible else 0.)
+	if not dribble.on:
+		lead_line.text = "AI 盤帶已停用：" + PAIR_TROUBLE.get(dribble.reason, "模型檔版本不符")
+	elif dribble.last == null:
+		lead_line.text = "AI 盤帶  還沒有決策"
+	else:
+		lead_line.text = "AI 盤帶  %s  %s" % [_who(int(dribble.last.player), int(state.pitch.n)), LEADS[int(dribble.last.choice)]]
 
 func practice(wing: String) -> void:
 	drill.visible = not wing.is_empty()
@@ -369,6 +389,7 @@ func present(state: Dictionary, charge: float) -> void:
 	var index := int(state.selected) if state.get("selected") != null else -1
 	_player_guide(state, index)
 	_plan(state)
+	_lead(state)
 	selected.text = "藍隊  %d 號" % (index + 1) if index >= 0 else "藍隊"
 	var frame: Dictionary = state.frame
 	var owner = frame.get("owner")

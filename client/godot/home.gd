@@ -117,6 +117,27 @@ func _ready():
 		show_aerial.call())
 	show_aerial.call()
 	add_child(aerial)
+	var square:=UI.chip("",false)
+	square.name="SquareUp"
+	square.position=Vector2(752,66)
+	square.size=Vector2(160,34)
+	square.tooltip_text="用於即時對戰與傳中練習，兩隊都套用。後衛會更早看出誰要頂球，並面向來球起跳。會一併開啟進階爭頂。"
+	var show_square:=func():
+		square.text="後衛搶球："+("開" if Library.square_up() else "關")
+		UI.light(square,Library.square_up())
+	square.pressed.connect(func():
+		Library.squared=0 if Library.square_up() else 1
+		if Library.square_up() and Library.aerial()<=0:
+			Library.picked=Library.AERIAL
+			show_aerial.call()
+		show_square.call())
+	show_square.call()
+	add_child(square)
+	# It builds on the aerial reads, so it goes off with them.
+	aerial.pressed.connect(func():
+		if Library.aerial()<=0:
+			Library.squared=0
+			show_square.call())
 	var pair:=UI.chip("",false)
 	pair.name="PairAI"
 	pair.position=Vector2(922,66)
@@ -134,6 +155,23 @@ func _ready():
 		pair.tooltip_text="找不到模型。請先在專案目錄執行 make pair。"
 	show_pair.call()
 	add_child(pair)
+	var dribble:=UI.chip("",false)
+	dribble.name="DribbleAI"
+	dribble.position=Vector2(582,66)
+	dribble.size=Vector2(160,34)
+	var show_dribble:=func():
+		dribble.text="AI 盤帶："+("開" if Library.dribble() else "關")
+		UI.light(dribble,Library.dribble())
+	dribble.pressed.connect(func():
+		Library.dribbling=0 if Library.dribble() else 1
+		show_dribble.call())
+	dribble.tooltip_text="實驗功能，用於即時對戰與傳中練習。對手在前場被逼近時，照訓練過的模型選帶球方向。比賽中按 F3 看決策。"
+	dribble.disabled=not FileAccess.file_exists(Library.dribble_file())
+	if dribble.disabled:
+		Library.dribbling=0
+		dribble.tooltip_text="找不到模型。請先在專案目錄執行 make carry。"
+	show_dribble.call()
+	add_child(dribble)
 	var scroll:=ScrollContainer.new()
 	scroll.position=Vector2(22,116)
 	scroll.size=Vector2(1250,604)
@@ -195,7 +233,7 @@ func option(parent:Node,key:String,name:String,options:Array):
 
 func trained()->String:
 	var file:=Library.root().path_join("target/trial2.pt")
-	return file if FileAccess.file_exists(file) and FileAccess.file_exists(Library.root().path_join("target/release/football_sim.so")) else ""
+	return file if FileAccess.file_exists(file) and FileAccess.file_exists(Library.root().path_join("target/release/football_sim."+("pyd" if OS.has_feature("windows") else "so"))) else ""
 
 func build_sheet():
 	sheet=ColorRect.new()
@@ -254,13 +292,13 @@ func start():
 	var tools:=base.path_join("target/release")
 	if picks.blue=="ai":
 		OS.set_environment("PYTHONPATH",tools)
-		steps=[["python3",[base.path_join("training/train.py"),"replay","--device","cpu","--policy",trained(),"--red",picks.red,"--seconds",str(picks.seconds),"--seed",seed,"--out",made]]]
+		steps=[["python" if OS.has_feature("windows") else "python3",[base.path_join("training/train.py"),"replay","--device","cpu","--policy",trained(),"--red",picks.red,"--seconds",str(picks.seconds),"--seed",seed,"--out",made]]]
 	else:
-		steps=[[tools.path_join("football-cli"),["--match","11","--seconds",str(picks.seconds),"--seed",seed,"--blue",picks.blue,"--red",picks.red,
+		steps=[[Library.program("football-cli"),["--match","11","--seconds",str(picks.seconds),"--seed",seed,"--blue",picks.blue,"--red",picks.red,
 			"--blue-shape",str(picks.blue_shape),"--red-shape",str(picks.red_shape),"--replay",made]]]
 	var gait:=base.path_join("target/gait.bin")
-	if FileAccess.file_exists(gait) and FileAccess.file_exists(tools.path_join("football-motion")):
-		steps.append([tools.path_join("football-motion"),[gait,made]])
+	if FileAccess.file_exists(gait) and FileAccess.file_exists(Library.program("football-motion")):
+		steps.append([Library.program("football-motion"),[gait,made]])
 	go.disabled=true
 	go.text="正在踢比賽…"
 	next_step()

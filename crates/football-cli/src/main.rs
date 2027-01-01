@@ -156,6 +156,10 @@ struct Args {
     #[arg(long, requires = "size", conflicts_with = "legacy_physics",
           value_parser = clap::value_parser!(u16))]
     red_aerial_ai: Option<u16>,
+    /// Defenders tell earlier who will head a cross and turn to the ball
+    /// before they jump. For both teams, on top of --aerial-ai.
+    #[arg(long, requires = "aerial_ai")]
+    square_up: bool,
     /// Play as blue over stdin/stdout JSON lines (30 Hz). Implies --calibrated.
     #[arg(long, requires = "size", conflicts_with_all = ["legacy_physics","from","length","penalties","decide","stage","first_leg"])]
     live: bool,
@@ -166,6 +170,10 @@ struct Args {
     /// Needs --composure. The built-in play goes on without a usable file.
     #[arg(long, requires = "live")]
     pair: Option<PathBuf>,
+    /// Trained carrier for red in live play, from training/export_carrier.py.
+    /// Needs --composure. The built-in play goes on without a usable file.
+    #[arg(long, requires = "live")]
+    dribble: Option<PathBuf>,
     /// Override open-play service in 11v11: inswing, outswing, driven, half, lofted.
     #[arg(long, requires = "size")]
     cross_style: Option<String>,
@@ -287,6 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             composure: args.composure,
             aerial_ai: args.aerial_ai.unwrap_or_default(),
             aerial_ai_red: args.red_aerial_ai,
+            square_up: args.square_up,
             cross_style: args
                 .cross_style
                 .as_deref()
@@ -312,6 +321,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 args.replay,
                 args.wing_start.as_deref(),
                 args.pair.as_deref(),
+                args.dribble.as_deref(),
             );
         }
         let books = [book.clone(), book];

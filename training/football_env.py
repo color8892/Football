@@ -60,6 +60,7 @@ class FootballEnv:
     and from the ground (-1) to the bar (1). It is fixed 0.10 s before the
     contact. Zeros leave the choice to the player.
     `each` gives every match its own `aerial_ai`, `rivals` its own for red alone.
+    `square_up` lets defenders of both teams turn to a cross before they jump (A204).
     `victory` and `defeat` come with the last step. With `decide` a draw goes to
     penalties first; matches of 45 minutes or more always do that.
     A finished match starts again by itself; `done` marks that step.
@@ -70,7 +71,7 @@ class FootballEnv:
                  decide=False, active_body=False, full_physics=False, cross_style=None,
                  realistic_physics=False, calibrated=False, contact_physics=False,
                  match_tuning=False, realism_pass=False, composure=False, aerial_ai=0, assist=False, aim=False,
-                 each=(), rivals=()):
+                 each=(), rivals=(), square_up=False):
         threads = threads or max(1, min(count, (os.cpu_count() or 2) - 2))
         self.count, self.sides = count, 1 + both
         self.weights = np.array([{**REWARDS, **(rewards or {})}[k] for k in SIGNALS], np.float32)
@@ -81,7 +82,7 @@ class FootballEnv:
                                         realistic_physics=realistic_physics, calibrated=calibrated,
                                         contact_physics=contact_physics, match_tuning=match_tuning,
                                         realism_pass=realism_pass, composure=composure,
-                                        aerial_ai=aerial_ai, assist=assist, aim=aim, each=list(each), rivals=list(rivals))
+                                        aerial_ai=aerial_ai, square_up=square_up, assist=assist, aim=aim, each=list(each), rivals=list(rivals))
         self.width = ACTION + 3 * bool(aim)
 
     def _step(self, orders):

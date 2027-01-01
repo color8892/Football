@@ -66,6 +66,17 @@ func run():
 	chip.pressed.emit()
 	expect(Library.aerial()==0 and chip.text.ends_with("關"),"switch does not turn off")
 	chip.pressed.emit()
+	var square: Button = home.get_node("SquareUp")
+	expect(not Library.square_up() and square.text.ends_with("關"),"squaring up must be off at first")
+	chip.pressed.emit()
+	square.pressed.emit()
+	expect(Library.square_up() and Library.aerial()==317 and square.text.ends_with("開") and chip.text.ends_with("開"),"squaring up brings the aerial reads")
+	for other in home.find_children("*","Button",true,false):
+		if other!=square and other.is_visible_in_tree():
+			expect(not other.get_global_rect().intersects(square.get_global_rect()),"switch overlaps "+other.text)
+	chip.pressed.emit()
+	expect(not Library.square_up() and square.text.ends_with("關"),"squaring up goes off with the aerial reads")
+	chip.pressed.emit()
 	for other in home.find_children("*","Button",true,false):
 		if other!=chip and other.is_visible_in_tree():
 			expect(not other.get_global_rect().intersects(chip.get_global_rect()),"switch overlaps "+other.text)

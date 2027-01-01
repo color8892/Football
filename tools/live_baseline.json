@@ -1,0 +1,131 @@
+{
+ "plain-30": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "30",
+   "--seed",
+   "39",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced"
+  ],
+  "states": 901,
+  "commands_sha256": "3c2b46133becade6b2d4053ee1ab1ecf2ef275cc1cc507c9620b25e4494a3e9e",
+  "states_sha256": "e04527af5ee9126d280e86f802d05b2a746ae9bc4152782ca247c1c849af3b3c",
+  "commands_sha1": "18700e710adaa86024f1aca4a014f6b3efe02eae",
+  "states_sha1": "cfea586725fdf5da395c5578bba8998d2ae446b0"
+ },
+ "aerial-120": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "120",
+   "--seed",
+   "39",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced",
+   "--aerial-ai",
+   "317",
+   "--square-up"
+  ],
+  "states": 3601,
+  "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
+  "states_sha256": "b6ae42a68e3cd1ff829a35fe7aa97f17e9d90bcc90daccec2099e63045dc2045",
+  "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
+  "states_sha1": "edd79f69040492e80b685c22c4f864d9718a75aa"
+ },
+ "wing-20": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "20",
+   "--seed",
+   "24",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced",
+   "--contact-physics",
+   "--wing-start",
+   "right"
+  ],
+  "states": 601,
+  "commands_sha256": "f529bd6bcf5378a5e54c56d16aa182355e22ce4f61519b1c0084c311247c3813",
+  "states_sha256": "2d18433b2ad5c3b3328828df7a62b3368bde88bb7889dcab18aaa0adfb2ec125",
+  "commands_sha1": "8c6018e1e2e6b690bf4c894600446c63cf92e177",
+  "states_sha1": "492876edc055945d3a24637de2e90a6b207ebedc"
+ },
+ "duel-120": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "120",
+   "--seed",
+   "66",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced",
+   "--aerial-ai",
+   "317",
+   "--square-up"
+  ],
+  "states": 3601,
+  "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
+  "states_sha256": "1f4cdb5beaeb3a06a8866ba25ac4a785527333c9e8ee471b5f8cd0863ce388fa",
+  "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
+  "states_sha1": "c1937f90d370af4874de2acab23acda56cfceff5"
+ },
+ "saves-120": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "120",
+   "--seed",
+   "71",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced"
+  ],
+  "states": 3601,
+  "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
+  "states_sha256": "be57e6244c119773da92ce038427cc610476eaf13915f8a3526c23056860c1cd",
+  "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
+  "states_sha1": "25b5385f90d49092df52509660e7b3a05898c67c"
+ },
+ "slides-120": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "120",
+   "--seed",
+   "106",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced"
+  ],
+  "states": 3601,
+  "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
+  "states_sha256": "56658704e9cc3dbb0895715ad046b0efc32127118e5990ddfdec4a959d90f6a8",
+  "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
+  "states_sha1": "8f0dcf449508c85e44dd099712405ba41db070c2"
+ }
+}

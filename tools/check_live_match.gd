@@ -94,6 +94,7 @@ func run():
 		var flags := OS.get_cmdline_user_args()
 		var aerial: int = game.Library.aerial()
 		expect(int(header.options.get("aerial_ai", 0)) == aerial, "wrong aerial set")
+		expect(header.options.get("square_up", false) == game.Library.square_up(), "wrong defenders")
 		var composure := aerial>0 or flags.has("--composure")
 		expect(header.options.get("composure", false) == composure, "wrong composure mode")
 		var realism := composure or flags.has("--realism-pass")

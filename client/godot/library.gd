@@ -21,6 +21,14 @@ static func aerial()->int:
 			return flag.get_slice("=",1).to_int()
 	return 0
 
+# Defenders turn to a cross before they jump, both teams (A204).
+static var squared:=-1
+
+static func square_up()->bool:
+	if squared>=0:
+		return squared>0
+	return OS.get_cmdline_user_args().has("--square-up")
+
 # The trained winger and runner, packed by training/export_pair.py (A202).
 const PAIR:="target/a202/pair.bin"
 static var paired:=-1
@@ -38,6 +46,28 @@ static func pair()->bool:
 		if flag=="--pair" or flag.begins_with("--pair="):
 			return true
 	return false
+
+# The trained carrier, packed by training/export_carrier.py (A205).
+const DRIBBLE:="target/a205/carry.bin"
+static var dribbling:=-1
+
+static func dribble_file()->String:
+	for flag in OS.get_cmdline_user_args():
+		if flag.begins_with("--dribble="):
+			return flag.get_slice("=",1)
+	return root().path_join(DRIBBLE)
+
+static func dribble()->bool:
+	if dribbling>=0:
+		return dribbling>0
+	for flag in OS.get_cmdline_user_args():
+		if flag=="--dribble" or flag.begins_with("--dribble="):
+			return true
+	return false
+
+# A program built by cargo. Windows adds .exe.
+static func program(name:String)->String:
+	return root().path_join("target/release").path_join(name+(".exe" if OS.has_feature("windows") else ""))
 
 static func root()->String:
 	return ProjectSettings.globalize_path("res://").path_join("../..").simplify_path()

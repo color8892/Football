@@ -1,4 +1,5 @@
 type Trial = (Option<u32>, Option<u32>, f32);
+use football_core::ground::play::game::defence::Wall;
 use football_core::ground::play::game::delivery::receiver::{CHAIN, Finish};
 use football_core::ground::play::game::delivery::winger::{OUTCOMES, Serve};
 use football_core::{Cross, evaluate};
@@ -442,11 +443,13 @@ fn football_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Pitches>()?;
     m.add_class::<Trials>()?;
     m.add_class::<LivePair>()?;
+    m.add_class::<LiveCarrier>()?;
     m.add_function(wrap_pyfunction!(record, m)?)?;
     m.add_function(wrap_pyfunction!(header_branches, m)?)?;
     m.add_function(wrap_pyfunction!(penalties, m)?)?;
     m.add_function(wrap_pyfunction!(shootout, m)?)?;
     m.add("SIGNALS", env::SIGNALS.to_vec())?;
+    m.add("LED", env::LED.to_vec())?;
     m.add("OUTCOMES", OUTCOMES.to_vec())?;
     m.add("CHAIN", CHAIN.to_vec())?;
     m.add("SHAPE", (env::TEAM, env::OBS, env::MASK, env::ACTION))?;
@@ -587,6 +590,24 @@ impl LivePair {
         Ok((floats(py, &values), taken, time))
     }
 }
+/// The carrier exactly as a live match uses it (A205).
+#[pyclass]
+struct LiveCarrier(std::sync::Arc<football_core::ground::play::game::delivery::carrier::Carrier>);
+#[pymethods]
+impl LiveCarrier {
+    #[new]
+    fn new(raw: &[u8]) -> PyResult<Self> {
+        football_core::ground::play::game::delivery::carrier::Carrier::read(raw)
+            .map(|c| Self(std::sync::Arc::new(c)))
+            .map_err(PyValueError::new_err)
+    }
+    /// For one view and plan the value of each choice, and the choice taken.
+    fn choose(&self, obs: Vec<f32>, idea: Vec<f32>) -> PyResult<(Vec<f32>, usize)> {
+        let broken = |_| PyValueError::new_err("broken view or forecast");
+        let values = self.0.values(&obs, &idea).map_err(broken)?;
+        Ok((values, self.0.choose(&obs, &idea).map_err(broken)?))
+    }
+}
 /// Several matches side by side. Blue always takes orders, red does when
 /// `both` is set and otherwise plays by the built-in tactics. A finished
 /// match restarts with the next seed.
@@ -617,6 +638,9 @@ struct Row<'a> {
 type ServeRow = (f32, usize, usize, f32);
 fn service((delay, flight, area, pace): ServeRow) -> PyResult<Serve> {
     Serve::new(delay, flight, area, pace).ok_or_else(|| PyValueError::new_err("invalid service"))
+}
+fn wall(k: usize) -> PyResult<Wall> {
+    Wall::new(k).ok_or_else(|| PyValueError::new_err("invalid way to set up"))
 }
 fn ending((when, goal): (usize, usize)) -> PyResult<Finish> {
     Finish::new(when, goal).ok_or_else(|| PyValueError::new_err("invalid finish"))
@@ -667,7 +691,7 @@ fn command(a: &[f32]) -> Option<Command> {
 #[pymethods]
 impl Pitches {
     #[new]
-    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,assist=false,aim=false,cross_style=None,each=vec![],rivals=vec![]))]
+    #[pyo3(signature=(count,*,seconds,start,blue,red,both=false,seed=1,stride=1,threads=1,decide=false,active_body=false,full_physics=false,realistic_physics=false,calibrated=false,contact_physics=false,match_tuning=false,realism_pass=false,composure=false,aerial_ai=0,square_up=false,assist=false,aim=false,cross_style=None,each=vec![],rivals=vec![]))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         count: usize,
@@ -689,6 +713,7 @@ impl Pitches {
         realism_pass: bool,
         composure: bool,
         aerial_ai: u16,
+        square_up: bool,
         assist: bool,
         aim: bool,
         cross_style: Option<&str>,
@@ -722,6 +747,7 @@ impl Pitches {
             realism_pass,
             composure,
             aerial_ai,
+            square_up,
             cross_style: cross_style
                 .map(CrossStyle::parse)
                 .transpose()
@@ -851,6 +877,61 @@ impl Pitches {
             self.envs.iter().map(env::Env::tries).collect(),
         )
     }
+    /// Who has the ball at the feet and may lead it, as [match, side] with -1 for nobody.
+    fn carriers(&self) -> Vec<[i32; 2]> {
+        let who = |e: &env::Env| [0, 1].map(|t| e.carrier(t).map_or(-1, |k| k as i32));
+        self.envs.iter().map(who).collect()
+    }
+    /// From now on this model leads the ball for a team, as (match, side).
+    /// It ends with the match.
+    fn lead_by(&mut self, model: &LiveCarrier, teams: Vec<(usize, usize)>) -> PyResult<()> {
+        for (lane, side) in teams {
+            let env = self.envs.get_mut(lane).filter(|_| side < 2);
+            let env = env.ok_or_else(|| PyValueError::new_err("no such match or side"))?;
+            env.lead_by(side, model.0.clone());
+        }
+        Ok(())
+    }
+    /// The built-in plan of the carrier, float32 [match, side, IDEA]; zeros for nobody.
+    fn ideas<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let of = |e: &env::Env| [0, 1].map(|t| e.carrier_idea(t).unwrap_or([0.; env::IDEA]));
+        let all: Vec<_> = self.envs.iter().flat_map(of).collect();
+        floats(py, &all.concat())
+    }
+    /// Lead the ball another way in copies of the match, as (match, None or
+    /// (across, ahead, sprint, steps), shake). Returns float32 [try, len(LED)].
+    fn try_leads<'py>(
+        &self,
+        py: Python<'py>,
+        tries: Vec<(usize, Option<(f32, f32, bool, u32)>, u32)>,
+        seconds: f32,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if !(1.2..=30.).contains(&seconds) {
+            return Err(PyValueError::new_err("1.2 to 30 seconds"));
+        }
+        let valid = |t: &(usize, Option<(f32, f32, bool, u32)>, u32)| {
+            t.0 < self.envs.len() && t.1.is_none_or(|l| l.0.is_finite() && l.1.is_finite())
+        };
+        if !tries.iter().all(valid) {
+            return Err(PyValueError::new_err("no such match or direction"));
+        }
+        let envs = &self.envs;
+        let found = py.detach(|| {
+            spread(self.threads, tries.len(), |k| {
+                let (lane, lead, shake) = tries[k];
+                let lead = lead.map(|(across, ahead, sprint, steps)| env::Lead {
+                    across,
+                    ahead,
+                    sprint,
+                    steps,
+                });
+                envs[lane].try_lead(lead, shake, seconds)
+            })
+        });
+        let found: Option<Vec<_>> = found.into_iter().collect();
+        let found = found.ok_or_else(|| PyValueError::new_err("nobody has the ball"))?;
+        Ok(floats(py, &found.concat()))
+    }
     /// Goals from crosses that no teammate touched, as [match, blue and red].
     fn direct_goals(&self) -> Vec<[usize; 2]> {
         let count = |e: &env::Env| [0, 1].map(|t| e.direct_goals(t));
@@ -933,10 +1014,63 @@ impl Pitches {
             threads: self.threads,
         })
     }
+    /// As `begin` with (match, service, way to set up in the box), the last
+    /// from 0 (usual) to 11.
+    fn begin_against(
+        &self,
+        py: Python<'_>,
+        tries: Vec<(usize, Option<ServeRow>, usize)>,
+        seconds: f32,
+    ) -> PyResult<Trials> {
+        if !(0.1..=30.).contains(&seconds) {
+            return Err(PyValueError::new_err("0.1 to 30 seconds"));
+        }
+        let jobs = tries
+            .into_iter()
+            .map(|(lane, row, k)| {
+                if lane >= self.envs.len() {
+                    return Err(PyValueError::new_err("no such match"));
+                }
+                Ok((lane, row.map(service).transpose()?, wall(k)?))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let envs = &self.envs;
+        let trials = py.detach(|| {
+            spread(self.threads, jobs.len(), |k| {
+                let (lane, serve, wall) = jobs[k];
+                envs[lane].begin_against(serve, seconds, Some(wall))
+            })
+        });
+        let trials: Option<Vec<_>> = trials.into_iter().collect();
+        Ok(Trials {
+            trials: trials.ok_or_else(|| PyValueError::new_err("nobody has the ball"))?,
+            threads: self.threads,
+        })
+    }
+    /// Choose how teams set up against crosses from now on, as (match, side, 0 to 11).
+    fn set_walls(&mut self, orders: Vec<(usize, usize, usize)>) -> PyResult<()> {
+        for (lane, side, k) in orders {
+            let env = self.envs.get_mut(lane).filter(|_| side < 2);
+            let env = env.ok_or_else(|| PyValueError::new_err("no such match or side"))?;
+            env.set_wall(side, wall(k)?);
+        }
+        Ok(())
+    }
     /// Who may be told now how to meet a cross, as [match, blue and red].
     fn receivers(&self) -> Vec<[i32; 2]> {
         let who = |e: &env::Env| [0, 1].map(|t| e.receiver(t).map_or(-1, |k| k as i32));
         self.envs.iter().map(who).collect()
+    }
+    /// Choose how teams defend from now on, as (match, side, parts of
+    /// `aerial_ai`). Only the parts about defending a cross may be given.
+    fn defend(&mut self, orders: Vec<(usize, usize, u16)>) -> PyResult<()> {
+        for (lane, side, stance) in orders {
+            let env = self.envs.get_mut(lane);
+            if !env.is_some_and(|e| e.defend(side, stance)) {
+                return Err(PyValueError::new_err("no such match, side or defence"));
+            }
+        }
+        Ok(())
     }
     /// Tell runners as (match, side, (when, goal)). Returns whether each
     /// order was accepted.
@@ -972,6 +1106,38 @@ impl Trials {
             t.observe(row);
         }
         floats(py, &out)
+    }
+    /// What the defending keepers see. Zeros without a runner.
+    fn observe_keepers<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let mut out = vec![0.; self.trials.len() * env::OBS];
+        for (t, row) in self.trials.iter().zip(out.chunks_mut(env::OBS)) {
+            t.observe_keeper(row);
+        }
+        floats(py, &out)
+    }
+    /// As `finish` with (trial, (when, goal), way to defend).
+    fn finish_against<'py>(
+        &self,
+        py: Python<'py>,
+        tries: Vec<(usize, Option<(usize, usize)>, u16)>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let jobs = tries
+            .into_iter()
+            .map(|(k, row, stance)| {
+                if k >= self.trials.len() || !env::stance(stance) {
+                    return Err(PyValueError::new_err("no such trial or defence"));
+                }
+                Ok((k, row.map(ending).transpose()?, stance))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let found = py.detach(|| {
+            spread(self.threads, jobs.len(), |k| {
+                let (at, finish, stance) = jobs[k];
+                self.trials[at].finish_against(finish, Some(stance))
+            })
+        });
+        let flat: Vec<f32> = found.into_iter().flatten().collect();
+        Ok(floats(py, &flat))
     }
     /// Play (trial, (when, goal)) on to the end. None is the built-in play.
     /// Returns float32 [try, len(CHAIN)].

@@ -2,11 +2,14 @@
 //! world-space axes so half-time never reverses the on-screen controls.
 use super::*;
 
+mod dribble;
+mod handover;
 mod orders;
 mod pair;
 mod selection;
 mod wing;
 
+pub use dribble::Dribble;
 pub use pair::Learned;
 pub use wing::Wing;
 pub(super) use wing::{KICKER, SHAPE};
@@ -22,6 +25,29 @@ pub struct Input {
     pub power: f32,
     /// Header target: world x and height, both -1 to 1 across the goalmouth.
     pub aim: Option<(f32, f32)>,
+}
+
+/// What a player is about to do with the ball. Decided already, so a client
+/// that draws it reads nothing of the future.
+#[derive(Serialize)]
+struct Cue {
+    player: usize,
+    act: &'static str,
+    /// Tick of the decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u32>,
+    /// Tick at which the ball is to be met. A kick out of a run has none: it
+    /// waits for the foot to reach the ball.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<u32>,
+}
+
+/// The first touch of a ball that somebody brings under control.
+#[derive(Serialize)]
+struct Touch {
+    player: usize,
+    tick: u32,
+    part: &'static str,
 }
 
 #[derive(Serialize)]
@@ -40,14 +66,21 @@ pub struct State<'a> {
     contacts: &'a [Contact],
     #[serde(skip_serializing_if = "<[box_play::Pursuit]>::is_empty")]
     pursuits: &'a [box_play::Pursuit],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cues: Vec<Cue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    touches: Vec<Touch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pair: Option<pair::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dribble: Option<dribble::Report>,
 }
 
 pub struct Session {
     sim: Sim,
     selection: selection::Selection,
     orders: orders::Orders,
+    handover: handover::Handover,
     selected: usize,
     event_start: usize,
     contact_start: usize,
@@ -55,6 +88,7 @@ pub struct Session {
     record: bool,
     frames: Vec<Sample>,
     learned: Option<Learned>,
+    dribble: Option<Dribble>,
 }
 
 impl Session {
@@ -88,6 +122,7 @@ impl Session {
             sim,
             selection,
             orders: orders::Orders::default(),
+            handover: Default::default(),
             selected,
             frames,
             event_start: 0,
@@ -95,12 +130,18 @@ impl Session {
             pursuit_start: 0,
             record,
             learned: None,
+            dribble: None,
         })
     }
 
     /// Let a trained winger and runner order crosses in this match.
     pub fn learn(&mut self, learned: Learned) {
         self.learned = Some(learned);
+    }
+
+    /// Let a trained model lead the ball for red in this match.
+    pub fn dribble(&mut self, dribble: Dribble) {
+        self.dribble = Some(dribble);
     }
 
     pub fn state(&self) -> State<'_> {
@@ -126,8 +167,55 @@ impl Session {
             } else {
                 &[]
             },
+            cues: self.cues(),
+            touches: m.data.contacts[self.contact_start..]
+                .iter()
+                .filter(|c| matches!(c.action, "trap" | "chest" | "thigh"))
+                .map(|c| Touch {
+                    player: c.player,
+                    tick: c.tick,
+                    part: c.part,
+                })
+                .collect(),
             pair: self.learned.as_ref().map(|l| l.report(&self.sim)),
+            dribble: self.dribble.as_ref().map(|d| d.report(m)),
         }
+    }
+
+    fn cues(&self) -> Vec<Cue> {
+        let m = &self.sim.m;
+        let mut out = Vec::new();
+        if let Some((player, plan, since)) = m.strike {
+            out.push(Cue {
+                player,
+                act: plan.kind,
+                since: Some(since),
+                due: None,
+            });
+        }
+        if let Some(s) = m.dead {
+            out.push(Cue {
+                player: m.last,
+                act: s.kind,
+                since: Some(m.since),
+                due: Some(m.since + m.wait(s.kind)),
+            });
+        }
+        if let Some(a) = m.approach {
+            let a = a.attempt;
+            out.push(Cue {
+                player: a.player,
+                act: match a.choice {
+                    aerial::Choice::Jump => "jump_header",
+                    aerial::Choice::Stand => "stand_header",
+                    aerial::Choice::Chest => "chest",
+                    aerial::Choice::Dive => "dive_header",
+                },
+                since: Some(a.tick),
+                due: Some(a.meet),
+            });
+        }
+        out
     }
 
     pub fn done(&self) -> bool {
@@ -167,11 +255,18 @@ impl Session {
         if m.dead.is_some() || m.halt.is_some() || sim.next.is_some() {
             self.orders = Default::default();
         } else {
-            let input = match &mut self.learned {
-                Some(learned) => learned.let_go(m, i, input),
-                None => input,
+            // A direction kept from the pass still aims a first-time kick.
+            let aim = orders::stick(input.x, input.z);
+            let input = if self.handover.steers(m, i, input) {
+                input
+            } else {
+                Input {
+                    x: 0.,
+                    z: 0.,
+                    ..input
+                }
             };
-            let command = self.orders.command(m, p, i, input);
+            let command = self.orders.aimed(m, p, i, input, aim);
             if let Some(header) = self.orders.kept_header(m, i, command, input) {
                 m.assist[i] = Some(header);
             } else {
@@ -188,6 +283,9 @@ impl Session {
         }
         if let Some(learned) = &mut self.learned {
             learned.decide(sim, i);
+        }
+        if let Some(dribble) = &mut self.dribble {
+            dribble.decide(sim);
         }
         for _ in 0..4 {
             sim.advance();
