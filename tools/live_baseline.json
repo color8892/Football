@@ -15,9 +15,9 @@
   ],
   "states": 901,
   "commands_sha256": "3c2b46133becade6b2d4053ee1ab1ecf2ef275cc1cc507c9620b25e4494a3e9e",
-  "states_sha256": "9c4aebfa6f0757b7ace86f116926c00022bb2ed0de78ca34fc217645322e6ada",
+  "states_sha256": "c19d0117557a11fadda534463cd05c9e860bcc77d2e8ce53f4cebb0f731ef4fe",
   "commands_sha1": "18700e710adaa86024f1aca4a014f6b3efe02eae",
-  "states_sha1": "f60ea0428322497f376a61a9b9b5950228750bfd"
+  "states_sha1": "15e4a7e54a0658708f96703bd5ff2820d6650d3c"
  },
  "aerial-120": {
   "args": [
@@ -38,9 +38,9 @@
   ],
   "states": 3601,
   "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
-  "states_sha256": "b04c66e6c7d7e09713961571b588e3bf6d6feb11d888f79252cfc0f5c1a0e8b7",
+  "states_sha256": "cf6ac579f1d1843fec81085e67b4ae0c47944b4d2a3dfec4027e39dd7c5ee0e3",
   "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
-  "states_sha1": "acf5ea1bf0d7d75b2d84880b551cc895a044d9de"
+  "states_sha1": "bd09f154c2ced5886a9ffe94b0af62975c5052bb"
  },
  "wing-20": {
   "args": [
@@ -61,9 +61,9 @@
   ],
   "states": 601,
   "commands_sha256": "f529bd6bcf5378a5e54c56d16aa182355e22ce4f61519b1c0084c311247c3813",
-  "states_sha256": "c68566991ab43d5eed0d05ee3a968e328134739a87bed294085c4cc7c26508ad",
+  "states_sha256": "951f28b447d0dc9d06b8df90b3740956a442a62236c1801df094b77fbef2b163",
   "commands_sha1": "8c6018e1e2e6b690bf4c894600446c63cf92e177",
-  "states_sha1": "e38f9b76793e0baf5a6c9a78fcb62a8612e041d9"
+  "states_sha1": "87aefe792b6aa79701e63c888d001cef1a7b7a94"
  },
  "duel-120": {
   "args": [
@@ -73,7 +73,7 @@
    "--seconds",
    "120",
    "--seed",
-   "59",
+   "66",
    "--blue",
    "wide",
    "--red",
@@ -84,9 +84,9 @@
   ],
   "states": 3601,
   "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
-  "states_sha256": "afa8b6db69206ff0d79975d26a68939c14c95686cf564a38cee3a56de9fc92b0",
+  "states_sha256": "f37f6c3fdea5e3dcc5ac7db4b693e3249f08e2cdc25e2ada4c3c0154dacc074b",
   "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
-  "states_sha1": "456a2628682dd107328a4322d6e3beb4863568e6"
+  "states_sha1": "6888fc761ffabbe4e0668e8aa9d4f83c5a38d646"
  },
  "saves-120": {
   "args": [
@@ -96,7 +96,7 @@
    "--seconds",
    "120",
    "--seed",
-   "55",
+   "71",
    "--blue",
    "wide",
    "--red",
@@ -104,8 +104,28 @@
   ],
   "states": 3601,
   "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
-  "states_sha256": "733d6b6b50b3df1ca96585a7b115d0641e07c306cd4f20ce2186c278f18b0c15",
+  "states_sha256": "c7a348cb54c6dc943cbd6896a91bbb2c2db7df1c6075bc096e55f015fde3f611",
   "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
-  "states_sha1": "9561314f342c079d83a4b6737d05e43e183f9bae"
+  "states_sha1": "4bd4bb627f60b6fd8efb283b1208693f63031405"
+ },
+ "slides-120": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "120",
+   "--seed",
+   "106",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced"
+  ],
+  "states": 3601,
+  "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
+  "states_sha256": "a68f71977fe44287fd4e4c848b9a6955626114de2e4421cd41823d21c6054944",
+  "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
+  "states_sha1": "b907b8f86540976e9c8d3c4ab502dde76bd1f1e6"
  }
 }

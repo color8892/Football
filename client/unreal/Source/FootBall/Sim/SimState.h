@@ -87,6 +87,8 @@ struct FSimState
 	TArray<FSimPlayer> Players;
 	TArray<FSimEvent> Events;
 	TArray<FSimContact> Contacts;
+	/** First touches of a ball that somebody brings under control. Sent in every mode. */
+	TArray<FSimContact> Touches;
 	/** Empty from a simulator built before these were sent. */
 	TArray<FSimCue> Cues;
 	/** How fresh each player is, 0 to 1. */

@@ -65,7 +65,9 @@ const FLivePose& FLiveBody::Stream(const FSimPlayer& Player, int32 Tick)
 	};
 	Body.Face = Face;
 	Place(0, Pelvis, Along(Chest - Pelvis, Face));
-	Place(1, Chest, Along(Neck - Chest, Trunk.Z));
+	// A head nearer than the neck is long puts the neck behind the chest. The chest must not turn
+	// over with it, as it does in Godot.
+	Place(1, Chest, Along(bSolved ? Neck - Chest : Head - Chest, Trunk.Z));
 	Place(2, Neck, Along(Head - Neck, Trunk.Z));
 	Place(3, Head, Along(Head - Neck, Trunk.Z));
 	Body.ToeHeight = Player.Boot > 0.05 ? 0.015 : -0.025;

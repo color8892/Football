@@ -22,6 +22,7 @@ pub mod env;
 mod fitness;
 mod full;
 mod gait;
+mod gesture;
 mod goalkeeper;
 mod heading;
 mod high_ball;
@@ -1060,7 +1061,7 @@ impl Match {
                 let r = self.players[i];
                 let keeper = i % f.n == 0;
                 let dist = r.pos.distance(flat(p));
-                let (role, target) = if self.tick < self.recovery[i] {
+                let (role, target) = if self.tick < self.recovery[i] || self.grounded(i) {
                     ("recover", r.pos)
                 } else if self.owner == Some(i) {
                     if self.held {
@@ -2212,7 +2213,10 @@ impl Match {
             self.at_byline = true;
             self.data.mechanics.bylines[team] += 1;
         }
-        if self.strike.is_some_and(|(_, _, t)| self.tick - t > 45) {
+        if self
+            .strike
+            .is_some_and(|(i, plan, t)| self.tick - t > 45 + self.backswing(i, plan.kind))
+        {
             self.strike = None;
         }
         self.settle_swerve(p);
@@ -2584,7 +2588,9 @@ impl Sim {
                 m.control = Some(s.team);
                 m.kick(ball, m.last, plan);
             } else {
-                m.stir(m.wait(s.kind) - (tick - m.since));
+                let left = m.wait(s.kind) - (tick - m.since);
+                m.stir(left);
+                m.lift_throw(s, left, &mut world.bodies[id]);
             }
             if m.routine.is_some() {
                 m.capture(old);

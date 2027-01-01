@@ -34,7 +34,7 @@ public:
 	/** Once per state too: what the joints did last is remembered here. */
 	FLivePose Apply(const FLivePose& Base, const FSimPlayer& Player, int32 Index);
 
-	enum class EKind : uint8 { None, Kick, Header, Tackle, Dive, Save, Leap, Throw };
+	enum class EKind : uint8 { None, Kick, Header, Tackle, Dive, Save, Leap, Throw, Trap };
 	/** What a clip moves. Each has its own weight, so that nothing jumps between two moves. */
 	enum { Hips, Trunk, Arms, LeftLeg, RightLeg, Groups };
 	static constexpr int32 Joints = 19;
@@ -62,6 +62,11 @@ public:
 		/** Where the striking foot of a dead ball has to go: the simulator sends no mark for it. */
 		FVector Spot = FVector::ZeroVector;
 		double SpotGrip = 0;
+		/** How firmly both hands hold the ball for a throw-in, and where it is. */
+		double Carry = 0;
+		FVector Ball = FVector::ZeroVector;
+		/** A pass: shorter after the ball than a shot. */
+		bool bSoft = false;
 		/** The clip as shown, mirrored, in metres around the player. */
 		FVector3f Pose[Joints];
 		/** What is left of the last break in the clip. */
@@ -72,7 +77,11 @@ public:
 		FVector Pull = FVector::ZeroVector;
 		/** Where elbows and knees pointed last: two arms, two legs. Zero before the first time. */
 		FVector Poles[4] = {FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector};
+		/** From the axes of the simulator to those of the clip: hips, chest, neck, head and both boots. */
+		FQuat Turns[6] = {FQuat::Identity, FQuat::Identity, FQuat::Identity, FQuat::Identity, FQuat::Identity, FQuat::Identity};
 		bool IsShown() const;
+		/** Going to ground for the ball, or getting up from there. */
+		bool IsSlide() const;
 	};
 	const FMove& Move(int32 Index) const { return Moves[Index]; }
 	int32 Num() const { return Moves.Num(); }
@@ -86,14 +95,19 @@ private:
 	void Follow(const FSimState& State);
 	void Listen(const FSimState& State);
 	void Watch(const FSimState& State, int32 Index);
+	void Lunge(const FSimState& State, int32 Index);
 	void Sample(FMove& Move) const;
 
 	const FMotionBank* Bank;
 	TArray<FMove> Moves;
 	TArray<FVector> Roots;
 	TArray<double> Speeds;
+	/** The same with its direction. */
+	TArray<FVector> Paces;
 	int32 LastTick = INDEX_NONE;
 	int32 LastOwner = INDEX_NONE;
 	FVector LastBall = FVector::ZeroVector;
 	FVector BallSpeed = FVector::ZeroVector;
+	/** Evened out over a few states: a dribbled ball goes by fits and starts. */
+	FVector BallPace = FVector::ZeroVector;
 };

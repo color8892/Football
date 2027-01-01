@@ -10,6 +10,7 @@
 #include "Misc/Parse.h"
 #include "Pitch/MatchView.h"
 #include "Play/LiveController.h"
+#include "Play/Quality.h"
 #include "UI/LiveHud.h"
 #include "UnrealClient.h"
 
@@ -43,7 +44,11 @@ void ALiveGameMode::BeginPlay()
 			ShotTicks.Emplace(FCString::Atoi(*Tick), bNear ? FCString::Atoi(*Player) : INDEX_NONE);
 		}
 	}
+	const FootBallQuality::ELevel Level = FootBallQuality::Chosen(Line);
+	FootBallQuality::Apply(Level);
+	UE_LOG(LogFootBall, Display, TEXT("Picture quality: %s"), FootBallQuality::Name(Level));
 	View = GetWorld()->SpawnActor<AMatchView>();
+	View->Light(FParse::Param(Line, TEXT("Night")));
 	if (APlayerController* Player = GetWorld()->GetFirstPlayerController())
 	{
 		Player->SetViewTarget(View);
@@ -127,6 +132,10 @@ void ALiveGameMode::Command(const FKey& Key)
 			View->Show(Session.State());
 			Refresh();
 		}
+	}
+	else if (Key == EKeys::F4)
+	{
+		View->Light(!View->IsNight());
 	}
 	else if (Key == EKeys::F3)
 	{

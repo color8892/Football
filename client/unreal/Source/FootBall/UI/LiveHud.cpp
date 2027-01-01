@@ -383,7 +383,7 @@ TSharedRef<SWidget> SLiveHud::Card(const FString& Reason)
 			{TEXT("移動"), TEXT("WASD／方向鍵"), TEXT("左搖桿／十字鍵")}, {TEXT("加速"), TEXT("Shift"), TEXT("RT／RB")},
 			{TEXT("趟球"), TEXT("E"), TEXT("按右搖桿")}, {TEXT("起跳"), TEXT("空白鍵"), TEXT("LT")},
 			{TEXT("切換球員"), TEXT("Q"), TEXT("LB")}, {TEXT("暫停"), TEXT("P／Esc"), TEXT("Start")},
-			{TEXT("換鏡頭"), TEXT("F2"), TEXT("—")},
+			{TEXT("鏡頭／日夜"), TEXT("F2／F4"), TEXT("—")},
 			{TEXT("傳球"), TEXT("J"), TEXT("A")}, {TEXT("射門"), TEXT("K"), TEXT("B")},
 			{TEXT("頭球瞄準"), TEXT("Z C／V X"), TEXT("右搖桿")}, {TEXT("傳中"), TEXT("L"), TEXT("X")},
 			{TEXT("長傳"), TEXT("I"), TEXT("LB + X")}, {TEXT("直塞"), TEXT("U"), TEXT("Y")},

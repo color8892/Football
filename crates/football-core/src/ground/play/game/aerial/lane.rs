@@ -200,7 +200,8 @@ mod tests {
         for frame in 0..240 {
             let mut input = live::Input::default();
             match frame {
-                10 => {
+                // The kick needs its backswing before the same jump.
+                4 => {
                     input.act = Act::Cross;
                     input.x = -1.;
                     input.power = 0.82;

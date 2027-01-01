@@ -41,6 +41,14 @@ struct Cue {
     due: Option<u32>,
 }
 
+/// The first touch of a ball that somebody brings under control.
+#[derive(Serialize)]
+struct Touch {
+    player: usize,
+    tick: u32,
+    part: &'static str,
+}
+
 #[derive(Serialize)]
 pub struct State<'a> {
     tick: u32,
@@ -59,6 +67,8 @@ pub struct State<'a> {
     pursuits: &'a [box_play::Pursuit],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     cues: Vec<Cue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    touches: Vec<Touch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pair: Option<pair::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,6 +165,15 @@ impl Session {
                 &[]
             },
             cues: self.cues(),
+            touches: m.data.contacts[self.contact_start..]
+                .iter()
+                .filter(|c| matches!(c.action, "trap" | "chest" | "thigh"))
+                .map(|c| Touch {
+                    player: c.player,
+                    tick: c.tick,
+                    part: c.part,
+                })
+                .collect(),
             pair: self.learned.as_ref().map(|l| l.report(&self.sim)),
             dribble: self.dribble.as_ref().map(|d| d.report(m)),
         }

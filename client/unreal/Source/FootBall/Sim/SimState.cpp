@@ -213,15 +213,19 @@ bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Erro
 		}
 	}
 
-	const FValues* Contacts;
-	if (Root->TryGetArrayField(TEXT("contacts"), Contacts))
+	for (const bool bTouch : {false, true})
 	{
+		const FValues* Contacts;
+		if (!Root->TryGetArrayField(bTouch ? TEXT("touches") : TEXT("contacts"), Contacts))
+		{
+			continue;
+		}
 		for (const TSharedPtr<FJsonValue>& Value : *Contacts)
 		{
 			const TSharedPtr<FJsonObject>* Item;
-			FSimContact& Contact = Out.Contacts.AddDefaulted_GetRef();
-			if (!Value->TryGetObject(Item) || !(*Item)->TryGetStringField(TEXT("action"), Contact.Action)
-				|| !(*Item)->TryGetNumberField(TEXT("player"), Contact.Player))
+			FSimContact& Contact = (bTouch ? Out.Touches : Out.Contacts).AddDefaulted_GetRef();
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetNumberField(TEXT("player"), Contact.Player)
+				|| !(*Item)->TryGetStringField(TEXT("action"), Contact.Action) && !bTouch)
 			{
 				return false;
 			}

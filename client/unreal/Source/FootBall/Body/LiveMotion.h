@@ -21,6 +21,9 @@ struct FMotionClip
 	TArray<TArray<FVector3f>> Poses;
 	TArray<FVector3f> Feet;
 	TArray<FVector3f> Swing;
+	/** Starts, stops and turns: played once, with its own travel in every sample. */
+	TArray<FVector3f> Ways;
+	bool IsOnce() const { return !Ways.IsEmpty(); }
 };
 
 /** The clips of tools/export_motion.gd. They are local, so there may be none. */
@@ -31,10 +34,28 @@ struct FMotionBank
 	/** Everything else, by name. Of these only Name, Rate and Poses are filled. */
 	TMap<FString, FMotionClip> Actions;
 
+	/** Strides are chosen for no more than this speed: about that of the fastest. */
+	double Fastest = 4.4;
+
 	static FString DefaultFile();
+	static FString EngineFile();
+	static FString BricksFile();
+	static FString SampleFile();
 	static bool Load(const FString& File, FMotionBank& Out);
-	/** Read once. Null without the file or with -NoLiveMotion. */
+	/**
+	 * Adds the strides of tools/export_engine_motion.ps1, which come with Unreal, the running of
+	 * tools/export_sample_motion.ps1 or the actions of tools/motionbricks/client.py. Returns how
+	 * many strides.
+	 */
+	int32 Add(const FString& File);
+	/**
+	 * Read once. Null without the file or with -NoLiveMotion. Has the running of the sample too, or
+	 * without it the strides of the engine. -NoSample, -NoEngineMotion and -NoBricks leave those out.
+	 */
 	static const FMotionBank* Default();
+
+private:
+	static bool Read(const FString& File, TMap<FString, FMotionClip>& Strides, TMap<FString, FMotionClip>& Actions);
 };
 
 /**
@@ -51,6 +72,8 @@ public:
 	const FMotionBank* Bank;
 	const FMotionClip* Clip = nullptr;
 	double Cursor = 0;
+	/** How far the feet of the stride are from those of the simulator, as they are compared. */
+	double Miss = 0;
 	/** How much of the recording shows, 0 to 0.72. */
 	double Weight = 0;
 	TArray<FVector3f> Pose;

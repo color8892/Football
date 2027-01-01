@@ -5,11 +5,13 @@
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Pitch/PitchActor.h"
 #include "Pitch/Shapes.h"
+#include "Pitch/StadiumActor.h"
 #include "ProceduralMeshComponent.h"
 #include "Sim/Coords.h"
 #include "Sim/SimState.h"
@@ -39,6 +41,18 @@ void AMatchView::Build(const FSimState& State)
 	bSmooth = FParse::Param(FCommandLine::Get(), TEXT("Smooth"));
 	Pitch = GetWorld()->SpawnActor<APitchActor>();
 	Pitch->Build(State.HalfWidth, State.HalfLength);
+	if (!FParse::Param(FCommandLine::Get(), TEXT("NoStadium")))
+	{
+		Stadium = GetWorld()->SpawnActor<AStadiumActor>();
+		Stadium->Build(State.HalfWidth, State.HalfLength);
+	}
+	Light(bNight);
+	TArray<FootBallShapes::FLabel> Numbers;
+	for (int32 I = 0; I < 10; ++I)
+	{
+		Numbers.Add({FString::FromInt(I), FLinearColor::Black, FLinearColor::White});
+	}
+	Digits = FootBallShapes::Print(*this, Numbers, FIntPoint(1280, 160), 104);
 	USkeletalMesh* Model = ACharacterSkin::Model();
 	for (int32 I = 0; I < State.Players.Num(); ++I)
 	{
@@ -49,7 +63,7 @@ void AMatchView::Build(const FSimState& State)
 		if (Model)
 		{
 			ACharacterSkin* Skin = GetWorld()->SpawnActor<ACharacterSkin>();
-			Skin->Dress(*Model, bBlue, Number == 0, Number);
+			Skin->Dress(*Model, bBlue, Number == 0, Number, Digits);
 			Skins.Add(Skin);
 		}
 		else
@@ -78,6 +92,19 @@ void AMatchView::Build(const FSimState& State)
 	Runner = FootBallShapes::Ring(*this, 0.72, 0.84, Hex(TEXT("ffc15c")));
 	Meeting = FootBallShapes::Ring(*this, 0.3, 0.42, Hex(TEXT("ffc15c")));
 	Landing = FootBallShapes::Add(*this, FootBallShapes::Cylinder(), Hex(TEXT("1c3a12")), false);
+}
+
+void AMatchView::Light(bool bInNight)
+{
+	bNight = bInNight;
+	if (Pitch)
+	{
+		Pitch->Light(bNight);
+	}
+	if (Stadium)
+	{
+		Stadium->Light(bNight);
+	}
 }
 
 void AMatchView::ToggleCamera()
@@ -136,6 +163,10 @@ void AMatchView::Show(const FSimState& State)
 	Next.Ball = State.Ball;
 	Next.BallTurn = State.BallRotation;
 	Actions.Update(State);
+	if (Stadium)
+	{
+		Stadium->Show(State.Tick / 120., State.Score[0], State.Score[1]);
+	}
 	for (int32 I = 0; I < Bodies.Num(); ++I)
 	{
 		const FSimPlayer& Player = State.Players[I];

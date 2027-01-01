@@ -194,6 +194,9 @@ mod tests {
     }
     /// Cross at once, then leave the controls alone or run.
     fn play(s: &mut Session, after: Input) -> Vec<([f32; 3], Option<usize>)> {
+        play_from(s, after, 6)
+    }
+    fn play_from(s: &mut Session, after: Input, keep: usize) -> Vec<([f32; 3], Option<usize>)> {
         let mut out = vec![];
         for n in 0..120 {
             let cross = Input {
@@ -201,7 +204,7 @@ mod tests {
                 act: if n == 2 { Act::Cross } else { Act::Keep },
                 ..Default::default()
             };
-            s.step(if n < 6 { cross } else { after }).unwrap();
+            s.step(if n < keep { cross } else { after }).unwrap();
             let told = (0..11).find(|&i| s.sim.m.finish_of(i).is_some());
             out.push((s.frames.last().unwrap().ball, told));
         }
@@ -229,7 +232,10 @@ mod tests {
             z: 1.,
             ..Default::default()
         };
-        assert!(play(&mut steered, run).iter().all(|x| x.1.is_none()));
+        // The ball leaves the boot after its backswing. A stick held since
+        // before that is not steering yet, so change it after the kick.
+        let seen = play_from(&mut steered, run, 16);
+        assert!(seen[16..].iter().all(|x| x.1.is_none()));
     }
 
     #[test]

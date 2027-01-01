@@ -9,8 +9,8 @@
 namespace
 {
 	using EKind = FLiveActions::EKind;
-	constexpr int32 Kinds = 8;
-	const TCHAR* const KindNames[Kinds] = {TEXT("none"), TEXT("kick"), TEXT("header"), TEXT("tackle"), TEXT("dive"), TEXT("save"), TEXT("leap"), TEXT("throw")};
+	constexpr int32 Kinds = 9;
+	const TCHAR* const KindNames[Kinds] = {TEXT("none"), TEXT("kick"), TEXT("header"), TEXT("tackle"), TEXT("dive"), TEXT("save"), TEXT("leap"), TEXT("throw"), TEXT("trap")};
 
 	/** The seven marks of the simulator as the pose has them. */
 	FVector Mark(const FLivePose& Pose, int32 Part)
@@ -193,7 +193,8 @@ namespace
 			}
 			for (const FSimContact& Contact : State.Contacts)
 			{
-				if (Contact.Part < 0 || !Poses.IsValidIndex(Contact.Player))
+				// A slide has its own test: the ball is at the leading foot, not at the simulator's.
+				if (Contact.Part < 0 || !Poses.IsValidIndex(Contact.Player) || (Actions.Move(Contact.Player).IsSlide() && (Contact.Part == 3 || Contact.Part == 4)))
 				{
 					continue;
 				}
@@ -208,7 +209,7 @@ namespace
 			for (const FSimEvent& Event : State.Events)
 			{
 				static const TSet<FString> Wanted = {TEXT("pass"), TEXT("through"), TEXT("cutback"), TEXT("one_two"), TEXT("long"), TEXT("cross"),
-					TEXT("shot"), TEXT("knock"), TEXT("header"), TEXT("tackle"), TEXT("parry"), TEXT("punch"), TEXT("catch")};
+					TEXT("shot"), TEXT("knock"), TEXT("header"), TEXT("tackle"), TEXT("parry"), TEXT("punch"), TEXT("catch"), TEXT("throw_in")};
 				if (Wanted.Contains(Event.Kind) && Poses.IsValidIndex(Event.Player))
 				{
 					F.Unseen += Actions.Move(Event.Player).Kind == EKind::None;
@@ -261,7 +262,7 @@ bool FActionTest::RunTest(const FString&)
 				Note += FString::Printf(TEXT("\n  %s %d, %d pictures, changes %.1f cm a state (%s), jumps %.1f cm (%s)"),
 					KindNames[K], F.Started[K], F.Shown[K], F.Change[K], *F.Worst[K], F.Jump[K], *F.JumpAt[K]);
 			}
-			TestTrue(FString::Printf(TEXT("%s: a %s jumps %.1f cm"), Recordings::Cases[Case], KindNames[K], F.Jump[K]), F.Jump[K] < 20.);
+			TestTrue(FString::Printf(TEXT("%s: a %s jumps %.1f cm (%s)"), Recordings::Cases[Case], KindNames[K], F.Jump[K], *F.JumpAt[K]), F.Jump[K] < 20.);
 		}
 		AddInfo(Note);
 		AddInfo(FString::Printf(TEXT("  %d touches within %.5f cm (%s); %d slides; standing foot off %.4f cm (%s), slips %.2f cm more than its mark, which slips %.2f (%s); legs %.2f cm longer (%s); lowest sole %.2f cm (%s); %.3f ms a state, at most %.3f; the simulator's own movement jumps %.1f cm"),
@@ -270,7 +271,7 @@ bool FActionTest::RunTest(const FString&)
 		TestTrue(TEXT("the standing foot stays"), F.Foot < 2. && F.Slip < 2.);
 		TestEqual(TEXT("broken poses"), F.Invalid, 0);
 		TestEqual(TEXT("kicks, headers, tackles and saves without a move"), F.Unseen, 0);
-		TestTrue(TEXT("boots over the grass"), F.Sole > -0.005);
+		TestTrue(TEXT("boots over the grass, ") + F.SoleAt, F.Sole > -0.005);
 		TestTrue(TEXT("legs stay whole"), F.Long < 3.);
 		TestTrue(TEXT("fast enough for 22 players"), F.Milliseconds < 1.);
 	}
@@ -278,6 +279,91 @@ bool FActionTest::RunTest(const FString&)
 	{
 		TestTrue(FString::Printf(TEXT("the matches show a %s"), KindNames[K]), Total[K] > 0);
 	}
+	return true;
+}
+
+/** Who wins the ball at a run slides for it: down in time, up again, and nobody else goes down. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlideTest, "FootBall.Body.Slide", Recordings::Flags)
+bool FSlideTest::RunTest(const FString&)
+{
+	const FMotionBank* Bank = FMotionBank::Default();
+	if (!TestNotNull(TEXT("recorded moves"), Bank) || !TestTrue(TEXT("the slide, see tools/export_sample_motion.ps1"), Bank->Actions.Contains(TEXT("slide tackle"))))
+	{
+		return false;
+	}
+	int32 Won = 0, Missed = 0;
+	for (const TCHAR* Case : {TEXT("slides-120"), TEXT("duel-120")})
+	{
+		TArray<FSimState> All;
+		if (!TestTrue(TEXT("recorded states, see tools/record_live.py"), Recordings::States(Case, All)))
+		{
+			return false;
+		}
+		const int32 Count = All[0].Players.Num();
+		FLiveActions Actions(Bank);
+		TArray<FLiveBody> Bodies;
+		struct FRun
+		{
+			int32 Begun = INDEX_NONE;
+			bool bWon = false;
+			double Lowest = 1., Foot = 0., Early = 0., Up = 0.;
+		};
+		TArray<FRun> Runs;
+		Runs.SetNum(Count);
+		for (int32 I = 0; I < Count; ++I)
+		{
+			Bodies.Emplace(I % All[0].TeamSize ? Bank : nullptr);
+		}
+		for (const FSimState& State : All)
+		{
+			Actions.Update(State);
+			for (int32 I = 0; I < Count; ++I)
+			{
+				const FLivePose Pose = Actions.Apply(Bodies[I].Stream(State.Players[I], State.Tick), State.Players[I], I);
+				const FLiveActions::FMove& Move = Actions.Move(I);
+				FRun& Run = Runs[I];
+				const bool bSlides = Move.IsSlide();
+				if (bSlides && Run.Begun == INDEX_NONE)
+				{
+					Run = FRun();
+					Run.Begun = State.Tick;
+				}
+				if (Run.Begun == INDEX_NONE)
+				{
+					continue;
+				}
+				for (const FSimEvent& Event : State.Events)
+				{
+					if (Event.Kind == TEXT("tackle") && Event.Player == I)
+					{
+						Run.bWon = true;
+						Run.Early = (Event.Tick - Run.Begun) / 120.;
+						Run.Foot = FVector::Dist(Pose.Toe(FMath::Max(0, Move.Leg)), State.Ball);
+					}
+				}
+				Run.Lowest = FMath::Min(Run.Lowest, Pose.At[0].Y);
+				Run.Up = Pose.At[0].Y < 0.7 ? (State.Tick - Run.Begun) / 120. : Run.Up;
+				TestTrue(TEXT("whole pose"), Pose.IsValid());
+				if (!bSlides)
+				{
+					AddInfo(FString::Printf(TEXT("%s tick %d, player %d: %s, seen %.2f s ahead, foot %.2f m from the ball, hips down to %.2f m, up again after %.2f s, over after %.2f s"), Case, Run.Begun, I,
+						Run.bWon ? TEXT("won") : TEXT("missed"), Run.Early, Run.Foot, Run.Lowest, Run.Up, (State.Tick - Run.Begun) / 120.));
+					++(Run.bWon ? Won : Missed);
+					// Somebody who is pushed or has to play on at once never gets down.
+					const bool bCut = State.Tick - Run.Begun < 48;
+					TestTrue(TEXT("on the ground, and not for long"), bCut || (Run.Lowest < 0.3 && Run.Lowest > 0.08 && Run.Up < 1.1));
+					TestTrue(TEXT("the foot is at the ball"), Run.Early <= 0.1 || Run.Foot < 0.35);
+					Run.Begun = INDEX_NONE;
+				}
+			}
+		}
+		const FFindings F = Play(All, *Bank);
+		const int32 K = int32(EKind::Tackle);
+		AddInfo(FString::Printf(TEXT("%s: jumps %.1f cm (%s), touch off %.5f cm, lowest sole %.2f cm, legs %.2f cm longer"), Case, F.Jump[K], *F.JumpAt[K], F.Touch, F.Sole * 100., F.Long));
+		TestTrue(TEXT("no jumps, soles over the grass, the ball met"), F.Jump[K] < 20. && F.Sole > -0.005 && F.Touch < 1.);
+	}
+	AddInfo(FString::Printf(TEXT("%d slides won the ball, %d missed it"), Won, Missed));
+	TestTrue(TEXT("slides win the ball, and more often than not"), Won > 1 && Won > Missed);
 	return true;
 }
 

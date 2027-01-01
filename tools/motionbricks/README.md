@@ -2,6 +2,8 @@
 
 用本機足球動作庫重建跑步循環中央的 4 到 12 格。工具以 ONNX Runtime 在 CPU 執行 [NVIDIA MotionBricks SOMA](https://github.com/NVlabs/motionbricks/tree/54fc563aeaaf819a753d72cc9fdc6713989cdd43) FP32 權重，結果可交給既有的 Motion Matching 烘焙工具。原始動作、預設遊戲動作庫、物理模擬及 AI 訓練均維持原狀。
 
+Windows 用 Git Bash 執行，虛擬環境的直譯器在 `.venv/Scripts/python.exe`。onnxruntime 1.32.0 沒有 Python 3.15 的套件，可用 `PYTHON` 指定 3.13，例如 Blender 內附的直譯器。Unreal 客戶端的側撲起身由 `client.py` 製作，見 [UE 5.9 移植計畫](../../docs/UE59-移植計畫.md)。
+
 ## 重現
 
 從專案根目錄執行。首次安裝需 uv、Python 3.13、curl、sha256sum 與網路。模型大小約 758 MB，虛擬環境及模型都放在 `target/motionbricks/`。本機已有 `target/mocap/loops.json` 時可略過 Godot 匯出。

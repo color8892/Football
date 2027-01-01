@@ -23,8 +23,10 @@ CASES = {
     "aerial-120": (120, 39, AERIAL),
     "wing-20": (20, 24, ["--contact-physics", "--wing-start", "right"]),
     # Tackles, shots, crosses and a save with contact physics, then saves without it.
-    "duel-120": (120, 59, AERIAL),
-    "saves-120": (120, 55, []),
+    "duel-120": (120, 66, AERIAL),
+    "saves-120": (120, 71, []),
+    # Tackles at a run, which the UE client shows as slides.
+    "slides-120": (120, 106, []),
 }
 
 

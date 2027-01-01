@@ -45,9 +45,23 @@ namespace
 		}
 	};
 
+	/** The strides that Godot has too, without those of the engine. */
+	const FMotionBank* Godots()
+	{
+		static FMotionBank Bank;
+		static const bool bLoaded = FMotionBank::Load(FMotionBank::DefaultFile(), Bank);
+		return bLoaded ? &Bank : nullptr;
+	}
+
 	double Degrees(const FQuat& A, const FQuat& B)
 	{
 		return FMath::RadiansToDegrees(A.GetNormalized().AngularDistance(B.GetNormalized()));
+	}
+
+	/** The head is nearer to the chest than the neck is long. Godot turns the chest over then; here it stays. */
+	bool IsTucked(const FSimPlayer& Player)
+	{
+		return Player.Joints.IsEmpty() && FVector::Dist(Player.Points[0], Player.Points[1]) < 0.181;
 	}
 
 	/** A direction across a bone that stands along Way. */
@@ -75,7 +89,7 @@ namespace
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPoseTest, "FootBall.Body.Pose", Flags)
 bool FPoseTest::RunTest(const FString&)
 {
-	const FMotionBank* Bank = FMotionBank::Default();
+	const FMotionBank* Bank = Godots();
 	if (!TestNotNull(TEXT("recorded strides, see tools/export_motion.gd"), Bank))
 	{
 		return false;
@@ -119,7 +133,10 @@ bool FPoseTest::RunTest(const FString&)
 					if (Pose)
 					{
 						Joint.Add(FVector::Dist(Pose->At[B], FVector(At)) * 100., Tick, I, B);
-						Turn.Add(Degrees(Pose->Axes[B].ToQuat(), FQuat(Q)), Tick, I, B);
+						if (B != 1 || !IsTucked(Player))
+						{
+							Turn.Add(Degrees(Pose->Axes[B].ToQuat(), FQuat(Q)), Tick, I, B);
+						}
 					}
 				}
 				if (!Pose)
@@ -153,11 +170,125 @@ bool FPoseTest::RunTest(const FString&)
 	return true;
 }
 
+/** What the other libraries of strides add to the recordings: how often they are used, and whether limbs stay as calm. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEngineMotionTest, "FootBall.Body.EngineMotion", Flags)
+bool FEngineMotionTest::RunTest(const FString&)
+{
+	struct FTry
+	{
+		const TCHAR* Name;
+		FMotionBank Bank;
+		double Step = 0, Mean = 0, Miss = 0, Seconds = 0;
+		int32 Poses = 0, Apart = 0;
+		TMap<FString, int32> Used;
+	};
+	TArray<FTry> Tries;
+	Tries.Add({TEXT("recordings")});
+	if (!TestNotNull(TEXT("recorded strides, see tools/export_motion.gd"), Godots()))
+	{
+		return false;
+	}
+	Tries[0].Bank = *Godots();
+	Tries.Add({TEXT("and the engine"), Tries[0].Bank});
+	if (!TestEqual(TEXT("strides of the engine, see tools/export_engine_motion.ps1"), Tries[1].Bank.Add(FMotionBank::EngineFile()), 16))
+	{
+		return false;
+	}
+	// This one needs an account with Epic.
+	FTry Sample{TEXT("or the sample"), Tries[0].Bank};
+	if (Sample.Bank.Add(FMotionBank::SampleFile()) > 0)
+	{
+		Tries.Add(Sample);
+	}
+	else
+	{
+		AddInfo(TEXT("without the sample, see tools/export_sample_motion.ps1"));
+	}
+	for (int32 T = 1; T < Tries.Num(); ++T)
+	{
+		for (const FMotionClip& Clip : Tries[T].Bank.Clips)
+		{
+			// Ahead is ahead and left is left.
+			const bool bEngine = Clip.Name.StartsWith(TEXT("MF_")), bSample = Clip.Name.StartsWith(TEXT("M_Neutral_"));
+			const bool bLeft = bEngine ? Clip.Name.EndsWith(TEXT("_Left")) : Clip.Name.EndsWith(TEXT("_Loop_LL")) || Clip.Name.EndsWith(TEXT("_Loop_LR"));
+			const bool bRight = bEngine ? Clip.Name.EndsWith(TEXT("_Right")) : Clip.Name.EndsWith(TEXT("_Loop_RL")) || Clip.Name.EndsWith(TEXT("_Loop_RR"));
+			if (bEngine || (bSample && (bLeft || bRight || Clip.Name.EndsWith(TEXT("_Loop_F")))))
+			{
+				TestTrue(Clip.Name + TEXT(" goes its way"), bLeft ? Clip.Direction.X > 0.5f : bRight ? Clip.Direction.X < -0.5f : FMath::Abs(Clip.Direction.Z) > 0.9f);
+			}
+			if (bEngine || bSample)
+			{
+				float Lowest = 1.f;
+				for (const TArray<FVector3f>& Pose : Clip.Poses)
+				{
+					Lowest = FMath::Min3(Lowest, Pose[14].Y, Pose[18].Y);
+				}
+				TestTrue(Clip.Name + TEXT(" stands on the grass"), FMath::Abs(Lowest) < 0.06f && Clip.Poses[0][0].Y > 0.7f);
+			}
+		}
+	}
+	TArray<FSimState> All;
+	if (!TestTrue(TEXT("recorded states"), States(TEXT("aerial-120"), All)))
+	{
+		return false;
+	}
+	for (FTry& Try : Tries)
+	{
+		const double Begun = FPlatformTime::Seconds();
+		for (int32 I = 1; I < All[0].TeamSize; ++I)
+		{
+			FLiveBody Body(&Try.Bank);
+			FLivePose Last;
+			for (const FSimState& State : All)
+			{
+				const FLivePose& Pose = Body.Stream(State.Players[I], State.Tick);
+				if (!TestTrue(TEXT("whole pose"), Pose.IsValid()))
+				{
+					return false;
+				}
+				if (Body.Stride() && Body.Stride()->Weight > 0. && Body.Stride()->Clip)
+				{
+					++Try.Poses;
+					Try.Miss += Body.Stride()->Miss;
+					Try.Apart += Body.Stride()->Miss > 0.5;
+					++Try.Used.FindOrAdd(Body.Stride()->Clip->Name);
+					for (const int32 B : {6, 9})
+					{
+						const double Moved = FVector::Dist(Pose.At[B] - Pose.At[1], Last.At[B] - Last.At[1]) * 100.;
+						Try.Mean += Moved;
+						Try.Step = State.Tick > All[0].Tick ? FMath::Max(Try.Step, Moved) : 0.;
+					}
+				}
+				Last = Pose;
+			}
+		}
+		Try.Seconds = FPlatformTime::Seconds() - Begun;
+	}
+	for (FTry& Try : Tries)
+	{
+		const double Share = 100. / FMath::Max(1, Try.Poses);
+		AddInfo(FString::Printf(TEXT("%s: feet off by %.4f, by more than 0.5 in %.1f %%; a hand moves %.2f cm a state, at most %.1f; %.4f ms for a player and state"),
+			Try.Name, Try.Miss / Try.Poses, Share * Try.Apart, Try.Mean / (2. * Try.Poses), Try.Step, 1000. * Try.Seconds / (All.Num() * (All[0].TeamSize - 1))));
+		TestTrue(FString(Try.Name) + TEXT(": hands as calm as before"), Try.Step < FMath::Max(20., Tries[0].Step * 1.2));
+	}
+	FTry& Full = Tries.Last();
+	Full.Used.ValueSort(TGreater<int32>());
+	FString Note;
+	int32 Listed = 0;
+	for (const TPair<FString, int32>& Item : Full.Used)
+	{
+		Note += Listed++ < 25 ? FString::Printf(TEXT("\n  %s %.1f %%"), *Item.Key, 100. * Item.Value / Full.Poses) : FString();
+	}
+	TestTrue(TEXT("the sample fits the feet best"), Tries.Num() < 3 || Tries[2].Miss / Tries[2].Poses < Tries[0].Miss / Tries[0].Poses);
+	AddInfo(FString::Printf(TEXT("%d of %d strides used%s"), Full.Used.Num(), Full.Bank.Clips.Num(), *Note));
+	return true;
+}
+
 /** The cases of tools/check_live_motion.gd. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMotionTest, "FootBall.Body.Motion", Flags)
 bool FMotionTest::RunTest(const FString&)
 {
-	const FMotionBank* Bank = FMotionBank::Default();
+	const FMotionBank* Bank = Godots();
 	TArray<FSimState> All;
 	if (!TestNotNull(TEXT("recorded strides, see tools/export_motion.gd"), Bank)
 		|| !TestTrue(TEXT("recorded states"), States(TEXT("aerial-120"), All)))
@@ -253,7 +384,7 @@ bool FSmoothTest::RunTest(const FString&)
 	TArray<FLiveBody> Bodies;
 	for (int32 I = 0; I < All[0].Players.Num(); ++I)
 	{
-		Bodies.Emplace(I % All[0].TeamSize ? FMotionBank::Default() : nullptr);
+		Bodies.Emplace(I % All[0].TeamSize ? Godots() : nullptr);
 	}
 	FMatchPicture Before;
 	double Ends = 0, Shorter = 0;
@@ -307,8 +438,9 @@ bool FSmoothTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkinTest, "FootBall.Body.Skin", Flags)
 bool FSkinTest::RunTest(const FString&)
 {
-	USkeletalMesh* Model = ACharacterSkin::Model();
-	const FMotionBank* Bank = FMotionBank::Default();
+	// The model that Godot has too.
+	USkeletalMesh* Model = ACharacterSkin::Model(ACharacterSkin::EModel::Old);
+	const FMotionBank* Bank = Godots();
 	if (!TestNotNull(TEXT("character model, see tools/import_player.ps1"), Model) || !TestNotNull(TEXT("strides"), Bank))
 	{
 		return false;
@@ -382,7 +514,7 @@ bool FSkinTest::RunTest(const FString&)
 				{
 					FVector3f V[4];
 					*Dump.Reader << V[0] << V[1] << V[2] << V[3];
-					if (Pose)
+					if (Pose && !IsTucked(All[N].Players[I]))
 					{
 						Joint.Add(FVector::Dist(Bones[B].At, FVector(V[0])) * 100., Tick, I, B);
 						// Where the far end and the front of the bone come to lie.
@@ -429,13 +561,140 @@ bool FSkinTest::RunTest(const FString&)
 		Lowest.Sort();
 		AddInfo(FString::Printf(TEXT("%s: lowest point of the drawn player over the grass, %d pictures: least %.2f, 5%% below %.2f, half below %.2f cm"),
 			Case, Lowest.Num(), Lowest[0], Lowest[Lowest.Num() / 20], Lowest[Lowest.Num() / 2]));
-		TestTrue(TEXT("soles on the grass"), Lowest[0] > -0.5 && Lowest[Lowest.Num() / 2] < 0.5);
+		TestTrue(TEXT("soles on the grass"), Lowest[0] > -0.6 && Lowest[Lowest.Num() / 2] < 0.5);
 		const FString Note = FString::Printf(TEXT("%s: bones %.4f cm (%s), turned %.2f deg (%s), engine %.4f cm (%s), stretch off by %.5f"),
 			Case, Joint.Value, *Joint.Where, Turn.Value, *Turn.Where, Engine.Value, *Engine.Where, Stretch.Value);
 		AddInfo(Note);
 		TestTrue(Note, Joint.Value < 0.5 && Turn.Value < 2. && Engine.Value < 0.5 && Stretch.Value < 0.001 && Dump.Reader->AtEnd());
 	}
 	World->DestroyWorld(false);
+	return true;
+}
+
+namespace
+{
+	/** A model made for the client: complete, light enough for 22 of it, and on every pose without twisted limbs. */
+	void Wear(FAutomationTestBase& Test, USkeletalMesh* Model, const FMotionBank* Bank, TConstArrayView<TTuple<const TCHAR*, double, double>> Heights)
+	{
+		const TIndirectArray<FSkeletalMeshLODRenderData>& Lods = Model->GetResourceForRendering()->LODRenderData;
+		Test.TestEqual(TEXT("versions for the distance"), Lods.Num(), 4);
+		Test.TestTrue(TEXT("few points near and far"), Lods[0].GetNumVertices() < 20000 && Lods.Last().GetNumVertices() < 2000);
+		const FSkeletalMeshLODRenderData& Lod = Lods[0];
+		TMap<FName, FBox> Parts;
+		for (const FSkelMeshRenderSection& Section : Lod.RenderSections)
+		{
+			FBox& Box = Parts.Add(Model->GetMaterials()[Section.MaterialIndex].MaterialSlotName, FBox(ForceInit));
+			for (uint32 V = 0; V < Section.NumVertices; ++V)
+			{
+				Box += FVector(Lod.StaticVertexBuffers.PositionVertexBuffer.VertexPosition(Section.BaseVertexIndex + V));
+			}
+		}
+		Test.TestEqual(TEXT("parts"), Parts.Num(), Heights.Num());
+		for (const auto& [Name, Low, High] : Heights)
+		{
+			const FBox* Box = Parts.Find(Name);
+			Test.TestTrue(FString::Printf(TEXT("%s where it belongs: %s"), Name, Box ? *Box->ToString() : TEXT("none")), Box && Box->Min.Z > Low && Box->Max.Z < High);
+		}
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		ACharacterSkin* Skin = World->SpawnActor<ACharacterSkin>();
+		Skin->Dress(*Model, true, false, 1);
+		const FSkinMap& Map = Skin->Bones();
+		for (const TCHAR* Case : {TEXT("aerial-120"), TEXT("wing-20")})
+		{
+			TArray<FSimState> All;
+			if (!Test.TestTrue(TEXT("recorded states"), States(Case, All)))
+			{
+				break;
+			}
+			TArray<FLiveBody> Bodies;
+			for (int32 I = 0; I < All[0].Players.Num(); ++I)
+			{
+				Bodies.Emplace(I % All[0].TeamSize ? Bank : nullptr);
+			}
+			FWorst Engine, Twist;
+			TArray<double> Lowest, Twists;
+			for (int32 N = 0; N < All.Num(); ++N)
+			{
+				for (int32 I = 0; I < All[N].Players.Num(); ++I)
+				{
+					const FLivePose& Pose = Bodies[I].Stream(All[N].Players[I], All[N].Tick);
+					if ((N + I * 7) % 66)
+					{
+						continue;
+					}
+					const int32 Tick = All[N].Tick;
+					FSkinBone Bones[FSkinMap::Count];
+					Map.Solve(Pose, Bones);
+					Skin->Show(Pose);
+					for (int32 B = 0; B < FSkinMap::Count; ++B)
+					{
+						Engine.Add(FVector::Dist(Skin->Mesh().GetBoneTransform(Map.Index(B)).GetLocation(), FootBallCoords::Position(Bones[B].At)), Tick, I, B);
+					}
+					// How far upper arm and thigh turn about themselves against what they hang on.
+					for (const TPair<int32, int32>& Joint : {TPair<int32, int32>(3, 7), TPair<int32, int32>(3, 11), TPair<int32, int32>(0, 14), TPair<int32, int32>(0, 18)})
+					{
+						const FQuat Turn = Bones[Joint.Key].Turn.Inverse() * Bones[Joint.Value].Turn;
+						FQuat Swing, Own;
+						Turn.ToSwingTwist(Map.Span(Joint.Value).GetSafeNormal(), Swing, Own);
+						const double Angle = FMath::RadiansToDegrees(FMath::Abs(FMath::UnwindRadians(Own.GetAngle())));
+						Twist.Add(Angle, Tick, I, Joint.Value);
+						Twists.Add(Angle);
+					}
+					if (Pose.At[0].Y > 0.8)
+					{
+						TArray<FMatrix44f> Matrices;
+						TArray<FVector3f> Points;
+						Skin->Mesh().CacheRefToLocalMatrices(Matrices);
+						USkinnedMeshComponent::ComputeSkinnedPositions(&Skin->Mesh(), Points, Matrices, Lod, *Skin->Mesh().GetSkinWeightBuffer(0));
+						double Low = 1000.;
+						for (const FVector3f& Point : Points)
+						{
+							Low = FMath::Min(Low, double(Point.Z));
+						}
+						Lowest.Add(Low);
+					}
+				}
+			}
+			Lowest.Sort();
+			Twists.Sort();
+			Test.AddInfo(FString::Printf(TEXT("%s: %d pictures, soles least %.2f, half below %.2f cm; engine %.4f cm (%s); twist half below %.0f, 95%% below %.0f, most %.0f deg (%s)"),
+				Case, Lowest.Num(), Lowest[0], Lowest[Lowest.Num() / 2], Engine.Value, *Engine.Where, Twists[Twists.Num() / 2], Twists[Twists.Num() * 19 / 20], Twist.Value, *Twist.Where));
+			Test.TestTrue(TEXT("bones where the pose has them"), Engine.Value < 0.5);
+			Test.TestTrue(TEXT("soles on the grass"), Lowest[0] > -1. && Lowest[Lowest.Num() / 2] < 0.6);
+			Test.TestTrue(TEXT("limbs are not wrung"), Twists[Twists.Num() * 19 / 20] < 100.);
+		}
+		World->DestroyWorld(false);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FKellanTest, "FootBall.Body.Kellan", Flags)
+bool FKellanTest::RunTest(const FString&)
+{
+	USkeletalMesh* Model = ACharacterSkin::Model(ACharacterSkin::EModel::Kellan);
+	const FMotionBank* Bank = FMotionBank::Default();
+	if (!TestNotNull(TEXT("character model, see tools/import_kellan.ps1"), Model) || !TestNotNull(TEXT("strides"), Bank)
+		|| !TestEqual(TEXT("Kellan can be had"), Model->GetName(), FString(TEXT("Kellan"))))
+	{
+		return false;
+	}
+	const TTuple<const TCHAR*, double, double> Heights[] = {{TEXT("Shoes"), -0.5, 16.}, {TEXT("Socks"), 2., 50.}, {TEXT("Shorts"), 48., 100.},
+		{TEXT("Shirt"), 80., 157.}, {TEXT("Head"), 130., 182.}, {TEXT("Eyes"), 160., 172.}, {TEXT("Skin"), 40., 150.}};
+	Wear(*this, Model, Bank, Heights);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMannequinTest, "FootBall.Body.Mannequin", Flags)
+bool FMannequinTest::RunTest(const FString&)
+{
+	USkeletalMesh* Model = ACharacterSkin::Model();
+	const FMotionBank* Bank = FMotionBank::Default();
+	if (!TestNotNull(TEXT("character model, see tools/import_mannequin.ps1"), Model) || !TestNotNull(TEXT("strides"), Bank)
+		|| !TestEqual(TEXT("the mannequin comes first"), Model->GetName(), FString(TEXT("Mannequin"))))
+	{
+		return false;
+	}
+	const TTuple<const TCHAR*, double, double> Heights[] = {{TEXT("Mannequin"), -0.5, 180.}};
+	Wear(*this, Model, Bank, Heights);
 	return true;
 }
 

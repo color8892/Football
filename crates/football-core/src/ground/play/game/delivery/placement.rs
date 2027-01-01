@@ -93,6 +93,7 @@ fn manual_wing_order_keeps_the_original_ankle_response() {
     let run = |tuned| {
         let mut m = winger(1., tuned);
         m.live_control = true;
+        m.tick = 40; // after the backswing
         m.pilot[PASSER] = Some(Command::default());
         m.live_cross = Some((PASSER, -V::X, 0.8));
         deliver(&mut m)

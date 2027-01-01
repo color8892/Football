@@ -11,9 +11,11 @@ struct FSimState;
 class ACharacterSkin;
 class APitchActor;
 class ASimpleFigure;
+class AStadiumActor;
 class UCameraComponent;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
+class UTextureRenderTarget2D;
 
 /** Everything that moves, as of one state. Simulator axes. */
 struct FMatchPicture
@@ -47,6 +49,9 @@ public:
 	 */
 	void Glide(double Alpha);
 	void ToggleCamera();
+	/** Sunshine or floodlights. */
+	void Light(bool bInNight);
+	bool IsNight() const { return bNight; }
 	/** Looks at one player from close by, to judge a movement. Nobody goes back to the match. */
 	void Watch(int32 Player) { Watched = Player; }
 	/** Rings for the player a model directs and for where the ball comes down. */
@@ -61,6 +66,11 @@ private:
 	TObjectPtr<UCameraComponent> Camera;
 	UPROPERTY()
 	TObjectPtr<APitchActor> Pitch;
+	UPROPERTY()
+	TObjectPtr<AStadiumActor> Stadium;
+	UPROPERTY()
+	TObjectPtr<UTextureRenderTarget2D> Digits;
+	bool bNight = false;
 	UPROPERTY()
 	TArray<TObjectPtr<ACharacterSkin>> Skins;
 	/** In place of the skins where there is no model. */

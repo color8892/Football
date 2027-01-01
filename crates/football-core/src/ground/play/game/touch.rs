@@ -47,6 +47,7 @@ pub(super) struct Keeper {
     ready: bool,
     last_push: Option<u32>,
     pub(super) recover: u32,
+    pub(super) grounded: u32,
 }
 impl Keeper {
     pub fn apply(&self, rig: &mut Rig) {
@@ -183,6 +184,7 @@ impl Match {
             f.ids(1 - t)
                 .any(|j| self.players[j].pos.distance(flat(p)) < 1.3)
         });
+        let winding = self.strike.map(|s| s.0).filter(|&i| self.winding(i));
         for (i, r) in self.players.iter_mut().enumerate() {
             let team = i / f.n;
             let dir = f.dir(team);
@@ -332,7 +334,13 @@ impl Match {
             let j = r.active;
             let hip = r.pos + side(r.face) * 0.095 * sign(j) + r.face * 0.11;
             let behind = if let Some((_, _, t)) = strike {
-                if self.tick - t < 6 { 0.24 } else { 0.06 }
+                if winding == Some(i) {
+                    0.30
+                } else if self.tick - t < 6 {
+                    0.24
+                } else {
+                    0.06
+                }
             } else if carry || receiving {
                 if r.cooldown > 0. { 0.29 } else { 0.13 }
             } else {
@@ -381,7 +389,7 @@ impl Match {
             }
             if self.trial.map_or(self.last, |t| t.0) == i
                 && self.tick < self.locked
-                && self.strike.is_none()
+                && (self.strike.is_none() || self.winding(i))
             {
                 continue;
             }
@@ -514,6 +522,7 @@ impl Match {
                 && i == id
                 && (3..=4).contains(&j)
                 && self.tick >= t + 6
+                && !self.winding(i)
             {
                 ball.set_translation(p, true);
                 // A knock spends sprint reserve. Record the state that
@@ -941,6 +950,9 @@ impl Match {
                 before: v.to_array(),
                 after: out.to_array(),
             });
+            if matches!(action, "parry" | "punch" | "catch") {
+                self.ground_keeper(i, p);
+            }
             if let Some(other) = old_owner
                 && other != i
             {

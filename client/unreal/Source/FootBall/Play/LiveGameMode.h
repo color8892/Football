@@ -25,7 +25,7 @@ public:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void Tick(float Delta) override;
-	/** R starts again, F2 changes the camera, F3 shows what the models decide. */
+	/** R starts again, F2 changes the camera, F4 day and night, F3 shows what the models decide. */
 	void Command(const FKey& Key);
 	/** Keys for an open menu. False when there is none or the key means nothing in it. */
 	bool Menu(const FKey& Key);

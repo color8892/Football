@@ -1,8 +1,18 @@
 #include "Pitch/Shapes.h"
 
+#include "CanvasItem.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Canvas.h"
+#include "Engine/Font.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "EngineFontServices.h"
+#include "GenerateMips.h"
+#include "RenderGraphBuilder.h"
+#include "RenderingThread.h"
+#include "TextureResource.h"
 #include "GameFramework/Actor.h"
+#include "Kismet/KismetRenderingLibrary.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 #include "UObject/Package.h"
@@ -83,4 +93,52 @@ UProceduralMeshComponent* FootBallShapes::Ring(AActor& Owner, double Inner, doub
 FLinearColor FootBallShapes::Hex(const TCHAR* Code)
 {
 	return FLinearColor(FColor::FromHex(Code));
+}
+
+UMaterialInterface* FootBallShapes::Look(const TCHAR* Name)
+{
+	return LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/Look/%s.%s"), Name, Name));
+}
+
+UTextureRenderTarget2D* FootBallShapes::Print(UObject& World, TConstArrayView<FLabel> Labels, const FIntPoint& Size, int32 FontSize)
+{
+	UTextureRenderTarget2D* Picture = UKismetRenderingLibrary::CreateRenderTarget2D(&World, Size.X, Size.Y, RTF_RGBA8_SRGB, FLinearColor::Black, true);
+	UCanvas* Canvas = nullptr;
+	FVector2D Whole;
+	FDrawToRenderTargetContext Context;
+	UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(&World, Picture, Canvas, Whole, Context);
+	// Canvas text needs a font asset. This one comes with the engine.
+	UFont* Font = LoadObject<UFont>(nullptr, TEXT("/Engine/EngineFonts/Roboto.Roboto"));
+	if (Canvas && Font)
+	{
+		const double Width = double(Size.X) / Labels.Num();
+		for (int32 I = 0; I < Labels.Num(); ++I)
+		{
+			FCanvasTileItem Field(FVector2D(I * Width, 0.), FVector2D(Width + 1., Size.Y), Labels[I].Back);
+			Canvas->DrawItem(Field);
+			FCanvasTextItem Word(FVector2D((I + 0.5) * Width, Size.Y * 0.5), FText::FromString(Labels[I].Text),
+				FSlateFontInfo(Font, FontSize, TEXT("Bold")), Labels[I].Ink);
+			Word.bCentreX = Word.bCentreY = true;
+			Canvas->DrawItem(Word);
+		}
+	}
+	// Letters drawn for the first time have to reach the card before the picture does.
+	FEngineFontServices::Get().UpdateCache();
+	UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(&World, Context);
+	// The engine fills the smaller versions, which are seen from further away, only when it clears the picture.
+	if (FTextureRenderTargetResource* Resource = Picture->GameThread_GetRenderTargetResource())
+	{
+		ENQUEUE_RENDER_COMMAND(FootBallPrint)([Resource](FRHICommandListImmediate& Commands)
+		{
+			FRHITexture* Texture = Resource->GetRenderTargetTexture();
+			if (!Texture || Texture->GetNumMips() < 2)
+			{
+				return;
+			}
+			FRDGBuilder Graph(Commands);
+			FGenerateMips::Execute(Graph, GMaxRHIFeatureLevel, Graph.RegisterExternalTexture(CreateRenderTarget(Texture, TEXT("FootBallPrint"))));
+			Graph.Execute();
+		});
+	}
+	return Picture;
 }
