@@ -3,6 +3,7 @@
 use super::*;
 
 mod dribble;
+mod handover;
 mod orders;
 mod pair;
 mod selection;
@@ -79,6 +80,7 @@ pub struct Session {
     sim: Sim,
     selection: selection::Selection,
     orders: orders::Orders,
+    handover: handover::Handover,
     selected: usize,
     event_start: usize,
     contact_start: usize,
@@ -120,6 +122,7 @@ impl Session {
             sim,
             selection,
             orders: orders::Orders::default(),
+            handover: Default::default(),
             selected,
             frames,
             event_start: 0,
@@ -252,11 +255,18 @@ impl Session {
         if m.dead.is_some() || m.halt.is_some() || sim.next.is_some() {
             self.orders = Default::default();
         } else {
-            let input = match &mut self.learned {
-                Some(learned) => learned.let_go(m, i, input),
-                None => input,
+            // A direction kept from the pass still aims a first-time kick.
+            let aim = orders::stick(input.x, input.z);
+            let input = if self.handover.steers(m, i, input) {
+                input
+            } else {
+                Input {
+                    x: 0.,
+                    z: 0.,
+                    ..input
+                }
             };
-            let command = self.orders.command(m, p, i, input);
+            let command = self.orders.aimed(m, p, i, input, aim);
             if let Some(header) = self.orders.kept_header(m, i, command, input) {
                 m.assist[i] = Some(header);
             } else {

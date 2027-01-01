@@ -10,9 +10,6 @@ use std::time::{Duration, Instant};
 const BUDGET: Duration = Duration::from_millis(8);
 /// Late or broken answers before the built-in play takes over for good.
 const PATIENCE: u32 = 5;
-/// The player needs a moment to let go of the stick after a cross. Until then
-/// the direction of the winger does not steer the runner.
-const LET_GO: u32 = HZ / 2;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Last {
@@ -32,8 +29,6 @@ pub struct Learned {
     last: Option<Last>,
     /// Kick whose runner has had the one decision.
     crossed: Option<u32>,
-    /// Direction of the stick while the player had the ball.
-    held: V,
 }
 
 /// What the display shows. Nothing here goes back into the match.
@@ -61,7 +56,6 @@ impl Learned {
             faults: 0,
             last: None,
             crossed: None,
-            held: V::ZERO,
         }
     }
 
@@ -87,28 +81,6 @@ impl Learned {
 
     fn on(&self, m: &Match) -> bool {
         self.model.is_ok() && m.composure && m.field.n == env::TEAM
-    }
-
-    /// The stick as the winger left it says nothing about the runner. Another
-    /// direction, any key, or holding on for longer takes the runner over.
-    pub(super) fn let_go(&mut self, m: &Match, i: usize, input: Input) -> Input {
-        let stick = V::new(input.x, 0., input.z);
-        if m.owner == Some(i) {
-            self.held = stick;
-            return input;
-        }
-        let same = self.held != V::ZERO && stick.distance(self.held) < 0.35;
-        let keys = input.act != Act::Keep || input.jump || input.switch;
-        let flying = m.crossing.is_some() && m.last < m.field.n && m.last != i;
-        if self.on(m) && flying && same && !keys && m.tick - m.since <= LET_GO {
-            return Input {
-                x: 0.,
-                z: 0.,
-                ..input
-            };
-        }
-        self.held = V::ZERO;
-        input
     }
 
     /// Before the ticks of one command, after the player's own orders.
@@ -233,7 +205,7 @@ mod tests {
             ..Default::default()
         };
         // The ball leaves the boot after its backswing. A stick held since
-        // before that is not steering yet, so change it after the kick.
+        // before that does not steer, so change it after the kick.
         let seen = play_from(&mut steered, run, 16);
         assert!(seen[16..].iter().all(|x| x.1.is_none()));
     }
@@ -266,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stick_of_the_winger_does_not_cancel_the_run_unless_it_is_kept() {
+    fn the_stick_of_the_winger_does_not_cancel_the_run() {
         let hold = Input {
             x: -0.6,
             ..Default::default()
@@ -275,7 +247,13 @@ mod tests {
         s.learn(Learned::new(model()));
         let seen = play(&mut s, hold);
         assert!(seen.iter().any(|x| x.1.is_some()));
-        assert!(seen.last().unwrap().1.is_none());
+        let mut free = session(true);
+        free.learn(Learned::new(model()));
+        // The same as letting go as soon as the ball is away, until well
+        // after the header.
+        let free = play_from(&mut free, Input::default(), 16);
+        assert!(seen[60].1.is_none());
+        assert_eq!(seen[..60], free[..60]);
     }
 
     #[test]
