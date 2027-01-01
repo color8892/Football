@@ -1,0 +1,68 @@
+{
+ "plain-30": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "30",
+   "--seed",
+   "39",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced"
+  ],
+  "states": 901,
+  "commands_sha256": "3c2b46133becade6b2d4053ee1ab1ecf2ef275cc1cc507c9620b25e4494a3e9e",
+  "states_sha256": "d4a4a14c2fbfa1c13cd6da9921d02d87286f0b5d0d618001fd70958c3a8f64f2",
+  "commands_sha1": "18700e710adaa86024f1aca4a014f6b3efe02eae",
+  "states_sha1": "d264927cb49e6264d229c89059e413589b811f39"
+ },
+ "aerial-120": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "120",
+   "--seed",
+   "39",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced",
+   "--aerial-ai",
+   "317",
+   "--square-up"
+  ],
+  "states": 3601,
+  "commands_sha256": "e6c2afd9aac18b92d202ec0d375535d10a682f8c15da4a1212b0ef5dc22c98a4",
+  "states_sha256": "06d1b399d143807fd05ce1c9c10b7c81a4642a7948537b2a5458eb3217786194",
+  "commands_sha1": "247dd86af30c7b74df44288fd689f78b770ddb63",
+  "states_sha1": "8446f3cd5d9caf96b4dba2ac799ad28b59ff3a66"
+ },
+ "wing-20": {
+  "args": [
+   "--live",
+   "--match",
+   "11",
+   "--seconds",
+   "20",
+   "--seed",
+   "24",
+   "--blue",
+   "wide",
+   "--red",
+   "balanced",
+   "--contact-physics",
+   "--wing-start",
+   "right"
+  ],
+  "states": 601,
+  "commands_sha256": "f529bd6bcf5378a5e54c56d16aa182355e22ce4f61519b1c0084c311247c3813",
+  "states_sha256": "8e7155ac9f367720749bc91b1d3b95dce0aae49f9f4bd6ff2b6fd7ba8cea97c1",
+  "commands_sha1": "8c6018e1e2e6b690bf4c894600446c63cf92e177",
+  "states_sha1": "48ec68152a11839219cae372949bd7ca0d5f4180"
+ }
+}

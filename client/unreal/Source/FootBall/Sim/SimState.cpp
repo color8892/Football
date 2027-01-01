@@ -1,0 +1,153 @@
+#include "Sim/SimState.h"
+
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+	using FValues = TArray<TSharedPtr<FJsonValue>>;
+
+	bool Numbers(const FValues& Values, double* Out, int32 Count)
+	{
+		if (Values.Num() != Count)
+		{
+			return false;
+		}
+		for (int32 I = 0; I < Count; ++I)
+		{
+			if (!Values[I].IsValid() || !Values[I]->TryGetNumber(Out[I]) || !FMath::IsFinite(Out[I]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool Vector(const FValues& Values, FVector& Out)
+	{
+		return Numbers(Values, &Out.X, 3);
+	}
+
+	bool VectorField(const FJsonObject& Object, const TCHAR* Name, FVector& Out)
+	{
+		const FValues* Values;
+		return Object.TryGetArrayField(Name, Values) && Vector(*Values, Out);
+	}
+
+	bool Points(const FJsonObject& Object, FVector* Out, int32 Count)
+	{
+		const FValues* Values;
+		if (!Object.TryGetArrayField(TEXT("points"), Values) || Values->Num() != Count)
+		{
+			return false;
+		}
+		for (int32 I = 0; I < Count; ++I)
+		{
+			const FValues* Point;
+			if (!(*Values)[I]->TryGetArray(Point) || !Vector(*Point, Out[I]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Error)
+{
+	Out = FSimState();
+	TSharedPtr<FJsonObject> Root;
+	const FUtf8StringView Text(reinterpret_cast<const UTF8CHAR*>(Line.GetData()), Line.Num());
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<UTF8CHAR>::CreateFromView(Text), Root) || !Root.IsValid())
+	{
+		Error = TEXT("模擬器回傳的資料不是 JSON");
+		return false;
+	}
+	if (Root->TryGetStringField(TEXT("error"), Error))
+	{
+		return false;
+	}
+	Error = TEXT("模擬器回傳格式錯誤，請重新建置");
+
+	const TSharedPtr<FJsonObject>* Pitch;
+	const TSharedPtr<FJsonObject>* Frame;
+	const FValues* Score;
+	const FValues* Rotation;
+	const FValues* Players;
+	double Q[4];
+	double Goals[2];
+	if (!Root->TryGetNumberField(TEXT("tick"), Out.Tick)
+		|| !Root->TryGetNumberField(TEXT("seconds"), Out.Seconds)
+		|| !Root->TryGetNumberField(TEXT("attack_z"), Out.AttackZ)
+		|| !Root->TryGetBoolField(TEXT("done"), Out.bDone)
+		|| !Root->TryGetObjectField(TEXT("pitch"), Pitch)
+		|| !(*Pitch)->TryGetNumberField(TEXT("n"), Out.TeamSize)
+		|| !(*Pitch)->TryGetNumberField(TEXT("x"), Out.HalfWidth)
+		|| !(*Pitch)->TryGetNumberField(TEXT("z"), Out.HalfLength)
+		|| !Root->TryGetArrayField(TEXT("score"), Score) || !Numbers(*Score, Goals, 2)
+		|| !Root->TryGetArrayField(TEXT("ball_rotation"), Rotation) || !Numbers(*Rotation, Q, 4)
+		|| !Root->TryGetObjectField(TEXT("frame"), Frame)
+		|| !VectorField(**Frame, TEXT("ball"), Out.Ball)
+		|| !(*Frame)->TryGetArrayField(TEXT("players"), Players)
+		|| Out.TeamSize <= 0 || Players->Num() != Out.TeamSize * 2)
+	{
+		return false;
+	}
+	Out.Score[0] = FMath::RoundToInt(Goals[0]);
+	Out.Score[1] = FMath::RoundToInt(Goals[1]);
+	Out.BallRotation = FQuat(Q[0], Q[1], Q[2], Q[3]).GetNormalized();
+	Root->TryGetNumberField(TEXT("selected"), Out.Selected);
+	(*Frame)->TryGetNumberField(TEXT("owner"), Out.Owner);
+
+	Out.Players.SetNum(Players->Num());
+	for (int32 I = 0; I < Players->Num(); ++I)
+	{
+		const TSharedPtr<FJsonObject>* Item;
+		FSimPlayer& Player = Out.Players[I];
+		if (!(*Players)[I]->TryGetObject(Item) || !Points(**Item, Player.Points, 7)
+			|| !VectorField(**Item, TEXT("face"), Player.Face))
+		{
+			return false;
+		}
+		(*Item)->TryGetNumberField(TEXT("boot"), Player.Boot);
+		(*Item)->TryGetStringField(TEXT("phase"), Player.Phase);
+	}
+
+	const FValues* Skeletons;
+	if ((*Frame)->TryGetArrayField(TEXT("skeletons"), Skeletons))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Skeletons)
+		{
+			const TSharedPtr<FJsonObject>* Item;
+			int32 Index = INDEX_NONE;
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetNumberField(TEXT("player"), Index)
+				|| !Out.Players.IsValidIndex(Index))
+			{
+				return false;
+			}
+			Out.Players[Index].Joints.SetNum(16);
+			if (!Points(**Item, Out.Players[Index].Joints.GetData(), 16))
+			{
+				return false;
+			}
+		}
+	}
+
+	const FValues* Events;
+	if (Root->TryGetArrayField(TEXT("events"), Events))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Events)
+		{
+			const TSharedPtr<FJsonObject>* Item;
+			FSimEvent& Event = Out.Events.AddDefaulted_GetRef();
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetNumberField(TEXT("tick"), Event.Tick)
+				|| !(*Item)->TryGetStringField(TEXT("kind"), Event.Kind))
+			{
+				return false;
+			}
+		}
+	}
+	Error.Reset();
+	return true;
+}
