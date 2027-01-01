@@ -10,6 +10,10 @@ struct FSimPlayer
 	FVector Face = FVector(0, 0, -1);
 	double Boot = 0;
 	FString Phase;
+	/** 1 stands firmly, 0 falls. */
+	double Balance = 1;
+	/** What the body does on its own: step, air, fall, brace or rise. Empty otherwise. */
+	FString Drive;
 	/** 16 solved joints, or none: then elbows, hips and knees are up to the client. */
 	TArray<FVector> Joints;
 };

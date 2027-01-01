@@ -4,21 +4,10 @@
 #include "GameFramework/Actor.h"
 #include "SimpleFigure.generated.h"
 
-struct FSimPlayer;
+struct FLivePose;
 class UStaticMeshComponent;
 
-/** Joints of one player in simulator axes. Index 0 is the left side, 1 the right. */
-struct FFigurePose
-{
-	FVector Head, Neck, Chest, Pelvis, Face, Across;
-	FVector Shoulder[2], Elbow[2], Wrist[2], Hip[2], Knee[2], Ankle[2], Toe[2];
-
-	/** Takes the solved joints where there are any and fills in the others. */
-	static FFigurePose From(const FSimPlayer& Player);
-	bool IsFinite() const;
-};
-
-/** A player made of plain shapes, until U3 brings the model. */
+/** A player made of plain shapes, for whoever has no character model. */
 UCLASS(NotPlaceable)
 class ASimpleFigure : public AActor
 {
@@ -27,7 +16,7 @@ class ASimpleFigure : public AActor
 public:
 	ASimpleFigure();
 	void Dress(bool bBlue, bool bKeeper, int32 Number);
-	void Show(const FFigurePose& Pose);
+	void Show(const FLivePose& Pose);
 
 private:
 	int32 Add(bool bBall, const FLinearColor& Color);

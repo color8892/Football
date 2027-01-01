@@ -168,6 +168,33 @@ bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Erro
 		}
 	}
 
+	const FValues* Balance;
+	if ((*Frame)->TryGetArrayField(TEXT("balance"), Balance))
+	{
+		for (int32 I = 0; I < FMath::Min(Balance->Num(), Out.Players.Num()); ++I)
+		{
+			if (!(*Balance)[I]->TryGetNumber(Out.Players[I].Balance))
+			{
+				return false;
+			}
+		}
+	}
+	const FValues* Drives;
+	if ((*Frame)->TryGetArrayField(TEXT("drives"), Drives))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Drives)
+		{
+			const TSharedPtr<FJsonObject>* Item;
+			int32 Index = INDEX_NONE;
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetNumberField(TEXT("player"), Index)
+				|| !Out.Players.IsValidIndex(Index)
+				|| !(*Item)->TryGetStringField(TEXT("state"), Out.Players[Index].Drive))
+			{
+				return false;
+			}
+		}
+	}
+
 	const FValues* Events;
 	if (Root->TryGetArrayField(TEXT("events"), Events))
 	{

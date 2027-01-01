@@ -1,10 +1,13 @@
 #include "Pitch/MatchView.h"
 
+#include "Body/CharacterSkin.h"
 #include "Body/SimpleFigure.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Pitch/PitchActor.h"
 #include "Pitch/Shapes.h"
 #include "ProceduralMeshComponent.h"
@@ -33,14 +36,28 @@ AMatchView::AMatchView()
 
 void AMatchView::Build(const FSimState& State)
 {
+	bSmooth = FParse::Param(FCommandLine::Get(), TEXT("Smooth"));
 	Pitch = GetWorld()->SpawnActor<APitchActor>();
 	Pitch->Build(State.HalfWidth, State.HalfLength);
+	USkeletalMesh* Model = ACharacterSkin::Model();
 	for (int32 I = 0; I < State.Players.Num(); ++I)
 	{
-		ASimpleFigure* Figure = GetWorld()->SpawnActor<ASimpleFigure>();
+		const bool bBlue = I < State.TeamSize;
 		const int32 Number = I % State.TeamSize;
-		Figure->Dress(I < State.TeamSize, Number == 0, Number);
-		Figures.Add(Figure);
+		// Strides are recorded for outfield players only.
+		Bodies.Emplace(Number ? FMotionBank::Default() : nullptr);
+		if (Model)
+		{
+			ACharacterSkin* Skin = GetWorld()->SpawnActor<ACharacterSkin>();
+			Skin->Dress(*Model, bBlue, Number == 0, Number);
+			Skins.Add(Skin);
+		}
+		else
+		{
+			ASimpleFigure* Figure = GetWorld()->SpawnActor<ASimpleFigure>();
+			Figure->Dress(bBlue, Number == 0, Number);
+			Figures.Add(Figure);
+		}
 	}
 	using FootBallShapes::Hex;
 	Ball.Add(FootBallShapes::Add(*this, FootBallShapes::Sphere(), Hex(TEXT("f6f4ea"))));
@@ -68,56 +85,74 @@ void AMatchView::ToggleCamera()
 	Follow.Use(Follow.View() == FLiveCamera::EView::Broadcast ? FLiveCamera::EView::Overhead : FLiveCamera::EView::Broadcast);
 }
 
+FMatchPicture FMatchPicture::Between(const FMatchPicture& A, const FMatchPicture& B, double Alpha)
+{
+	FMatchPicture Out = B;
+	if (A.Tick == INDEX_NONE || A.Tick >= B.Tick || A.Poses.Num() != B.Poses.Num())
+	{
+		return Out;
+	}
+	for (int32 I = 0; I < Out.Poses.Num(); ++I)
+	{
+		FLivePose& Pose = Out.Poses[I];
+		const FLivePose& From = A.Poses[I];
+		// Nobody covers a metre in a thirtieth of a second.
+		if (!A.OnPitch[I] || !B.OnPitch[I] || FVector::Dist(From.At[0], Pose.At[0]) > 1.)
+		{
+			continue;
+		}
+		for (int32 J = 0; J < FLivePose::Count; ++J)
+		{
+			Pose.At[J] = FMath::Lerp(From.At[J], Pose.At[J], Alpha);
+			Pose.Axes[J] = FAxes::From(FQuat::Slerp(From.Axes[J].ToQuat(), Pose.Axes[J].ToQuat(), Alpha));
+		}
+		Pose.Face = FMath::Lerp(From.Face, Pose.Face, Alpha).GetSafeNormal(UE_SMALL_NUMBER, Pose.Face);
+		Pose.Palms[0] = FMath::Lerp(From.Palms[0], Pose.Palms[0], Alpha);
+		Pose.Palms[1] = FMath::Lerp(From.Palms[1], Pose.Palms[1], Alpha);
+	}
+	if (FVector::Dist(A.Ball, B.Ball) < 3.)
+	{
+		Out.Ball = FMath::Lerp(A.Ball, B.Ball, Alpha);
+		Out.BallTurn = FQuat::Slerp(A.BallTurn, B.BallTurn, Alpha);
+	}
+	if (FVector::Dist(A.Lens, B.Lens) < 3.)
+	{
+		Out.Lens = FMath::Lerp(A.Lens, B.Lens, Alpha);
+		Out.Pitch = FMath::Lerp(A.Pitch, B.Pitch, Alpha);
+		Out.FieldOfView = FMath::Lerp(A.FieldOfView, B.FieldOfView, Alpha);
+		Out.Width = FMath::Lerp(A.Width, B.Width, Alpha);
+	}
+	return Out;
+}
+
 void AMatchView::Show(const FSimState& State)
 {
-	using namespace FootBallCoords;
 	if (!Pitch)
 	{
 		Build(State);
 	}
-	for (int32 I = 0; I < Figures.Num(); ++I)
+	FMatchPicture Next;
+	Next.Tick = State.Tick;
+	Next.Ball = State.Ball;
+	Next.BallTurn = State.BallRotation;
+	for (int32 I = 0; I < Bodies.Num(); ++I)
 	{
 		const FSimPlayer& Player = State.Players[I];
 		// Players who are off wait far outside.
 		const bool bOnPitch = FMath::Abs(Player.Points[2].X) < State.HalfWidth + 6.;
-		Figures[I]->SetActorHiddenInGame(!bOnPitch);
-		if (bOnPitch)
-		{
-			Figures[I]->Show(FFigurePose::From(Player));
-		}
+		Next.OnPitch.Add(bOnPitch);
+		Next.Poses.Add(bOnPitch ? Bodies[I].Stream(Player, State.Tick) : Bodies[I].Pose());
 	}
-	const FQuat Turn = Rotation(State.BallRotation);
-	const FVector Centre = Position(State.Ball);
-	Ball[0]->SetWorldTransform(FTransform(Turn, Centre, FVector(0.22)));
-	for (int32 I = 0; I < Spots.Num(); ++I)
-	{
-		const FVector Out = Turn.RotateVector(Direction(Spots[I]));
-		Ball[I + 1]->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Out).ToQuat(),
-			Centre + Out * 10.2, FVector(0.075, 0.075, 0.022)));
-	}
-	// Under a high ball the spot shows where it is over the grass.
-	Landing->SetVisibility(State.Ball.Y > 0.55);
-	Landing->SetWorldTransform(FTransform(FQuat::Identity,
-		Position(FVector(State.Ball.X, 0.012, State.Ball.Z)), FVector(0.34, 0.34, 0.005)));
-	const bool bSelected = State.Players.IsValidIndex(State.Selected);
-	Marker->SetVisibility(bSelected);
-	if (bSelected)
-	{
-		const FVector At = State.Players[State.Selected].Points[2];
-		Marker->SetWorldLocation(Position(FVector(At.X, 0.02, At.Z)));
-	}
+	Selected = State.Players.IsValidIndex(State.Selected) ? State.Selected : INDEX_NONE;
 	const FSimAdvice& Advice = State.Pair;
 	const bool bPlanned = bPlan && Advice.bPresent && Advice.bOn;
-	Runner->SetVisibility(bPlanned && State.Players.IsValidIndex(Advice.Runner));
-	if (Runner->IsVisible())
-	{
-		const FVector At = State.Players[Advice.Runner].Points[2];
-		Runner->SetWorldLocation(Position(FVector(At.X, 0.022, At.Z)));
-	}
+	Directed = bPlanned && State.Players.IsValidIndex(Advice.Runner) ? Advice.Runner : INDEX_NONE;
+	Marker->SetVisibility(Selected != INDEX_NONE);
+	Runner->SetVisibility(Directed != INDEX_NONE);
 	Meeting->SetVisibility(bPlanned && Advice.Landing.IsSet());
 	if (Meeting->IsVisible())
 	{
-		Meeting->SetWorldLocation(Position(FVector(Advice.Landing->X, 0.024, Advice.Landing->Y)));
+		Meeting->SetWorldLocation(FootBallCoords::Position(FVector(Advice.Landing->X, 0.024, Advice.Landing->Y)));
 	}
 
 	FVector2D Size(16., 9.);
@@ -126,14 +161,76 @@ void AMatchView::Show(const FSimState& State)
 		Viewport->GetViewportSize(Size);
 	}
 	Follow.Update(State, Size.Y > 0. ? Size.X / Size.Y : 16. / 9.);
-	Aim();
+	Next.Lens = Follow.Location();
+	Next.Pitch = Follow.Pitch();
+	Next.FieldOfView = Follow.FieldOfView();
+	Next.Width = Follow.Width();
+	// The same state again, as after a change of camera, replaces itself.
+	if (Next.Tick != Newest.Tick)
+	{
+		Last = MoveTemp(Newest);
+	}
+	Newest = MoveTemp(Next);
+	if (!bSmooth)
+	{
+		Draw(Newest);
+	}
 }
 
-void AMatchView::Aim()
+void AMatchView::Glide(double Alpha)
 {
+	if (bSmooth && Newest.Tick != INDEX_NONE)
+	{
+		Draw(FMatchPicture::Between(Last, Newest, FMath::Clamp(Alpha, 0., 1.)));
+	}
+}
+
+void AMatchView::Draw(const FMatchPicture& Picture)
+{
+	using namespace FootBallCoords;
+	for (int32 I = 0; I < Picture.Poses.Num(); ++I)
+	{
+		AActor* Shown = Skins.IsEmpty() ? static_cast<AActor*>(Figures[I]) : Skins[I];
+		Shown->SetActorHiddenInGame(!Picture.OnPitch[I]);
+		if (!Picture.OnPitch[I])
+		{
+			continue;
+		}
+		if (Skins.IsEmpty())
+		{
+			Figures[I]->Show(Picture.Poses[I]);
+		}
+		else
+		{
+			Skins[I]->Show(Picture.Poses[I]);
+		}
+	}
+	const FQuat Turn = Rotation(Picture.BallTurn);
+	const FVector Centre = Position(Picture.Ball);
+	Ball[0]->SetWorldTransform(FTransform(Turn, Centre, FVector(0.22)));
+	for (int32 I = 0; I < Spots.Num(); ++I)
+	{
+		const FVector Out = Turn.RotateVector(Direction(Spots[I]));
+		Ball[I + 1]->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Out).ToQuat(),
+			Centre + Out * 10.2, FVector(0.075, 0.075, 0.022)));
+	}
+	// Under a high ball the spot shows where it is over the grass.
+	Landing->SetVisibility(Picture.Ball.Y > 0.55);
+	Landing->SetWorldTransform(FTransform(FQuat::Identity,
+		Position(FVector(Picture.Ball.X, 0.012, Picture.Ball.Z)), FVector(0.34, 0.34, 0.005)));
+	if (Selected != INDEX_NONE)
+	{
+		const FVector& At = Picture.Poses[Selected].At[0];
+		Marker->SetWorldLocation(Position(FVector(At.X, 0.02, At.Z)));
+	}
+	if (Directed != INDEX_NONE)
+	{
+		const FVector& At = Picture.Poses[Directed].At[0];
+		Runner->SetWorldLocation(Position(FVector(At.X, 0.022, At.Z)));
+	}
 	const bool bFlat = Follow.View() == FLiveCamera::EView::Overhead;
 	Camera->SetProjectionMode(bFlat ? ECameraProjectionMode::Orthographic : ECameraProjectionMode::Perspective);
-	Camera->SetFieldOfView(Follow.FieldOfView());
-	Camera->SetOrthoWidth(Follow.Width() * 100.);
-	Camera->SetWorldLocationAndRotation(FootBallCoords::Position(Follow.Location()), FRotator(-Follow.Pitch(), 0., 0.));
+	Camera->SetFieldOfView(Picture.FieldOfView);
+	Camera->SetOrthoWidth(Picture.Width * 100.);
+	Camera->SetWorldLocationAndRotation(Position(Picture.Lens), FRotator(-Picture.Pitch, 0., 0.));
 }

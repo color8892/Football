@@ -252,7 +252,9 @@ void ALiveGameMode::Tick(float Delta)
 		const FString Live = Player->Pad.Sample(FLiveSession::Step);
 		return Recorded.IsValidIndex(NextRecorded) ? Recorded[NextRecorded++] : Live;
 	};
-	if (!Session.Advance(Delta, Next, [this](const FSimState& State) { Present(State); }))
+	const bool bGoesOn = Session.Advance(Delta, Next, [this](const FSimState& State) { Present(State); });
+	View->Glide(Session.IsDone() ? 1. : Session.Progress());
+	if (!bGoesOn)
 	{
 		bEnded = true;
 		UE_LOG(LogFootBall, Error, TEXT("Match stopped: %s"), *Session.Error());

@@ -1,5 +1,5 @@
 #include "Async/ParallelFor.h"
-#include "Body/SimpleFigure.h"
+#include "Body/LiveBody.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
@@ -161,7 +161,7 @@ bool FMatchTest::RunTest(const FString&)
 				++States;
 				for (const FSimPlayer& Player : State.Players)
 				{
-					bFinite &= FFigurePose::From(Player).IsFinite();
+					bFinite &= FLiveBody().Stream(Player, State.Tick).IsValid();
 				}
 			}))
 		{

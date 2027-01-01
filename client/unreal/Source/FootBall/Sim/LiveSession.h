@@ -21,6 +21,8 @@ public:
 
 	const FSimState& State() const { return Current; }
 	bool HasState() const { return bStarted; }
+	/** How far the clock has moved from the newest state to the one after it, 0 to 1. */
+	double Progress() const { return FMath::Clamp(Elapsed / Step, 0., 1.); }
 	bool IsDone() const { return bStarted && Current.bDone; }
 	const FString& Error() const { return Failure; }
 	const FSimHost& Process() const { return Host; }
