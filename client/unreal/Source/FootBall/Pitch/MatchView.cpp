@@ -135,13 +135,14 @@ void AMatchView::Show(const FSimState& State)
 	Next.Tick = State.Tick;
 	Next.Ball = State.Ball;
 	Next.BallTurn = State.BallRotation;
+	Actions.Update(State);
 	for (int32 I = 0; I < Bodies.Num(); ++I)
 	{
 		const FSimPlayer& Player = State.Players[I];
 		// Players who are off wait far outside.
 		const bool bOnPitch = FMath::Abs(Player.Points[2].X) < State.HalfWidth + 6.;
 		Next.OnPitch.Add(bOnPitch);
-		Next.Poses.Add(bOnPitch ? Bodies[I].Stream(Player, State.Tick) : Bodies[I].Pose());
+		Next.Poses.Add(bOnPitch ? Actions.Apply(Bodies[I].Stream(Player, State.Tick), Player, I) : Bodies[I].Pose());
 	}
 	Selected = State.Players.IsValidIndex(State.Selected) ? State.Selected : INDEX_NONE;
 	const FSimAdvice& Advice = State.Pair;
@@ -165,6 +166,13 @@ void AMatchView::Show(const FSimState& State)
 	Next.Pitch = Follow.Pitch();
 	Next.FieldOfView = Follow.FieldOfView();
 	Next.Width = Follow.Width();
+	if (Next.Poses.IsValidIndex(Watched))
+	{
+		Next.Pitch = 12.;
+		Next.FieldOfView = 30.;
+		const FVector At = State.Players[Watched].Points[2] * FVector(1., 0., 1.) + FVector(0., 0.95, 0.);
+		Next.Lens = At + FVector(0., FMath::Sin(FMath::DegreesToRadians(Next.Pitch)), FMath::Cos(FMath::DegreesToRadians(Next.Pitch))) * 7.;
+	}
 	// The same state again, as after a change of camera, replaces itself.
 	if (Next.Tick != Newest.Tick)
 	{

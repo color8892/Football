@@ -12,48 +12,18 @@
 #include "Pitch/MatchView.h"
 #include "Sim/Coords.h"
 #include "Sim/SimState.h"
+#include "Tests/Recordings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+using Recordings::Flags;
+using Recordings::Recorded;
+using Recordings::States;
+
 namespace
 {
-	constexpr EAutomationTestFlags Flags =
-		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter;
+	/** Those that tools/dump_live_pose.gd has posed in Godot. */
 	const TCHAR* const Cases[] = {TEXT("plain-30"), TEXT("aerial-120"), TEXT("wing-20")};
-
-	FString Recorded(const TCHAR* Kind, const TCHAR* Case, const TCHAR* End)
-	{
-		return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("../../target/ue")) / Kind + Case + End;
-	}
-
-	bool States(const TCHAR* Case, TArray<FSimState>& Out)
-	{
-		TArray<uint8> Raw;
-		if (!FFileHelper::LoadFileToArray(Raw, *Recorded(TEXT("live-"), Case, TEXT(".out.jsonl"))))
-		{
-			return false;
-		}
-		TArray<TConstArrayView<uint8>> Lines;
-		for (int32 From = 0, I = 0; I < Raw.Num(); ++I)
-		{
-			if (Raw[I] == '\n')
-			{
-				Lines.Emplace(Raw.GetData() + From, I - From);
-				From = I + 1;
-			}
-		}
-		Out.SetNum(Lines.Num());
-		TAtomic<bool> bGood(true);
-		ParallelFor(Lines.Num(), [&](int32 I)
-		{
-			FString Error;
-			if (!FSimState::Parse(Lines[I], Out[I], Error))
-			{
-				bGood = false;
-			}
-		});
-		return bGood && !Out.IsEmpty();
-	}
 
 	/** What tools/dump_live_pose.gd wrote: the header and a reader behind it. */
 	struct FDump

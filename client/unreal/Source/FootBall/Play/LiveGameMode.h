@@ -13,6 +13,7 @@ enum class EInputDeviceConnectionState : uint8;
  * One live match against the simulator.
  * Command line: -MatchSeconds= -MatchSeed= -SimArgs="--aerial-ai 317"
  * To look at a recorded case: -Commands=FILE.in.jsonl -Shots=DIR -ShotTicks=0,1628 -QuitAtEnd
+ * 1628:15 takes that picture from close by player 15.
  */
 UCLASS()
 class ALiveGameMode : public AGameModeBase
@@ -51,7 +52,8 @@ private:
 
 	TArray<FString> Recorded;
 	int32 NextRecorded = 0;
-	TSet<int32> ShotTicks;
+	/** In order, each with the player to look at or nobody. */
+	TArray<TPair<int32, int32>> ShotTicks;
 	FString ShotFolder;
 	TArray<float> Pictures;
 };

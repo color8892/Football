@@ -208,6 +208,7 @@ bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Erro
 				return false;
 			}
 			(*Item)->TryGetNumberField(TEXT("team"), Event.Team);
+			(*Item)->TryGetNumberField(TEXT("player"), Event.Player);
 			(*Item)->TryGetNumberField(TEXT("points"), Event.Points);
 		}
 	}
@@ -223,6 +224,35 @@ bool FSimState::Parse(TConstArrayView<uint8> Line, FSimState& Out, FString& Erro
 				|| !(*Item)->TryGetNumberField(TEXT("player"), Contact.Player))
 			{
 				return false;
+			}
+			FString Part;
+			(*Item)->TryGetNumberField(TEXT("tick"), Contact.Tick);
+			(*Item)->TryGetStringField(TEXT("part"), Part);
+			static const TCHAR* const Parts[] = {TEXT("head"), TEXT("chest"), TEXT("hip"), TEXT("left_boot"),
+				TEXT("right_boot"), TEXT("left_glove"), TEXT("right_glove")};
+			for (int32 I = 0; I < UE_ARRAY_COUNT(Parts); ++I)
+			{
+				Contact.Part = Part == Parts[I] ? I : Contact.Part;
+			}
+		}
+	}
+	const FValues* Cues;
+	if (Root->TryGetArrayField(TEXT("cues"), Cues))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Cues)
+		{
+			const TSharedPtr<FJsonObject>* Item;
+			FSimCue& Cue = Out.Cues.AddDefaulted_GetRef();
+			if (!Value->TryGetObject(Item) || !(*Item)->TryGetStringField(TEXT("act"), Cue.Act)
+				|| !(*Item)->TryGetNumberField(TEXT("player"), Cue.Player) || !Out.Players.IsValidIndex(Cue.Player))
+			{
+				return false;
+			}
+			(*Item)->TryGetNumberField(TEXT("since"), Cue.Since);
+			int32 Due = 0;
+			if ((*Item)->TryGetNumberField(TEXT("due"), Due))
+			{
+				Cue.Due = Due;
 			}
 		}
 	}

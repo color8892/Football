@@ -26,6 +26,21 @@ pub struct Input {
     pub aim: Option<(f32, f32)>,
 }
 
+/// What a player is about to do with the ball. Decided already, so a client
+/// that draws it reads nothing of the future.
+#[derive(Serialize)]
+struct Cue {
+    player: usize,
+    act: &'static str,
+    /// Tick of the decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u32>,
+    /// Tick at which the ball is to be met. A kick out of a run has none: it
+    /// waits for the foot to reach the ball.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<u32>,
+}
+
 #[derive(Serialize)]
 pub struct State<'a> {
     tick: u32,
@@ -42,6 +57,8 @@ pub struct State<'a> {
     contacts: &'a [Contact],
     #[serde(skip_serializing_if = "<[box_play::Pursuit]>::is_empty")]
     pursuits: &'a [box_play::Pursuit],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cues: Vec<Cue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pair: Option<pair::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,9 +154,46 @@ impl Session {
             } else {
                 &[]
             },
+            cues: self.cues(),
             pair: self.learned.as_ref().map(|l| l.report(&self.sim)),
             dribble: self.dribble.as_ref().map(|d| d.report(m)),
         }
+    }
+
+    fn cues(&self) -> Vec<Cue> {
+        let m = &self.sim.m;
+        let mut out = Vec::new();
+        if let Some((player, plan, since)) = m.strike {
+            out.push(Cue {
+                player,
+                act: plan.kind,
+                since: Some(since),
+                due: None,
+            });
+        }
+        if let Some(s) = m.dead {
+            out.push(Cue {
+                player: m.last,
+                act: s.kind,
+                since: Some(m.since),
+                due: Some(m.since + m.wait(s.kind)),
+            });
+        }
+        if let Some(a) = m.approach {
+            let a = a.attempt;
+            out.push(Cue {
+                player: a.player,
+                act: match a.choice {
+                    aerial::Choice::Jump => "jump_header",
+                    aerial::Choice::Stand => "stand_header",
+                    aerial::Choice::Chest => "chest",
+                    aerial::Choice::Dive => "dive_header",
+                },
+                since: Some(a.tick),
+                due: Some(a.meet),
+            });
+        }
+        out
     }
 
     pub fn done(&self) -> bool {

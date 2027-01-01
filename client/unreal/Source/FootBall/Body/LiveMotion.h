@@ -23,10 +23,13 @@ struct FMotionClip
 	TArray<FVector3f> Swing;
 };
 
-/** The running clips of tools/export_motion.gd. They are local, so there may be none. */
+/** The clips of tools/export_motion.gd. They are local, so there may be none. */
 struct FMotionBank
 {
+	/** Running, which is searched by speed, direction and feet. */
 	TArray<FMotionClip> Clips;
+	/** Everything else, by name. Of these only Name, Rate and Poses are filled. */
+	TMap<FString, FMotionClip> Actions;
 
 	static FString DefaultFile();
 	static bool Load(const FString& File, FMotionBank& Out);

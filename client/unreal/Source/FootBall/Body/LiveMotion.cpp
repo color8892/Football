@@ -84,6 +84,7 @@ FString FMotionBank::DefaultFile()
 bool FMotionBank::Load(const FString& File, FMotionBank& Out)
 {
 	Out.Clips.Reset();
+	Out.Actions.Reset();
 	TArray<uint8> Raw;
 	if (!FFileHelper::LoadFileToArray(Raw, *File, FILEREAD_Silent) || Raw.Num() < 12
 		|| FMemory::Memcmp(Raw.GetData(), "MOTION01", 8) != 0)
@@ -132,7 +133,15 @@ bool FMotionBank::Load(const FString& File, FMotionBank& Out)
 		}
 		TArray<FVector3f> Track;
 		Read(Track, Samples);
-		if (Contains(Names, Clip.Name) && Prepare(Clip, Seconds, Track))
+		if (!Contains(Names, Clip.Name))
+		{
+			if (Samples > 1 && Seconds > 0. && FMath::IsFinite(Seconds))
+			{
+				Clip.Rate = (Samples - 1) / Seconds;
+				Out.Actions.Add(Clip.Name, MoveTemp(Clip));
+			}
+		}
+		else if (Prepare(Clip, Seconds, Track))
 		{
 			Found.Add(Clip.Name, MoveTemp(Clip));
 		}

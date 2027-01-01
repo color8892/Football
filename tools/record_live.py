@@ -22,6 +22,9 @@ CASES = {
     "plain-30": (30, 39, []),
     "aerial-120": (120, 39, AERIAL),
     "wing-20": (20, 24, ["--contact-physics", "--wing-start", "right"]),
+    # Tackles, shots, crosses and a save with contact physics, then saves without it.
+    "duel-120": (120, 59, AERIAL),
+    "saves-120": (120, 55, []),
 }
 
 

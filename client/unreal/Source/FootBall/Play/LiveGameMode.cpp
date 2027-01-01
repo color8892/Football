@@ -38,7 +38,9 @@ void ALiveGameMode::BeginPlay()
 		Value.ParseIntoArray(Ticks, TEXT(","));
 		for (const FString& Tick : Ticks)
 		{
-			ShotTicks.Add(FCString::Atoi(*Tick));
+			FString Player;
+			const bool bNear = Tick.Split(TEXT(":"), nullptr, &Player);
+			ShotTicks.Emplace(FCString::Atoi(*Tick), bNear ? FCString::Atoi(*Player) : INDEX_NONE);
 		}
 	}
 	View = GetWorld()->SpawnActor<AMatchView>();
@@ -218,9 +220,11 @@ void ALiveGameMode::Present(const FSimState& State)
 	{
 		Hud->Open(SLiveHud::EScreen::None);
 	}
+	const TPair<int32, int32>* Shot = ShotTicks.FindByPredicate([&](const TPair<int32, int32>& S) { return S.Key >= State.Tick; });
+	View->Watch(Shot ? Shot->Value : INDEX_NONE);
 	View->Show(State);
 	Refresh();
-	if (!ShotFolder.IsEmpty() && ShotTicks.Contains(State.Tick))
+	if (!ShotFolder.IsEmpty() && Shot && Shot->Key == State.Tick)
 	{
 		FScreenshotRequest::RequestScreenshot(ShotFolder / FString::Printf(TEXT("%d.png"), State.Tick), true, false);
 	}

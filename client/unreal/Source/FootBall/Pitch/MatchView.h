@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Body/LiveAction.h"
 #include "Body/LiveBody.h"
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
@@ -46,6 +47,8 @@ public:
 	 */
 	void Glide(double Alpha);
 	void ToggleCamera();
+	/** Looks at one player from close by, to judge a movement. Nobody goes back to the match. */
+	void Watch(int32 Player) { Watched = Player; }
 	/** Rings for the player a model directs and for where the ball comes down. */
 	void ShowPlan(bool bShown) { bPlan = bShown; }
 	const FLiveCamera& Lens() const { return Follow; }
@@ -64,11 +67,13 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<ASimpleFigure>> Figures;
 	TArray<FLiveBody> Bodies;
+	FLiveActions Actions;
 	FMatchPicture Last;
 	FMatchPicture Newest;
 	bool bSmooth = false;
 	int32 Selected = INDEX_NONE;
 	int32 Directed = INDEX_NONE;
+	int32 Watched = INDEX_NONE;
 	/** The ball and the twelve dark spots that make its turning visible. */
 	UPROPERTY()
 	TArray<TObjectPtr<UStaticMeshComponent>> Ball;

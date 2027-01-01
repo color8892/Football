@@ -23,6 +23,7 @@ struct FSimEvent
 	int32 Tick = 0;
 	FString Kind;
 	int32 Team = 0;
+	int32 Player = INDEX_NONE;
 	/** What a goal counts. */
 	int32 Points = 1;
 };
@@ -32,6 +33,21 @@ struct FSimContact
 {
 	FString Action;
 	int32 Player = INDEX_NONE;
+	/** Which of the seven marks of the player met it, or none of them. */
+	int32 Part = INDEX_NONE;
+	int32 Tick = 0;
+};
+
+/** What a player has decided to do with the ball and has not done yet. */
+struct FSimCue
+{
+	int32 Player = INDEX_NONE;
+	/** A kind of kick, a kind of restart, or the way to meet a high ball. */
+	FString Act;
+	/** Tick of the decision. */
+	int32 Since = 0;
+	/** Tick at which the ball is met. None for a kick that waits for the foot to get there. */
+	TOptional<int32> Due;
 };
 
 /** What a trained model decided last. Absent unless the match was started with one. */
@@ -71,6 +87,8 @@ struct FSimState
 	TArray<FSimPlayer> Players;
 	TArray<FSimEvent> Events;
 	TArray<FSimContact> Contacts;
+	/** Empty from a simulator built before these were sent. */
+	TArray<FSimCue> Cues;
 	/** How fresh each player is, 0 to 1. */
 	TArray<double> Energy;
 	FSimAdvice Pair;
